@@ -5,8 +5,8 @@ use super::{
     RIVER_VALLEY_APRON_RINGS, RIVER_VALLEY_BANK_DEPTH_FRACTION, RIVER_VALLEY_DRAINAGE_FLOOR, River,
     RiverChannelFootprintOwner, RiverChannelParameters, RiverChannelSettings, RiverCrossSection,
     RiverFootprint, RiverNetwork, RiverNode, RiverOwnerKey, RiverSedimentBudget, RiverTerrain,
-    RouteState, Vec2, Vec3, VertexFaceAdjacency, average_edge_length, confluence_connector,
-    unfitted_river_depth,
+    RouteState, ShoreConstraints, Vec2, Vec3, VertexFaceAdjacency, average_edge_length,
+    confluence_connector, unfitted_river_depth,
 };
 
 #[cfg(feature = "profiling")]
@@ -608,13 +608,21 @@ pub(super) fn carve_river_corridor(
         else {
             continue;
         };
-        *was_lowered = terrain.mesh.vertices[vertex].z > floor + f32::EPSILON;
+        let point = terrain.mesh.vertices[vertex];
+        let original = point.z;
+        *was_lowered = original > floor + f32::EPSILON;
         terrain.carve_vertex(
             vertex,
             floor,
             RIVER_CHANNEL_DRAINAGE_FLOOR,
             &mut budgets[river],
         );
+        if terrain
+            .shore
+            .is_some_and(|shore| shore.height(point, floor).to_bits() != floor.to_bits())
+        {
+            *was_lowered &= original > terrain.mesh.vertices[vertex].z + f32::EPSILON;
+        }
     }
     RiverCorridorCarve {
         original_heights,
@@ -782,6 +790,7 @@ pub(super) fn smooth_river_corridor(
     footprint: &RiverFootprint,
     parameters: RiverChannelParameters,
     carve: &RiverCorridorCarve,
+    shore: Option<&ShoreConstraints<'_>>,
 ) {
     let original = mesh.vertices.clone();
     let mut adjusted = Vec::with_capacity(
@@ -839,6 +848,10 @@ pub(super) fn smooth_river_corridor(
             .truncate()
             .lerp(target.truncate(), safe)
             .extend(target.z);
+        if let Some(shore) = shore {
+            let point = &mut mesh.vertices[vertex];
+            point.z = shore.height(*point, point.z);
+        }
         projected_areas.update_incident(mesh, &vertex_faces, vertex);
         if !mesh.uv.is_empty() {
             mesh.uv[vertex] = mesh.vertices[vertex].truncate();

@@ -5,6 +5,7 @@ use super::{GeologyField, IslandOptions, Mesh, Rng, SurfaceMaterial, Vec2, Vec3,
 
 const PIN_BLEND_METRES: f32 = 30.0;
 const SUPPORT_EPSILON: f32 = 1.0e-6; // Two millimetres in the normalized 2 km section.
+const INLAND_RIVER_LIMIT: f32 = 0.81;
 type SupportVertexMap = HashMap<([u32; 3], u8), u32>;
 
 /// A section of a flat coast which repeats along X; Y=0 is sea, Y=1 is inland.
@@ -69,6 +70,8 @@ pub(super) struct CoastalStripField {
 
 impl CoastalStripField {
     pub fn height(self, point: Vec2) -> f32 {
+        let nominal_shore = self.nominal_shore(point.x);
+        let point = Vec2::new(point.x, self.profile_depth(point, nominal_shore));
         let settings = geology::TerrainNoiseSettings::from(self.terrain);
         let position = geology::periodic_coordinates(
             point,
@@ -81,12 +84,9 @@ impl CoastalStripField {
                 .continental;
         // Each section has a broad bay between its two headlands. Global
         // periodic noise moves the shore and the mountain mass independently.
-        let local_x = f64::from(point.x).rem_euclid(1.0);
-        let bay = ((1.0 - (local_x * std::f64::consts::TAU).cos()) * 0.5) as f32;
-        let wetness = ((self.terrain.water_ratio - 0.6) / 0.35).clamp(0.0, 1.0);
         let warp = 0.20 * self.terrain.continental_noise_strength
             / (1.0 + self.terrain.continental_noise_strength);
-        let shore = 0.26 + wetness * 0.14 + bay * 0.36 + noise.continental * warp;
+        let shore = nominal_shore + noise.continental * warp;
         let inland = smooth_unit((point.y - shore + 0.05) / 0.45);
         // Keep the front edge in open water where the next world row uses its
         // own island field. Shore and bay relief is fully active after 300 m.
@@ -113,6 +113,34 @@ impl CoastalStripField {
         let t = (distance / self.options.seam_blend_width).clamp(0.0, 1.0);
         let ridge = (1.0 - t * t * (3.0 - 2.0 * t)) * self.options.seam_ridge_height;
         height + ridge * smooth_unit(base / 0.20)
+    }
+
+    fn nominal_shore(self, x: f32) -> f32 {
+        let local_x = f64::from(x).rem_euclid(1.0);
+        let bay = ((1.0 - (local_x * std::f64::consts::TAU).cos()) * 0.5) as f32;
+        let wetness = ((self.terrain.water_ratio - 0.6) / 0.35).clamp(0.0, 1.0);
+        0.26 + wetness * 0.14 + bay * 0.36
+    }
+
+    // Stretch the lower mainland and compress the climb into the rear of
+    // the section. Each transect still spans the original elevation profile.
+    fn profile_depth(self, point: Vec2, nominal_shore: f32) -> f32 {
+        let foothill_start = (nominal_shore + 0.04).max(0.67);
+        if point.y <= foothill_start || point.y >= 1.0 {
+            return point.y;
+        }
+        let distance = point.y - foothill_start;
+        // The slope eases from the original gradient toward a gentler apron.
+        let apron = foothill_start + distance * (0.25 + 0.75 * 0.060 / (distance + 0.060));
+        let along = geology::periodic_coordinates(
+            Vec2::new(point.x, 0.92),
+            self.options.section_index,
+            self.options.section_count,
+        );
+        let bend = crate::noise::fractal(self.seed ^ 0xae56_c2ed_7af4_2ac1, along.x, along.y, 3);
+        let face = 0.937 + 0.014 * bend;
+        let climb = smooth_unit((point.y - face) / 0.037);
+        (point.y - apron).mul_add(climb, apron)
     }
 
     pub fn tessellate(self, mesh: &Mesh) -> super::TessellationResult {
@@ -339,6 +367,15 @@ impl CoastalStripField {
         excluded
     }
 
+    pub fn final_river_exclusions(self, mesh: &Mesh, adjacency: &super::Adjacency) -> Vec<bool> {
+        let mut excluded = self.river_exclusions(mesh, adjacency);
+        // Leave an apron for channel banks and spill lakes below the cliff.
+        for (point, excluded) in mesh.vertices.iter().zip(&mut excluded) {
+            *excluded |= point.y >= INLAND_RIVER_LIMIT;
+        }
+        excluded
+    }
+
     pub fn is_pinned(point: Vec3) -> bool {
         point.x <= 0.0 || point.x >= 1.0 || point.y <= 0.0 || point.y >= 1.0
     }
@@ -509,7 +546,7 @@ mod tests {
                 let b = field((index + 1) % count, count);
                 let hard_a = GeologyField::periodic(a.seed, a.terrain, index, count);
                 let hard_b = GeologyField::periodic(b.seed, b.terrain, (index + 1) % count, count);
-                for y in [0.0, 0.1, 0.5, 0.65, 1.0] {
+                for y in [0.0, 0.1, 0.5, 0.65, 0.86, 0.91, 0.96, 1.0] {
                     let right = Vec2::new(1.0, y);
                     let left = Vec2::new(0.0, y);
                     assert_eq!(a.height(right).to_bits(), b.height(left).to_bits());
@@ -571,6 +608,31 @@ mod tests {
                 );
                 assert!(maximum - minimum > 0.02, "back relief for {field:?}");
                 assert!(maximum <= field.terrain.max_height + field.options.seam_ridge_height);
+            }
+        }
+    }
+
+    #[test]
+    fn inland_profile_stretches_the_centre_and_concentrates_the_climb_without_losing_elevation() {
+        for index in [0, 2] {
+            let field = field(index, 3);
+            for x in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let shore = field.nominal_shore(x);
+                let depth = |y| field.profile_depth(Vec2::new(x, y), shore);
+                assert_eq!(depth(0.0), 0.0);
+                assert_eq!(depth(0.62), 0.62);
+                assert_eq!(depth(1.0), 1.0);
+                let mut previous = 0.0;
+                for row in 1..=512 {
+                    let current = depth(row as f32 / 512.0);
+                    assert!(
+                        current > previous,
+                        "the profile must span every original depth"
+                    );
+                    previous = current;
+                }
+                assert!(depth(0.82) - depth(0.72) < 0.05, "gentler centre");
+                assert!(depth(0.995) - depth(0.875) > 0.20, "sharper rear climb");
             }
         }
     }

@@ -246,6 +246,32 @@ pub unsafe extern "C" fn CopyTerrainGravelCoverage(
     }
 }
 
+/// Report whether the terrain has painted ground disturbance.
+///
+/// # Safety
+/// A non-null handle must reference a live, shared island.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn HasTerrainDirtCoverage(handle: *const c_void) -> i32 {
+    i32::from(
+        unsafe { super::island_ref(handle) }
+            .is_some_and(|island| island.terrain().has_ground_disturbance()),
+    )
+}
+
+/// Sample intentional exposed dirt at the exported vertices.
+///
+/// # Safety
+/// A non-null handle must reference a live island. The vertex and weight
+/// buffers must be valid and disjoint for `vertices.length` elements.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CopyTerrainDirtCoverage(
+    handle: *const c_void,
+    vertices: super::Vector3ExportArray,
+    weights: *mut f32,
+) -> i32 {
+    unsafe { copy_surface_coverage(handle, vertices, weights, Terrain::ground_disturbance_at) }
+}
+
 unsafe fn copy_surface_coverage(
     handle: *const c_void,
     vertices: super::Vector3ExportArray,

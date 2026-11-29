@@ -713,6 +713,11 @@ mod tests {
             let bank = (Vec2::new(660., 652.15) / ISLAND_WORLD_METRES).clamp(Vec2::ZERO, Vec2::ONE);
             assert!((0.39..0.5).contains(&terrain.road_coverage_at(bank)));
             let material = island.material.sample_surface_weights(terrain, bank);
+            assert!(terrain.ground_disturbance_at(bank) > 0.85);
+            assert_eq!(
+                terrain.ground_disturbance_at(Vec2::new(660., 630.) / ISLAND_WORLD_METRES),
+                0.
+            );
             assert!(
                 material.x > minimum_dirt && material.y < 0.01,
                 "{material} at {road_height} m"

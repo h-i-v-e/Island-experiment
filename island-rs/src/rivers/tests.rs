@@ -94,6 +94,7 @@ fn test_river_terrain<'a>(
         material,
         bedrock_rates,
         control_areas,
+        shore: None,
     }
 }
 
@@ -4907,7 +4908,7 @@ fn corridor_rings_share_the_centre_floor_then_smooth_into_the_banks() {
 
     assert!(mesh.vertices[apron_vertex].z < 0.2);
     smooth_river_corridor(
-        &network, &mut mesh, &adjacency, &footprint, parameters, &carve,
+        &network, &mut mesh, &adjacency, &footprint, parameters, &carve, None,
     );
 
     assert_smoothed_corridor(&mesh, &footprint, &boundary, naturally_low, floor);

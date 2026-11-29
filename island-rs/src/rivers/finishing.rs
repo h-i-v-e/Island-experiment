@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use super::{
-    Mesh, RIVER_BOUNDARY, RiverNetwork, SurfaceMaterial, WaterfallPatch,
+    Mesh, RIVER_BOUNDARY, RiverNetwork, ShoreConstraints, SurfaceMaterial, WaterfallPatch,
     WaterfallTerrainConstraints,
     geometry::{RiverMeshBuffers, river_bank_edges},
     mark_river_boundary,
@@ -157,6 +157,7 @@ pub(super) fn grade_upstream_banks(
     network: &RiverNetwork,
     buffers: &RiverMeshBuffers,
     patches: &[WaterfallPatch],
+    shore: Option<&ShoreConstraints<'_>>,
 ) -> Vec<(usize, usize)> {
     let outlets = outlet_ids(network);
     let stations = super::contact_banks::bank_stations(terrain, buffers, patches);
@@ -200,7 +201,11 @@ pub(super) fn grade_upstream_banks(
                 continue;
             };
             for &up in feeders {
-                let target = terrain.vertices[down].z;
+                let target = super::lake_shore::protected_bank_lift(
+                    shore,
+                    terrain.vertices[up],
+                    terrain.vertices[down].z,
+                );
                 if terrain.vertices[up].z < target {
                     terrain.vertices[up].z = target;
                     queue.push_back(up);
@@ -374,7 +379,7 @@ mod tests {
                 &buffers.owners,
             );
         }
-        grade_upstream_banks(&mut terrain, &network, &buffers, &[patch]);
+        grade_upstream_banks(&mut terrain, &network, &buffers, &[patch], None);
         assert_eq!(terrain.vertices[mouth].z.to_bits(), bed.to_bits());
         assert!(
             super::super::surface::water_height(
@@ -428,7 +433,7 @@ mod tests {
         }
         let sea = terrain.vertices[4 * 15 + 12];
         let before = terrain.vertices.clone();
-        grade_upstream_banks(&mut terrain, &network, &buffers, &[]);
+        grade_upstream_banks(&mut terrain, &network, &buffers, &[], None);
         assert!(
             terrain
                 .vertices
@@ -489,7 +494,7 @@ mod tests {
         );
         let original_bed = terrain.vertices[bed];
         let original_sea = terrain.vertices[sea];
-        let edges = grade_upstream_banks(&mut terrain, &network, &buffers, &[patch]);
+        let edges = grade_upstream_banks(&mut terrain, &network, &buffers, &[patch], None);
         for &i in &dry {
             assert!((terrain.vertices[i].z - step * 4.0).abs() < 1.0e-7);
         }

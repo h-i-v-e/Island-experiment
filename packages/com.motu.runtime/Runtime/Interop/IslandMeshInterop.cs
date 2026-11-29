@@ -23,21 +23,22 @@ namespace Motu.Interop
             return CopyTerrainMeshData(source, lod, worldSize, GetTerrainCoverageSources(terrain));
         }
 
-        internal static (IntPtr roads, IntPtr gravel) GetTerrainCoverageSources(IntPtr terrain)
+        internal static (IntPtr roads, IntPtr gravel, IntPtr dirt) GetTerrainCoverageSources(IntPtr terrain)
         {
             if (terrain == IntPtr.Zero)
                 return default;
             var roads = MotuNative.HasTerrainRoadCoverage(terrain) != 0 ? terrain : IntPtr.Zero;
             var gravel = roads != IntPtr.Zero || MotuNative.HasTerrainCartTracks(terrain) != 0
                 ? terrain : IntPtr.Zero;
-            return (roads, gravel);
+            var dirt = MotuNative.HasTerrainDirtCoverage(terrain) != 0 ? terrain : IntPtr.Zero;
+            return (roads, gravel, dirt);
         }
 
         internal static IslandPreparedMesh CopyTerrainMeshData(
             MotuNative.ExportMesh source,
             int lod,
             float worldSize,
-            (IntPtr roads, IntPtr gravel) coverageSources)
+            (IntPtr roads, IntPtr gravel, IntPtr dirt) coverageSources)
         {
             float[] roadCoverage = null;
             if (coverageSources.roads != IntPtr.Zero && source.vertices.length > 0)
@@ -59,8 +60,7 @@ namespace Motu.Interop
                     gravelCoverage = weights;
             }
 
-            // Terrain COLOR packs dirt, grass, river bed and coastal sand eligibility.
-            return CopyMeshData(
+            var data = CopyMeshData(
                 source.vertices,
                 source.normals,
                 source.triangles,
@@ -72,6 +72,19 @@ namespace Motu.Interop
                 worldSize,
                 roadCoverage,
                 gravelCoverage);
+
+            float[] dirtCoverage = null;
+            if (coverageSources.dirt != IntPtr.Zero)
+            {
+                dirtCoverage = new float[source.vertices.length];
+                if (MotuNative.CopyTerrainDirtCoverage(coverageSources.dirt, source.vertices, dirtCoverage) != 1)
+                    throw new InvalidOperationException("The Rust terrain export could not mark dirt vertices.");
+            }
+            // Terrain COLOR packs intentional dirt, grass, river bed and coastal sand.
+            // Stone follows the rendered mesh normals in the shader.
+            for (var index = 0; index < data.material.Length; index++)
+                data.material[index].r = dirtCoverage?[index] ?? 0f;
+            return data;
         }
 
         internal static Mesh CopyTerrainMesh(

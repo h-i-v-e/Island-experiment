@@ -522,7 +522,7 @@ pub(super) fn sample_mesh_triangle(
 /// Only numerical slack is accepted at an edge; clamping and normalising the
 /// weights prevents a tolerated negative weight from extrapolating a steep face.
 #[allow(clippy::cast_possible_truncation)]
-pub(super) fn precise_height(point: Vec2, triangle: [Vec3; 3]) -> Option<f32> {
+pub(crate) fn precise_height(point: Vec2, triangle: [Vec3; 3]) -> Option<f32> {
     let weights = precise_weights(point, triangle.map(Vec3::truncate))?;
     let [a, b, c] = triangle.map(|position| f64::from(position.z));
     Some((a * weights[0] + b * weights[1] + c * weights[2]) as f32)

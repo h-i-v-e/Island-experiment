@@ -1,11 +1,11 @@
 use super::{
     Adjacency, BinaryHeap, HashSet, MAXIMUM_GENTLE_RIVER_GRADE, Mesh, Ordering,
     RIVER_CHANNEL_DRAINAGE_FLOOR, RIVER_SURFACE_OFFSET, RiverChannelSettings, RiverCrossSection,
-    RiverNode, RiverSedimentBudget, SurfaceMaterial, VecDeque, WATERFALL_LANDING_LENGTH_MULTIPLIER,
-    WATERFALL_REFERENCE_ISLAND_HEIGHT, WATERFALL_SITE_BYPASS_MAX_HOPS,
-    WATERFALL_SITE_MINIMUM_BANK_SPAN_FRACTION, WATERFALL_SUPPORT_RUN, WATERFALL_TARGET_EDGE_LENGTH,
-    WaterfallClearanceIndex, WaterfallPatch, WaterfallPlacement,
-    expand_vertex_mask_through_river_to_banks,
+    RiverNode, RiverSedimentBudget, ShoreConstraints, SurfaceMaterial, VecDeque,
+    WATERFALL_LANDING_LENGTH_MULTIPLIER, WATERFALL_REFERENCE_ISLAND_HEIGHT,
+    WATERFALL_SITE_BYPASS_MAX_HOPS, WATERFALL_SITE_MINIMUM_BANK_SPAN_FRACTION,
+    WATERFALL_SUPPORT_RUN, WATERFALL_TARGET_EDGE_LENGTH, WaterfallClearanceIndex, WaterfallPatch,
+    WaterfallPlacement, expand_vertex_mask_through_river_to_banks,
 };
 
 #[derive(Clone, Copy, Debug)]
@@ -22,6 +22,7 @@ pub(super) struct RiverTerrain<'a> {
     pub(super) material: &'a mut SurfaceMaterial,
     pub(super) bedrock_rates: &'a [f32],
     pub(super) control_areas: &'a [f32],
+    pub(super) shore: Option<&'a ShoreConstraints<'a>>,
 }
 
 impl RiverTerrain<'_> {
@@ -34,6 +35,10 @@ impl RiverTerrain<'_> {
         if depth <= 0.0 || self.material.is_pinned(self.mesh.vertices[vertex]) {
             return;
         }
+        let depth = self.shore.map_or(depth, |shore| {
+            let point = self.mesh.vertices[vertex];
+            (point.z - shore.height(point, point.z - depth)).max(0.0)
+        });
         let loose_removed = depth.min(self.material.depths()[vertex]);
         let bedrock_removed = depth - loose_removed;
         self.mesh.vertices[vertex].z -= depth;
@@ -55,7 +60,11 @@ impl RiverTerrain<'_> {
         if self.material.is_pinned(self.mesh.vertices[vertex]) {
             return;
         }
-        let requested = (self.mesh.vertices[vertex].z - target).max(0.0);
+        let point = self.mesh.vertices[vertex];
+        let target = self
+            .shore
+            .map_or(target, |shore| shore.height(point, target));
+        let requested = (point.z - target).max(0.0);
         if requested == 0.0 {
             return;
         }
@@ -131,6 +140,7 @@ mod coastal_pin_tests {
             material: &mut material,
             bedrock_rates: &[1.0; 3],
             control_areas: &[1.0; 3],
+            shore: None,
         };
         for vertex in [0, 1] {
             terrain.lower_vertex_exactly(vertex, 0.01, &mut budget);

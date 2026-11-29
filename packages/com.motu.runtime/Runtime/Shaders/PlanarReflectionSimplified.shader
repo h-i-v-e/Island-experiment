@@ -130,7 +130,8 @@ Shader "Motu/Planar Reflection Simplified"
     fixed4 TerrainFragment(ReflectionVertexOutput input) : SV_Target
     {
         MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
-            input.localPosition, input.material, input.environment);
+            input.localPosition, MotuTerrainLocalUp(input.worldNormal, _IslandWorldToLocal),
+            input.material, input.environment);
         fixed3 albedo = lerp(_GroundDirtColor.rgb, _RockColor.rgb, coverage.rock);
         albedo = lerp(albedo, _SandColor.rgb, coverage.beach);
         albedo *= 1.0h - max(coverage.forestFloor * 0.28h, coverage.river * 0.18h);
@@ -164,7 +165,8 @@ Shader "Motu/Planar Reflection Simplified"
     fixed4 GrassFragment(ReflectionVertexOutput input) : SV_Target
     {
         MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
-            input.localPosition, input.material, input.environment);
+            input.localPosition, MotuTerrainLocalUp(input.worldNormal, _IslandWorldToLocal),
+            input.material, input.environment);
         clip(coverage.grass - 0.5h);
         fixed3 albedo = lerp(_GrassColorA.rgb, _GrassColorB.rgb, 0.45h);
         return FinishReflection(albedo, input);

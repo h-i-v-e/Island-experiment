@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use super::geometry::visible_river_water_coverage;
 use super::{
-    Mesh, RiverNetwork, SurfaceMaterial, WaterfallPatch, geometry::RiverMeshBuffers, surface,
+    Mesh, RiverNetwork, ShoreConstraints, SurfaceMaterial, WaterfallPatch,
+    geometry::RiverMeshBuffers, surface,
 };
 
 const CONTACT_EPSILON: f32 = 1.0e-9;
@@ -31,6 +32,7 @@ pub(super) fn finish(
         buffers,
         patches,
         bank_constraints,
+        None,
     );
     surface::build_with_heights(terrain, &water.visible, &water.heights, &buffers.river_uv)
 }
@@ -42,6 +44,7 @@ pub(super) fn grade_water(
     buffers: &mut RiverMeshBuffers,
     patches: &[WaterfallPatch],
     bank_constraints: &[(usize, usize)],
+    shore: Option<&ShoreConstraints<'_>>,
 ) -> WaterLevels {
     terrain.calculate_normals();
     let mut visible =
@@ -70,8 +73,8 @@ pub(super) fn grade_water(
         &mut water,
         &stations,
         bank_constraints,
+        shore,
     );
-    terrain.calculate_normals();
     WaterLevels {
         visible,
         heights: water,
@@ -175,8 +178,8 @@ fn insert_contacts(
     }
 }
 
-fn dry_edges(terrain: &Mesh, visible: &[u8], water: &[f32]) -> Vec<(usize, usize)> {
-    let mut edges = BTreeMap::<(u32, u32), usize>::new();
+pub(super) fn dry_edges(terrain: &Mesh, visible: &[u8], water: &[f32]) -> Vec<(usize, usize)> {
+    let mut edges = BTreeMap::<(u32, u32), (usize, (u32, u32))>::new();
     for face in terrain.triangles.chunks_exact(3) {
         if face.iter().any(|&i| visible[i as usize] == 0)
             || !face
@@ -191,12 +194,13 @@ fn dry_edges(terrain: &Mesh, visible: &[u8], water: &[f32]) -> Vec<(usize, usize
             continue;
         }
         for [a, b] in [[face[0], face[1]], [face[1], face[2]], [face[2], face[0]]] {
-            *edges.entry((a.min(b), a.max(b))).or_default() += 1;
+            let entry = edges.entry((a.min(b), a.max(b))).or_insert((0, (a, b)));
+            entry.0 += 1;
         }
     }
     edges
         .into_iter()
-        .filter_map(|((a, b), count)| {
+        .filter_map(|(_, (count, (a, b)))| {
             let (a, b) = (a as usize, b as usize);
             (count == 1
                 && [a, b].into_iter().all(|i| {
@@ -207,6 +211,7 @@ fn dry_edges(terrain: &Mesh, visible: &[u8], water: &[f32]) -> Vec<(usize, usize
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn grade_contacts(
     terrain: &mut Mesh,
     network: &RiverNetwork,
@@ -215,6 +220,7 @@ fn grade_contacts(
     water: &mut [f32],
     stations: &[f32],
     bank_constraints: &[(usize, usize)],
+    shore: Option<&ShoreConstraints<'_>>,
 ) {
     let outlets = super::finishing::outlet_ids(network);
     let mut upstream = HashMap::<usize, Vec<usize>>::new();
@@ -240,10 +246,12 @@ fn grade_contacts(
     }
     while let Some(down) = queue.pop_front() {
         for &up in upstream.get(&down).into_iter().flatten() {
-            let lift = terrain.vertices[down].z - terrain.vertices[up].z;
-            if lift > 0.0 {
+            let ground = terrain.vertices[up];
+            let target = terrain.vertices[down].z;
+            let target = super::lake_shore::protected_bank_lift(shore, ground, target);
+            if target > ground.z {
                 let gap = clearance(water[up], terrain.vertices[up].z);
-                terrain.vertices[up].z = terrain.vertices[down].z;
+                terrain.vertices[up].z = target;
                 // Preserve the frozen clearance, including the 3cm face gap.
                 water[up] = terrain.vertices[up].z + gap;
                 queue.push_back(up);
@@ -389,6 +397,7 @@ mod tests {
             &mut water,
             &stations,
             &[],
+            None,
         );
         let finished = surface::build_with_heights(&terrain, &visible, &water, &buffers.river_uv);
         assert_eq!(surface_dips(&finished), 0);
@@ -464,6 +473,7 @@ mod tests {
             &mut water,
             &stations,
             &[(0, 1)],
+            None,
         );
         assert!((terrain.vertices[1].z - 0.04).abs() < 1.0e-7);
         assert!((water[1] - terrain.vertices[1].z - gap).abs() < 1.0e-7);
@@ -490,6 +500,7 @@ mod tests {
             &mut buffers,
             &[],
             &[],
+            None,
         );
         let finished = surface::build_with_heights(
             &terrain,

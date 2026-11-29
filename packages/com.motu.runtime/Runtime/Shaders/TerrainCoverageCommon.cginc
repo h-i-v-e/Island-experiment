@@ -131,8 +131,14 @@ MotuTerrainNoise MotuSampleTerrainNoise(float3 localPosition)
     return result;
 }
 
+half MotuTerrainLocalUp(half3 worldNormal, float4x4 worldToIsland)
+{
+    return normalize(mul((float3x3)worldToIsland, worldNormal)).y;
+}
+
 MotuTerrainCoverage MotuBuildTerrainCoverage(
     float3 localPosition,
+    half localNormalUp,
     half4 material,
     half4 environment)
 {
@@ -140,16 +146,21 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
     result.noise = MotuSampleTerrainNoise(localPosition);
     half elevation = localPosition.y;
 
-    // Native vertex weights are dirt in the substrate, grass, river bed,
-    // and sand. Exposed stone is the complement of the dirt blend.
-    half dirtStrength = saturate(material.r);
+    // Use the normal of this tile for the slope, including when lighting
+    // uses a different normal from the baked atlas.
     half dirtPatch = dot(result.noise.patch.rg, half2(0.65h, 0.35h));
-    result.dirt = MotuTerrainWeightPatch(
-        dirtStrength,
-        (dirtPatch * 2.0h - 1.0h) * _RockBoundaryNoiseStrength,
-        0.18h);
+    half coherentNoise = lerp(result.noise.broad.r, result.noise.macro.r, 0.25h);
+    half cutoffNoise = saturate(0.5h + 0.5h * coherentNoise
+        + (dirtPatch - 0.5h) * _RockBoundaryNoiseStrength);
+    // The midpoint of the dirt-to-stone blend varies from 30 to 45 degrees.
+    half cutoffUp = lerp(0.8660h, 0.7071h, cutoffNoise);
+    half slopeDistance = localNormalUp - cutoffUp;
+    half slopeBlend = max(0.035h, 0.5h * fwidth(slopeDistance));
+    half slopeDirt = smoothstep(-slopeBlend, slopeBlend, slopeDistance);
+    half forcedDirt = saturate(max(material.r, 1.0h - environment.w));
+    result.dirt = lerp(slopeDirt, 1.0h, forcedDirt);
     result.rock = 1.0h - result.dirt;
-    result.topProjection = smoothstep(0.0h, 0.30h, dirtStrength);
+    result.topProjection = smoothstep(0.0h, 0.30h, max(slopeDirt, forcedDirt));
 
     half riverNoise = clamp(
         dot(result.noise.broad, half3(0.577h, -0.577h, 0.577h)),
@@ -212,8 +223,9 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
     // Crop soil replaces grass and the loose organic/stone surface. Paths
     // and roads use the vertex profiles below, over the crop soil.
     half uncultivated = 1.0h - MotuWheatGroundCoverage(localPosition.xz);
-    result.forestFloor *= uncultivated * result.topProjection;
-    result.stones *= uncultivated * result.topProjection;
+    half naturalGround = uncultivated * result.topProjection * (1.0h - forcedDirt);
+    result.forestFloor *= naturalGround;
+    result.stones *= naturalGround;
 
     // Paving blends into the underlying soil. Stair paths and ruts share the gravel mask.
     result.road = smoothstep(0.5h, 1.0h, environment.z);
@@ -232,6 +244,7 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
         max(result.forestFloor, result.stones));
     result.grass = MotuTerrainWeightPatch(
         saturate(material.g), grassPatch - 0.5h, 0.05h)
+        * result.dirt
         * step(0.0h, elevation)
         * (1.0h - grassObstruction)
         * (1.0h - max(result.gravel, result.road))
@@ -270,7 +283,7 @@ half MotuTopTextureWeight(half topProjection, half coherentNoise)
 
 half MotuDirtTextureProjection(half topProjection, half coherentNoise, half normalUp)
 {
-    // Baked dirt weights can intentionally cover steep cut banks. Fade just
+    // Dirt paint can intentionally cover steep cut banks. Fade just
     // the top-down recipe from about 40 to 50 degrees around cos(45 degrees).
     half slopeFade = smoothstep(0.6471h, 0.7671h, normalUp);
     return MotuTopTextureWeight(topProjection, coherentNoise) * slopeFade;

@@ -117,6 +117,7 @@ fixed4 GrassFragment(GrassVertexOutput input) : SV_Target
     float3 fieldPosition = MotuTerrainFieldPosition(localPosition);
     MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
         localPosition,
+        MotuTerrainLocalUp(normal, _IslandWorldToLocal),
         input.material,
         input.environment);
     clip(coverage.grass - 1.0e-4h);

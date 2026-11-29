@@ -448,6 +448,23 @@ fn projected_area(face: [Vec2; 3]) -> f64 {
 }
 
 impl Lakes {
+    pub(super) fn shore_segments<'a>(
+        &'a self,
+        terrain: &'a Mesh,
+    ) -> impl Iterator<Item = [Vec2; 2]> + 'a {
+        self.faces(terrain).filter_map(|(_, face)| {
+            let level = self.lakes[face.basin].level;
+            let mut crossings = (0..3).filter_map(|edge| {
+                let from = face.vertices[edge];
+                let to = face.vertices[(edge + 1) % 3];
+                let crosses =
+                    (terrain.vertices[from].z < level) != (terrain.vertices[to].z < level);
+                crosses.then(|| shore_intersection(terrain, from, to, level))
+            });
+            Some([crossings.next()?, crossings.next()?])
+        })
+    }
+
     fn follow_finished_banks(&mut self, terrain: &Mesh, rivers: &[River], channels: &LakeChannels) {
         let gates: Vec<_> = self
             .lakes

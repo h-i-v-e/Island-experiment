@@ -92,12 +92,14 @@ use gpu_generation::GpuParticleErosionScratch;
 pub(crate) use material::{SurfaceMaterial, projected_vertex_control_areas};
 use material::{TerrainEnvironmentField, TerrainMaterialField};
 pub(crate) use sampling::TerrainSupportSample;
+pub(crate) use sampling::precise_height;
 #[cfg(test)]
 use sampling::sample_mesh_surface;
 pub use sampling::{SurfaceMaps, Terrain};
 use sampling::{
     SurfaceSample, TriangleIndex, bury_river_banks, mesh_surface, sample_mesh_triangle,
 };
+pub(crate) use spatial_bins::SpatialBins;
 use surface_maps::bake_surface_maps;
 
 const DETAIL_DISPLACEMENT_RATIO: f32 = 0.025;

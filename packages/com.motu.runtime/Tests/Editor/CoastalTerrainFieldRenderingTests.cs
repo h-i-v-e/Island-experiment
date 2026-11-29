@@ -126,6 +126,14 @@ namespace Motu.Tests
                     return Sample(material, target, readback, 0, 0);
                 }
 
+                Assert.That(ProbeSlope(30f).y, Is.EqualTo(1f).Within(.005f));
+                Assert.That(ProbeSlope(60f).z, Is.EqualTo(1f).Within(.005f));
+                material.SetFloat("_ProbeDirtOverride", .5f);
+                Assert.That(ProbeSlope(60f).y, Is.EqualTo(.5f).Within(.005f));
+                material.SetVector("_ProbeEnvironment", new Vector4(0f, 0f, 0f, 0f));
+                Assert.That(ProbeSlope(60f).z, Is.EqualTo(0f).Within(.005f));
+                material.SetVector("_ProbeEnvironment", new Vector4(0f, 0f, 0f, 1f));
+                material.SetFloat("_ProbeDirtOverride", 1f);
                 var shallow = ProbeSlope(30f);
                 var transition = ProbeSlope(45f);
                 var steep = ProbeSlope(60f);
@@ -137,6 +145,47 @@ namespace Motu.Tests
                 Assert.That(steep.w, Is.GreaterThan(.025f));
                 material.SetFloat("_DirtNormalStrength", 0f);
                 Assert.That(ProbeSlope(60f).w, Is.EqualTo(0f).Within(.005f));
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                Object.DestroyImmediate(noise);
+                Object.DestroyImmediate(readback);
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(material);
+            }
+        }
+
+        [TestCase(0f, 30f, 1f)]
+        [TestCase(1f, 45f, 0f)]
+        public void CoherentNoiseMovesAndSoftensTheStoneCutoff(float noiseValue, float cutoff, float rockAt37Degrees)
+        {
+            if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat))
+                Assert.Ignore("Terrain coverage comparison requires floating-point render targets.");
+            var material = new Material(Shader.Find("Hidden/Motu/Tests/Coastal Terrain Field"));
+            var target = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat);
+            var readback = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
+            var noise = new Texture3D(1, 1, 1, TextureFormat.RGBA32, false);
+            var previous = RenderTexture.active;
+            try
+            {
+                noise.SetPixels(new[] { new Color(noiseValue, noiseValue, noiseValue, 1f) });
+                noise.Apply();
+                material.SetTexture("_CliffNoise3D", noise);
+                material.SetFloat("_ProbeDirtProjection", 1f);
+
+                float StoneAt(float degrees)
+                {
+                    material.SetFloat("_ProbeNormalUp", Mathf.Cos(degrees * Mathf.Deg2Rad));
+                    return Sample(material, target, readback, 0, 0).z;
+                }
+
+                Assert.That(StoneAt(37f), Is.EqualTo(rockAt37Degrees).Within(.01f));
+                Assert.That(StoneAt(cutoff), Is.EqualTo(.5f).Within(.015f));
+                Assert.That(StoneAt(cutoff - 1.5f), Is.InRange(.02f, .45f));
+                Assert.That(StoneAt(cutoff + 1.5f), Is.InRange(.55f, .98f));
+                material.SetFloat("_ProbeDirtOverride", 1f);
+                Assert.That(StoneAt(cutoff + 10f), Is.EqualTo(0).Within(.005f));
             }
             finally
             {

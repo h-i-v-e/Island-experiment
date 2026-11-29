@@ -1,6 +1,6 @@
 use super::{
     Adjacency, BinaryHeap, ENABLE_FINAL_WATERFALL_REJECTION, FINAL_RIVER_PROFILE_ATTRACTION,
-    FINAL_RIVER_RELAXATION, FINAL_RIVER_RELAXATION_PASSES, HashMap, HashSet,
+    FINAL_RIVER_RELAXATION, FINAL_RIVER_RELAXATION_PASSES, HashMap, HashSet, LakeShorePin,
     MAXIMUM_RIVER_BANK_BLEND_WIDTH, MAXIMUM_RIVER_EDGE_LENGTH, MINIMUM_RIVER_BANK_BLEND_WIDTH,
     MINIMUM_RIVER_EDGE_LENGTH, Mesh, PRECARVE_CONFLUENCE_CONNECTOR_RINGS,
     PRECARVE_VALLEY_CENTRE_DEPTH, PRECARVE_VALLEY_OUTER_RINGS, PRECARVE_WATERFALL_BANK_RINGS,
@@ -1928,7 +1928,7 @@ impl<'a> RiverGeometryBuilder<'a> {
         }
     }
 
-    pub(super) fn build(mut self) -> BuiltRiverGeometry {
+    pub(super) fn build(mut self, lake_shore: Option<&LakeShorePin>) -> BuiltRiverGeometry {
         self.refine_channel();
         let patches = derive_waterfall_patches(self.network, self.terrain);
         super::finishing::align_waterfall_corridors(self.terrain, &mut self.buffers, &patches);
@@ -1940,14 +1940,19 @@ impl<'a> RiverGeometryBuilder<'a> {
             &mut constraints,
         );
         self.finish_channel(&constraints);
-        self.finish_waterfalls(&patches, &mut constraints);
+        self.finish_waterfalls(&patches, &mut constraints, lake_shore.is_some());
         self.constrain_coastline(&patches, &mut constraints);
         self.smooth_river_banks(&constraints);
+        let shore = lake_shore.map(|pin| pin.at_channels(self.terrain));
+        if let Some(shore) = &shore {
+            shore.apply(self.terrain);
+        }
         let bank_constraints = super::finishing::grade_upstream_banks(
             self.terrain,
             self.network,
             &self.buffers,
             &patches,
+            shore.as_ref(),
         );
         let water = super::contact_banks::grade_water(
             self.terrain,
@@ -1956,7 +1961,16 @@ impl<'a> RiverGeometryBuilder<'a> {
             &mut self.buffers,
             &patches,
             &bank_constraints,
+            shore.as_ref(),
         );
+        super::bank_apron::soften_dry_banks(
+            self.terrain,
+            self.network,
+            &water,
+            &constraints,
+            shore.as_ref(),
+        );
+        self.terrain.calculate_normals();
         let mut water_bed = vec![false; self.terrain.vertices.len()];
         let (river_mesh, lake_channels) = if self.network.lakes.lakes.is_empty() {
             (
@@ -2051,6 +2065,7 @@ impl<'a> RiverGeometryBuilder<'a> {
         &mut self,
         patches: &[WaterfallPatch],
         constraints: &mut WaterfallTerrainConstraints,
+        defer_lake_bank_grade: bool,
     ) {
         enforce_final_waterfall_edge_relationships(
             self.terrain,
@@ -2084,7 +2099,15 @@ impl<'a> RiverGeometryBuilder<'a> {
             );
         }
         enforce_waterfall_downstream_ceiling(self.terrain, &constraints.terrain_ceiling);
-        super::finishing::grade_upstream_banks(self.terrain, self.network, &self.buffers, patches);
+        if !defer_lake_bank_grade {
+            super::finishing::grade_upstream_banks(
+                self.terrain,
+                self.network,
+                &self.buffers,
+                patches,
+                None,
+            );
+        }
         rebuild_final_waterfall_support_mask(
             self.terrain,
             patches,

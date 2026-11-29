@@ -270,11 +270,12 @@ normal preparation, terrain streaming, rivers, materials, vegetation, colliders,
 and optional navigation path. Local X follows the strip; local Z runs from the
 low seaward edge to the high inland edge. The terrain repeats along X rather
 than being physically bent into a cylinder. Each section forms a broad bay
-between headlands, with a noisier mountain mass behind it. Fine relief continues
-through the shallow bay rather than following the coastal ramp, allowing small
-offshore islands to emerge. The existing continental/detail noise controls tune
-that relief; water ratio shifts the shoreline without compressing the inland
-climb into a thin wall.
+between headlands, with a gentler lower mainland and a sharper climb near the
+inland edge. Generation redistributes the existing elevations before erosion,
+so the cliff shape uses the original height range. Rivers and spill lakes finish
+below the rear slope. Fine relief in the shallow bay allows small offshore
+islands to emerge. The existing continental/detail noise controls tune that
+relief, and water ratio shifts the shoreline.
 
 `CoherentIslandFactory` builds a complete cylindrical world with a coastal row
 at both north/south limits and noise-selected islands in between. The geometry
@@ -316,9 +317,10 @@ from one section into another.
 Coastal settings and the coastal algorithm revision participate in snapshot
 cache identity. Repeated copies of a canonical section reuse its generated data
 while retaining distinct world placement. Standalone generation settings still
-default to circular islands. The bay revision automatically bypasses cached
-wall-shaped coastal terrain. A native revision check prevents an older loaded
-library from writing that old geometry into the new cache entries.
+default to circular islands. The current revision regenerates coastal sections
+and their horizon meshes with the revised inland profile. A native revision
+check prevents an older loaded library from writing old geometry into the new
+cache entries.
 Coastal generation currently uses the CPU pipeline; explicitly selecting GPU
 generation for a coastal section returns an error.
 After installing the updated native library, restart Unity before generating a

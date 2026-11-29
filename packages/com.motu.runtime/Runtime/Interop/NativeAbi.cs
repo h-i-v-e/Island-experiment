@@ -17,6 +17,8 @@ namespace Motu.Interop
         private static extern uint GetMotuAbiForestOffset(uint fieldId);
         [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
         private static extern uint GetMotuTerrainSurfaceAtlasVersion();
+        [DllImport("motu", EntryPoint = "HasTerrainDirtCoverage", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int ProbeTerrainDirtCoverage(IntPtr handle);
 
         internal static void Validate()
         {
@@ -27,6 +29,7 @@ namespace Motu.Interop
                     throw new InvalidOperationException($"Motu native ABI {actual} does not match managed ABI {Version}. Install matching packages and restart Unity.");
                 if (GetMotuTerrainSurfaceAtlasVersion() != 1)
                     throw new InvalidOperationException("Motu native terrain atlases are unavailable. Rebuild with the surface-atlas feature and restart Unity.");
+                ProbeTerrainDirtCoverage(IntPtr.Zero);
                 Type[] types = { typeof(MotuNative.Options), typeof(MotuNative.ForestOptions),
                     typeof(MotuNative.ReedOptions), typeof(MotuNative.FernOptions),
                     typeof(MotuNative.Vector3Array), typeof(MotuNative.TriangleArray),

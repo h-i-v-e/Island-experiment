@@ -1,9 +1,110 @@
-//! Freeze uphill constraints along the dry rungs modified by bank smoothing.
+//! Grade the dry ground around the river contact.
 use std::collections::BTreeMap;
 
-use super::{Mesh, RiverNetwork, Vec2, WaterfallPatch, geometry::RiverMeshBuffers};
+use crate::terrain::SpatialBins;
+
+use super::{
+    ISLAND_WORLD_METRES, Mesh, RiverNetwork, ShoreConstraints, Vec2, Vec3, WaterfallPatch,
+    WaterfallTerrainConstraints,
+    contact_banks::{WaterLevels, dry_edges},
+    geometry::RiverMeshBuffers,
+    smoothstep,
+};
 
 pub(super) const FULL_RINGS: u8 = 2;
+const BANK_CUT_SLOPE: f32 = 1.2;
+const BANK_FULL_WIDTH_METRES: f32 = 2.0;
+const BANK_BLEND_WIDTH_METRES: f32 = 8.0;
+const MAX_BANK_CUT_METRES: f32 = 3.0;
+
+/// Taper the dry side of the finished waterline across world-space distance.
+/// The contact and every wet vertex stay fixed, so the water mesh can use the
+/// same clipped edges and depths after the bank is softened.
+pub(super) fn soften_dry_banks(
+    terrain: &mut Mesh,
+    network: &RiverNetwork,
+    water: &WaterLevels,
+    constraints: &WaterfallTerrainConstraints,
+    shore: Option<&ShoreConstraints<'_>>,
+) {
+    let protected = |i: usize| {
+        constraints.patch.get(i).copied().unwrap_or(false)
+            || constraints.pinned.get(i).copied().unwrap_or(false)
+            || constraints.support.get(i).copied().unwrap_or(false)
+    };
+    let edges = dry_edges(terrain, &water.visible, &water.heights);
+    if edges.is_empty() {
+        return;
+    }
+    let mut banks = SpatialBins::new();
+    for (a, b) in edges {
+        if protected(a) || protected(b) {
+            continue;
+        }
+        let span = [a, b].map(|i| terrain.vertices[i] * ISLAND_WORLD_METRES);
+        let [start, end] = span.map(Vec3::truncate);
+        banks.insert(
+            start.min(end) - BANK_BLEND_WIDTH_METRES,
+            start.max(end) + BANK_BLEND_WIDTH_METRES,
+            span,
+        );
+    }
+
+    let perimeter = terrain.perimeter_mask();
+    for (i, point) in terrain.vertices.iter_mut().enumerate() {
+        if perimeter[i]
+            || protected(i)
+            || point.z <= super::SEA_PLANE_CLEARANCE
+            || network.ocean.get(i).copied().unwrap_or(false)
+            || (water.visible[i] != 0 && point.z <= water.heights[i])
+        {
+            continue;
+        }
+        let xy = point.truncate() * ISLAND_WORLD_METRES;
+        let Some((distance_squared, contact_height)) = banks
+            .nearby(xy, xy)
+            .filter_map(|&span| dry_distance_to_contact(xy, span))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+        else {
+            continue;
+        };
+        let distance = distance_squared.sqrt();
+        let progress = (distance - BANK_FULL_WIDTH_METRES)
+            / (BANK_BLEND_WIDTH_METRES - BANK_FULL_WIDTH_METRES);
+        let height = point.z * ISLAND_WORLD_METRES;
+        let bank_height = BANK_CUT_SLOPE.mul_add(distance, contact_height);
+        let cut = (height - bank_height).clamp(0.0, MAX_BANK_CUT_METRES);
+        if cut <= 0.0 {
+            continue;
+        }
+        let target = (height - cut * (1.0 - smoothstep(progress))) / ISLAND_WORLD_METRES;
+        let floor = if water.visible[i] != 0 {
+            (water.heights[i] + 1.0e-8).max(super::SEA_PLANE_CLEARANCE)
+        } else {
+            super::SEA_PLANE_CLEARANCE
+        };
+        let target = shore.map_or(target, |shore| shore.height(*point, target));
+        point.z = point.z.min(target.max(floor));
+    }
+}
+
+fn dry_distance_to_contact(point: Vec2, [start, end]: [Vec3; 2]) -> Option<(f32, f32)> {
+    let edge = end.truncate() - start.truncate();
+    let offset = point - start.truncate();
+    let length_squared = edge.length_squared();
+    // A counterclockwise wet face leaves its dry side to the right.
+    if edge.perp_dot(offset) >= 0.0 || length_squared <= f32::EPSILON {
+        return None;
+    }
+    let fraction = (edge.dot(offset) / length_squared).clamp(0.0, 1.0);
+    let distance_squared = offset.distance_squared(edge * fraction);
+    (distance_squared < BANK_BLEND_WIDTH_METRES.powi(2)).then(|| {
+        (
+            distance_squared,
+            (end.z - start.z).mul_add(fraction, start.z),
+        )
+    })
+}
 
 fn contour_edges(terrain: &Mesh, rungs: &[u8]) -> Vec<(usize, usize)> {
     let mut edges = BTreeMap::<_, usize>::new();
@@ -170,4 +271,80 @@ pub(super) fn constraints(
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rivers::{lakes::Lakes, surface};
+
+    #[test]
+    fn dry_bank_taper_keeps_water_contacts_perimeter_and_waterfall_support() {
+        let mut terrain = Mesh::default();
+        let columns = 5;
+        for row in 0..4 {
+            for (x, height) in [
+                (-2.0, 8.0),
+                (0.0, 10.0),
+                (1.0, 14.0),
+                (5.0, 18.0),
+                (12.0, 20.0),
+            ] {
+                terrain
+                    .vertices
+                    .push(Vec3::new(100.0 + x, 100.0 + row as f32, height) / ISLAND_WORLD_METRES);
+            }
+            if row == 0 {
+                continue;
+            }
+            for col in 0..columns - 1 {
+                let a = (row - 1) * columns + col;
+                let b = a + columns;
+                terrain.triangles.extend([a, a + 1, b, b, a + 1, b + 1]);
+            }
+        }
+
+        let count = terrain.vertices.len();
+        let water = WaterLevels {
+            visible: vec![2; count],
+            heights: vec![10.0 / ISLAND_WORLD_METRES; count],
+        };
+        let network = RiverNetwork {
+            rivers: Vec::new(),
+            join_vertices: Vec::new(),
+            waterfalls: Vec::new(),
+            river_mesh_ends: Vec::new(),
+            max_flow: 0,
+            max_height: 20.0 / ISLAND_WORLD_METRES,
+            ocean: vec![false; count],
+            perimeter: terrain.perimeter_mask(),
+            cross_sections: Vec::new(),
+            lakes: Lakes::default(),
+        };
+        let mut constraints = WaterfallTerrainConstraints {
+            patch: vec![false; count],
+            pinned: vec![false; count],
+            support: vec![false; count],
+            water_unclamped: vec![false; count],
+            terrain_ceiling: vec![f32::INFINITY; count],
+        };
+        constraints.support[12] = true;
+
+        let uv = vec![Vec2::ZERO; count];
+        let before_water =
+            surface::build_with_heights(&terrain, &water.visible, &water.heights, &uv);
+        let before = terrain.vertices.clone();
+        soften_dry_banks(&mut terrain, &network, &water, &constraints, None);
+        let after_water =
+            surface::build_with_heights(&terrain, &water.visible, &water.heights, &uv);
+
+        let height = |index: usize| terrain.vertices[index].z * ISLAND_WORLD_METRES;
+        assert!((height(7) - 11.2).abs() < 1.0e-4);
+        assert!((height(8) - 17.0).abs() < 1.0e-4);
+        for i in [2, 5, 6, 9, 12] {
+            assert_eq!(terrain.vertices[i], before[i]);
+        }
+        assert_eq!(before_water.vertices, after_water.vertices);
+        assert_eq!(before_water.triangles, after_water.triangles);
+    }
 }

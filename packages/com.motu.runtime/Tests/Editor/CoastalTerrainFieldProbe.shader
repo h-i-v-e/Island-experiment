@@ -9,6 +9,7 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
         _ProbeRoadCoverage ("Probe road coverage", Float) = 0
         _ProbeWheatCoverage ("Probe wheat coverage", Float) = 0
         _ProbeDirtProjection ("Probe dirt projection", Float) = 0
+        _ProbeDirtOverride ("Dirt override", Float) = 0
         _ProbeNormalUp ("Surface normal up component", Float) = 1
         _ProbeEnvironment ("Terrain environment", Vector) = (0,0,0,1)
         _CliffNoisePeriod ("Noise period", Float) = 160
@@ -42,6 +43,7 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
             float _ProbeRoadCoverage;
             float _ProbeWheatCoverage;
             float _ProbeDirtProjection;
+            half _ProbeDirtOverride;
             half _ProbeNormalUp;
             float4 frag(v2f_img input) : SV_Target
             {
@@ -50,7 +52,8 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
                 if (_ProbeDirtProjection > 0.5)
                 {
                     MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
-                        _ProbeLocalPosition.xyz, half4(1, 0, 0, 0), _ProbeEnvironment);
+                        _ProbeLocalPosition.xyz, _ProbeNormalUp,
+                        half4(_ProbeDirtOverride, 0, 0, 0), _ProbeEnvironment);
                     half projection = MotuDirtTextureProjection(coverage.topProjection, 0.25h, _ProbeNormalUp);
                     half3 normal = MotuProceduralDirtNormal(half3(0, 1, 0),
                         MotuTerrainFieldPosition(_ProbeLocalPosition.xyz), coverage.noise.broad, _DirtNormalStrength);
@@ -59,7 +62,8 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
                 if (_ProbeWheatCoverage > 0.5 || _ProbeRoadCoverage > 0.5)
                 {
                     MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
-                        _ProbeLocalPosition.xyz, half4(1, 1, 0, 0), _ProbeEnvironment);
+                        _ProbeLocalPosition.xyz, _ProbeNormalUp,
+                        half4(_ProbeDirtOverride, 1, 0, 0), _ProbeEnvironment);
                     if (_ProbeWheatCoverage > 0.5)
                         return float4(MotuWheatGroundCoverage(_ProbeLocalPosition.xz),
                             coverage.grass, coverage.forestFloor, coverage.stones);

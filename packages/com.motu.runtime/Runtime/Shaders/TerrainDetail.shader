@@ -651,6 +651,7 @@ Shader "Motu/Terrain Unified"
                 float3 localPosition = input.islandLocalPosition;
                 half bakedMapWeight = MotuTerrainBakedMapWeight(localPosition);
                 half3 geometricNormal = normalize(input.geometricWorldNormal);
+                half localNormalUp = MotuTerrainLocalUp(geometricNormal, _IslandWorldToLocal);
                 UNITY_BRANCH
                 if (_WorldNormalWeight > 0.5h)
                 {
@@ -673,6 +674,7 @@ Shader "Motu/Terrain Unified"
                 half elevation = localPosition.y;
                 MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
                     localPosition,
+                    localNormalUp,
                     input.material,
                     input.environment);
 
@@ -726,11 +728,10 @@ Shader "Motu/Terrain Unified"
                         + coverage.noise.detail.r * 0.55h,
                     -1.0h,
                     1.0h);
-                half3 terrainUp = UnityObjectToWorldNormal(half3(0.0h, 1.0h, 0.0h));
                 half dirtTextureProjection = MotuDirtTextureProjection(
                     coverage.topProjection,
                     dirtPatchNoise,
-                    dot(geometricNormal, terrainUp));
+                    localNormalUp);
                 half forestTextureProjection = MotuTopTextureWeight(
                     coverage.topProjection,
                     forestPatchNoise);
@@ -940,6 +941,7 @@ Shader "Motu/Terrain Unified"
                 UNITY_BRANCH
                 if (roadWeight > 0.0h)
                 {
+                    half3 terrainUp = UnityObjectToWorldNormal(half3(0.0h, 1.0h, 0.0h));
                     float2 roadUv = RoadUv(fieldPosition.xz + parallaxWorldOffset);
                     half3 roadColor = UNITY_SAMPLE_TEX2DARRAY(
                         _TerrainAlbedoArray, float3(roadUv, MOTU_LAYER_ROAD)).rgb;

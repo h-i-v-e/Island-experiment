@@ -320,6 +320,16 @@ impl TerrainMaterialField {
     }
 }
 
+impl Terrain {
+    pub(crate) fn has_ground_disturbance(&self) -> bool {
+        !self.disturbed_ground.is_empty()
+    }
+
+    pub(crate) fn ground_disturbance_at(&self, point: Vec2) -> f32 {
+        sample_vertex_field(self, point, |vertex| self.ground_disturbance(vertex)).clamp(0., 1.)
+    }
+}
+
 fn sample_vertex_field<T>(terrain: &Terrain, point: Vec2, value: impl Fn(usize) -> T) -> T
 where
     T: std::ops::Mul<f32, Output = T> + std::ops::Add<Output = T>,

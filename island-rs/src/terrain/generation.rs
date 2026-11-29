@@ -266,7 +266,7 @@ pub(super) fn generate_final_rivers(
         let mut attempt_lod0 = prepared_lod0.clone();
         let mut attempt_material = prepared_material.clone();
         let excluded = coastal_strip
-            .map(|field| field.river_exclusions(&attempt_lod0, &detail_adjacency))
+            .map(|field| field.final_river_exclusions(&attempt_lod0, &detail_adjacency))
             .unwrap_or_default();
         let mut network = RiverNetwork::generate_with_lake_terrain(
             &attempt_lod0,
@@ -281,6 +281,7 @@ pub(super) fn generate_final_rivers(
             inherited_sources,
             Some(lod0),
         );
+        let lake_shore = network.lake_shore_pin(lod0, &detail_adjacency, channel_settings);
         network.shape_with_settings_and_waterfall_rejections(
             &mut attempt_lod0,
             &detail_adjacency,
@@ -292,11 +293,13 @@ pub(super) fn generate_final_rivers(
                 channel_settings,
             },
             &rejected_waterfall_vertices,
+            lake_shore.as_ref(),
         );
         let parts = network.into_parts_with_waterfall_failures(
             &mut attempt_lod0,
             &mut attempt_material,
             seed,
+            lake_shore.as_ref(),
         );
         let rejected_before = rejected_waterfall_vertices.len();
         rejected_waterfall_vertices.extend(parts.failed_waterfalls);

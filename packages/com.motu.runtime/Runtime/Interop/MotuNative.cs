@@ -498,6 +498,12 @@ namespace Motu.Interop
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int CopyTerrainRoadCoverage(IntPtr handle, Vector3Array vertices, [Out] float[] weights);
 
+        [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int HasTerrainDirtCoverage(IntPtr handle);
+
+        [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int CopyTerrainDirtCoverage(IntPtr handle, Vector3Array vertices, [Out] float[] weights);
+
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern int CopyTerrainGravelCoverage(IntPtr handle, Vector3Array vertices, [Out] float[] weights);
 

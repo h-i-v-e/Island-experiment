@@ -31,6 +31,7 @@ mod drainage_tests;
 mod finishing;
 mod geometry;
 mod lake_routes;
+mod lake_shore;
 mod lakes;
 mod rocks;
 mod surface;
@@ -62,6 +63,7 @@ use geometry::{
     lower_precarve_river_corridors_to_profiles, lower_precarve_river_valleys,
     raise_precarve_waterfall_shoulders, river_reaches_ocean, transfer_tributary_budgets,
 };
+use lake_shore::{LakeShorePin, ShoreConstraints};
 pub(crate) use lakes::LakeWater;
 use rocks::generate_river_rock_mesh;
 pub(crate) use rocks::{
@@ -514,6 +516,15 @@ impl RiverNetwork {
             .map(|node| node.position.truncate())
     }
 
+    pub(crate) fn lake_shore_pin(
+        &self,
+        terrain: &Mesh,
+        adjacency: &Adjacency,
+        settings: RiverChannelSettings,
+    ) -> Option<LakeShorePin> {
+        LakeShorePin::new(terrain, adjacency, self, settings)
+    }
+
     fn lake_level(&self, vertex: usize) -> Option<f32> {
         lake_level(&self.lakes, vertex)
     }
@@ -575,6 +586,7 @@ impl RiverNetwork {
             material,
             options,
             &HashSet::new(),
+            None,
         );
     }
 
@@ -585,6 +597,7 @@ impl RiverNetwork {
         material: &mut SurfaceMaterial,
         options: RiverShapeOptions,
         rejected_waterfall_vertices: &HashSet<usize>,
+        lake_shore: Option<&LakeShorePin>,
     ) {
         material.submerged_river_carves_mut();
         if self.rivers.is_empty() {
@@ -599,6 +612,10 @@ impl RiverNetwork {
         self.jiggle(mesh);
         if options.smooth {
             self.smooth(mesh, adjacency);
+        }
+        let shore = lake_shore.map(|pin| pin.at_channels(mesh));
+        if let Some(shore) = &shore {
+            shore.apply(mesh);
         }
         material.rescale_to_volume(mesh, loose_volume);
         let bedrock_rates: Vec<f32> = material
@@ -617,6 +634,7 @@ impl RiverNetwork {
                 channel_settings: options.channel_settings,
                 rejected_waterfall_vertices,
             },
+            shore.as_ref(),
         );
         self.refresh(mesh);
         let footprint = build_river_footprint(self, mesh, adjacency, false);
@@ -633,8 +651,9 @@ impl RiverNetwork {
         mesh: &mut Mesh,
         material: &mut SurfaceMaterial,
         seed: u64,
+        lake_shore: Option<&LakeShorePin>,
     ) -> RiverParts {
-        let mut geometry = self.build_mesh_with_mask(mesh, material, seed);
+        let mut geometry = self.build_mesh_with_mask(mesh, material, seed, lake_shore);
         for (bed, lake) in geometry.river_bed.iter_mut().zip(&self.lakes.vertex_lake) {
             *bed |= lake.is_some();
         }
@@ -736,6 +755,7 @@ impl RiverNetwork {
         material: &mut SurfaceMaterial,
         bedrock_rates: &[f32],
         options: RiverCarveOptions<'_>,
+        shore: Option<&ShoreConstraints<'_>>,
     ) {
         debug_assert_eq!(material.depths().len(), mesh.vertices.len());
         debug_assert_eq!(bedrock_rates.len(), mesh.vertices.len());
@@ -749,13 +769,14 @@ impl RiverNetwork {
         if !self.prepare_valid_channel_profiles(mesh, adjacency, base_width, options) {
             return;
         }
-        self.prepare_channel_terrain(mesh, adjacency, material, options);
+        self.prepare_channel_terrain(mesh, adjacency, material, options, shore);
         let mut terrain = RiverTerrain {
             mesh,
             adjacency,
             material,
             bedrock_rates,
             control_areas: &control_areas,
+            shore,
         };
         self.carve_prepared_channels(&mut terrain, options.form_deltas);
     }
@@ -788,9 +809,13 @@ impl RiverNetwork {
         adjacency: &Adjacency,
         material: &mut SurfaceMaterial,
         options: RiverCarveOptions<'_>,
+        shore: Option<&ShoreConstraints<'_>>,
     ) {
         lower_precarve_river_valleys(self, mesh, adjacency);
         raise_precarve_waterfall_shoulders(self, mesh, adjacency);
+        if let Some(shore) = shore {
+            shore.apply(mesh);
+        }
         self.refresh_after_vertical_displacement(mesh);
         // Valley and waterfall-shoulder shaping can move the incoming and
         // receiving centrelines by different amounts. Reconcile again after
@@ -798,10 +823,16 @@ impl RiverNetwork {
         // topology inherit one continuous downhill profile at every join.
         self.reconcile_confluence_profiles();
         lower_precarve_river_corridors_to_profiles(self, mesh, adjacency);
+        if let Some(shore) = shore {
+            shore.apply(mesh);
+        }
         self.refresh(mesh);
         if !options.form_deltas {
             let loose_volume = material.volume(mesh);
             self.form_channel_rings(mesh, adjacency);
+            if let Some(shore) = shore {
+                shore.apply(mesh);
+            }
             material.rescale_to_volume(mesh, loose_volume);
             let footprint = build_river_footprint(self, mesh, adjacency, false);
             update_achieved_cross_sections(
@@ -847,6 +878,7 @@ impl RiverNetwork {
             &footprint,
             channel_parameters,
             &carve,
+            terrain.shore,
         );
         carve_confluence_connectors(self, terrain, &footprint, channel_parameters, &mut budgets);
         self.reconcile_carved_confluence_profiles(terrain, &known_surfaces, &mut budgets);
@@ -876,6 +908,7 @@ impl RiverNetwork {
                     &footprint,
                     channel_parameters,
                     &carve,
+                    terrain.shore,
                 );
                 carve_confluence_connectors(
                     self,
@@ -1236,7 +1269,8 @@ impl RiverNetwork {
         _adjacency: &Adjacency,
         material: &mut SurfaceMaterial,
     ) -> Mesh {
-        self.build_mesh_with_mask(terrain, material, 0).river_mesh
+        self.build_mesh_with_mask(terrain, material, 0, None)
+            .river_mesh
     }
 
     fn build_mesh_with_mask(
@@ -1244,8 +1278,9 @@ impl RiverNetwork {
         terrain: &mut Mesh,
         material: &mut SurfaceMaterial,
         seed: u64,
+        lake_shore: Option<&LakeShorePin>,
     ) -> BuiltRiverGeometry {
-        RiverGeometryBuilder::new(self, terrain, material, seed).build()
+        RiverGeometryBuilder::new(self, terrain, material, seed).build(lake_shore)
     }
 
     fn refresh(&mut self, mesh: &Mesh) {

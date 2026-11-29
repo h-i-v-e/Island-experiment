@@ -4,13 +4,13 @@ const GRID: usize = 96;
 
 /// Bins for bounds in island-local XY metres.
 #[derive(Debug)]
-pub(super) struct SpatialBins<T> {
+pub(crate) struct SpatialBins<T> {
     items: Vec<T>,
     cells: Vec<Vec<usize>>,
 }
 
 impl<T> SpatialBins<T> {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             items: Vec::new(),
             cells: vec![Vec::new(); GRID * GRID],
@@ -23,7 +23,7 @@ impl<T> SpatialBins<T> {
         (bin(min.y)..=bin(max.y)).flat_map(move |y| (x0..=x1).map(move |x| y * GRID + x))
     }
 
-    pub(super) fn insert(&mut self, min: Vec2, max: Vec2, item: T) {
+    pub(crate) fn insert(&mut self, min: Vec2, max: Vec2, item: T) {
         let index = self.items.len();
         self.items.push(item);
         for cell in Self::cells(min, max) {
@@ -31,7 +31,21 @@ impl<T> SpatialBins<T> {
         }
     }
 
-    pub(super) fn nearby(&self, min: Vec2, max: Vec2) -> impl Iterator<Item = &T> {
+    pub(crate) fn insert_overlapping<U>(
+        &mut self,
+        min: Vec2,
+        max: Vec2,
+        item: T,
+        coverage: &SpatialBins<U>,
+    ) {
+        let index = self.items.len();
+        self.items.push(item);
+        for cell in Self::cells(min, max).filter(|&cell| !coverage.cells[cell].is_empty()) {
+            self.cells[cell].push(index);
+        }
+    }
+
+    pub(crate) fn nearby(&self, min: Vec2, max: Vec2) -> impl Iterator<Item = &T> {
         Self::cells(min, max).flat_map(|cell| self.cells[cell].iter().map(|&id| &self.items[id]))
     }
 }
