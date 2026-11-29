@@ -1,4 +1,4 @@
-//! Native JSON export for one capital pier on a resident coastal section.
+//! Native JSON export for one pier on a resident coastal section.
 
 use super::{Island, c_char, c_void, coastal_bridges::MeshPayload, coastal_town::error};
 use crate::{
@@ -111,13 +111,31 @@ pub unsafe extern "C" fn PrepareCoastalCapitalPier(
     handle: *mut c_void,
     json: *const c_char,
 ) -> *mut c_char {
+    unsafe { prepare_pier(handle, json, false) }
+}
+
+/// Prepare a pier anywhere on the section's open-ocean coast.
+/// Release the returned JSON with `FreeCoastalTownJson`.
+///
+/// # Safety
+/// The handle must reference a live island exclusively borrowed for the call.
+/// The request must be a readable NUL-terminated UTF-8 buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn PrepareCoastalFallbackPier(
+    handle: *mut c_void,
+    json: *const c_char,
+) -> *mut c_char {
+    unsafe { prepare_pier(handle, json, true) }
+}
+
+unsafe fn prepare_pier(handle: *mut c_void, json: *const c_char, whole_coast: bool) -> *mut c_char {
     let (Some(island), false) = (unsafe { handle.cast::<Island>().as_mut() }, json.is_null())
     else {
-        error("capital pier preparation needs a live island and a request");
+        error("pier preparation needs a live island and a request");
         return ptr::null_mut();
     };
     let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
-    let result = prepare_report(island, bytes);
+    let result = prepare_report(island, bytes, whole_coast);
     match result {
         Ok(report) => {
             error("");
@@ -130,9 +148,9 @@ pub unsafe extern "C" fn PrepareCoastalCapitalPier(
     }
 }
 
-fn prepare_report(island: &mut Island, bytes: &[u8]) -> Result<CString, String> {
+fn prepare_report(island: &mut Island, bytes: &[u8], whole_coast: bool) -> Result<CString, String> {
     if bytes.len() > 4 * 1024 * 1024 {
-        return Err("capital pier request exceeds 4 MiB".into());
+        return Err("pier request exceeds 4 MiB".into());
     }
     let request: Request = serde_json::from_slice(bytes).map_err(|reason| reason.to_string())?;
     let inside = |point: Vec2| {
@@ -142,14 +160,18 @@ fn prepare_report(island: &mut Island, bytes: &[u8]) -> Result<CString, String> 
         || request.mouth.is_some_and(|point| !inside(point))
         || request.blockers.len() > 8192
     {
-        return Err("invalid capital pier location or blocker count".into());
+        return Err("invalid pier location or blocker count".into());
     }
     request
         .blockers
         .iter()
         .try_for_each(DecorationClearance::validate)?;
 
-    let pier = island.prepare_capital_pier(request.centre, request.mouth, &request.blockers)?;
+    let pier = if whole_coast {
+        island.prepare_coastal_fallback_pier(request.centre, &request.blockers)?
+    } else {
+        island.prepare_capital_pier(request.centre, request.mouth, &request.blockers)?
+    };
     let report = Report {
         reason: match &pier {
             None => "no_usable_explorer_berth",

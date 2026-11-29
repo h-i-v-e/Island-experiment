@@ -1,10 +1,12 @@
-//! Capital waterfront fitting against the final resident terrain.
+//! Waterfront fitting against the final resident terrain.
 
 use super::{Island, town_footpaths::PierAccess};
 use crate::{
     DecorationClearance, ISLAND_WORLD_METRES, Vec2,
-    piers::{PierLayout, PierMeshes, build_pier_meshes, survey_piers},
+    piers::{PierLayout, PierMeshes, build_pier_meshes, find_coastal_pier, survey_piers},
 };
+
+const COAST_BOUNDS: [Vec2; 2] = [Vec2::ZERO, Vec2::splat(ISLAND_WORLD_METRES)];
 
 pub(crate) struct CapitalPier {
     pub(crate) layout: PierLayout,
@@ -23,18 +25,48 @@ impl Island {
         let Some((layout, meshes, access)) = self.fit_capital_pier(centre, mouth, blockers) else {
             return Ok(None);
         };
+        self.install_pier(layout, meshes, access).map(Some)
+    }
+
+    pub(crate) fn prepare_coastal_fallback_pier(
+        &mut self,
+        centre: Vec2,
+        blockers: &[DecorationClearance],
+    ) -> Result<Option<CapitalPier>, String> {
+        let height = |point| self.pier_height(point);
+        let found = find_coastal_pier(
+            centre.x,
+            0.,
+            COAST_BOUNDS,
+            &height,
+            &self.pier_landing_allowed(None, blockers),
+            |layout| Some((layout, build_pier_meshes(&layout, &height)?)),
+        );
+        let Some((layout, meshes)) = found else {
+            return Ok(None);
+        };
+        let access = self.find_pier_access(layout.start.truncate(), blockers);
+        self.install_pier(layout, meshes, access).map(Some)
+    }
+
+    fn install_pier(
+        &mut self,
+        layout: PierLayout,
+        meshes: PierMeshes,
+        access: Option<PierAccess>,
+    ) -> Result<CapitalPier, String> {
         let clearance = layout.land_clearance();
         self.clear_settlement_ground(&[clearance])?;
         let access_connected = access.is_some();
         if let Some(access) = access {
             self.install_pier_access(access);
         }
-        Ok(Some(CapitalPier {
+        Ok(CapitalPier {
             layout,
             meshes,
             clearance,
             access_connected,
-        }))
+        })
     }
 
     pub(crate) fn survey_capital_piers(
@@ -44,6 +76,21 @@ impl Island {
         blockers: &[DecorationClearance],
         limit: usize,
     ) -> Vec<PierLayout> {
+        survey_piers(
+            centre,
+            0.,
+            COAST_BOUNDS,
+            &|point| self.pier_height(point),
+            &self.pier_landing_allowed(mouth, blockers),
+            limit,
+        )
+    }
+
+    fn pier_landing_allowed<'a>(
+        &self,
+        mouth: Option<Vec2>,
+        blockers: &'a [DecorationClearance],
+    ) -> impl Fn(Vec2) -> bool + use<'a> {
         let protected = self.town_protected_terrain();
         let outlets: Vec<_> = self
             .rivers()
@@ -53,7 +100,7 @@ impl Island {
             .map(|node| node.position.truncate() * ISLAND_WORLD_METRES)
             .chain(mouth)
             .collect();
-        let usable = |point: Vec2| {
+        move |point: Vec2| {
             !outlets
                 .iter()
                 .any(|p| p.distance_squared(point) < 12. * 12.)
@@ -64,16 +111,7 @@ impl Island {
                     point.cmpge(Vec2::from_array(area.min) - 2.5).all()
                         && point.cmple(Vec2::from_array(area.max) + 2.5).all()
                 })
-        };
-        let bounds = [Vec2::ZERO, Vec2::splat(ISLAND_WORLD_METRES)];
-        survey_piers(
-            centre,
-            0.,
-            bounds,
-            &|point| self.pier_height(point),
-            &usable,
-            limit,
-        )
+        }
     }
 
     fn fit_capital_pier(

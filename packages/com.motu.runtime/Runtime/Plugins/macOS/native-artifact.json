@@ -2,9 +2,9 @@
   "abi_version": 3,
   "target": "aarch64-apple-darwin",
   "library": "libmotu.dylib",
-  "sha256": "5955186202bfe2c0e3505706d6791de304183856223b179975c11750e4f2b726",
+  "sha256": "cc4a1554180e44ef792a562b43ad68f84f71c620721b3d02852f4cae8f374c17",
   "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
-  "source_tree_sha256": "befd12bbe2b4475ab0db51b5f08f0aa66cc13324becdaeb6bb7c7e73b7466c15",
+  "source_tree_sha256": "cd5a491efe7d579dd14928fca5ab7e0808c4fc4e94a7672ef3fe0945e9d37d0e",
   "cargo_lock_sha256": "67156139b61039d916e6c848454d2c26bbb5b71df9073bf982d3c63a70f48155",
   "build": "cargo build --release --lib --locked --no-default-features --features surface-atlas",
   "features": [

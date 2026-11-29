@@ -58,7 +58,12 @@ namespace Motu.Towns
             CapitalPierDiagnostic = diagnostic;
             if (pier == null) return;
 
-            var name = pier.village ? "Village Pier" : "Capital Pier";
+            var name = pier.site switch
+            {
+                TownPierSite.Village => "Village Pier",
+                TownPierSite.Coast => "Coastal Pier",
+                _ => "Capital Pier",
+            };
             var root = new GameObject(name);
             root.transform.SetParent(transform, false);
             pierOrigin = (Vector(pier.start) + Vector(pier.end)) * .5f;

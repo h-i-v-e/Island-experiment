@@ -195,6 +195,8 @@ namespace Motu.Towns
         [NonSerialized] public string kind, surface;
         [NonSerialized] public float[] start, end;
     }
+    internal enum TownPierSite { Capital, Village, Coast }
+
     [Serializable] internal sealed class TownCapitalPier
     {
         public string id;
@@ -203,7 +205,7 @@ namespace Motu.Towns
         public TownPierBerthDefinition berth;
         public TownTrackBlocker clearance;
         public bool access_connected;
-        [NonSerialized] public bool village;
+        [NonSerialized] public TownPierSite site;
         public TownMesh timber, stone, metal, coarse_timber, coarse_stone, collision, navigation;
         public TownPierPropPointData[] prop_points;
     }

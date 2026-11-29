@@ -146,6 +146,11 @@ and wheat fields can use that street as frontage. If a straight paved approach
 cannot fit, the pier can still use a verified footpath to the street network.
 If the capital has no suitable pier, the generator checks built villages in
 settlement order and uses the first site that supports an Explorer berth.
+If all settlements fail, the generator surveys the section's full open-ocean
+shoreline and uses the first landing that passes the same terrain and berth
+checks. The search starts along the coast nearest the capital's easting, or
+at the section midpoint when there is no capital. A standalone pier can be
+placed without a road connection.
 
 The pier exports separate meshes for rendering, collision and walking. The same
 plan supplies the berth position and heading, the approach waypoint and

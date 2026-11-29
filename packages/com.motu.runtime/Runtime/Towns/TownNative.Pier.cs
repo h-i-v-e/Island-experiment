@@ -21,11 +21,20 @@ namespace Motu.Towns
         private static extern IntPtr PrepareCoastalCapitalPier(IntPtr island,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
 
-        [Serializable] private sealed class CapitalPierRequest
+        [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr PrepareCoastalFallbackPier(IntPtr island,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+        [Serializable] private class PierRequest
         {
-            public float[] centre, mouth;
+            public float[] centre;
             public TownTrackBlocker[] blockers;
             public ulong seed;
+        }
+
+        [Serializable] private sealed class SettlementPierRequest : PierRequest
+        {
+            public float[] mouth;
         }
 
         [Serializable] private sealed class CapitalPierReport
@@ -54,57 +63,86 @@ namespace Motu.Towns
                 if (report == IntPtr.Zero) throw Error("Paved capital pier export", GetLastCoastalTownError());
                 ReadCapitalPier(town, report);
             }
-            if (town.pier == null)
-            {
-                town.pier_layout_json = null;
-                try
-                {
-                    PrepareSettlementPier(town, settlement => PreparePierReport(island, town, settlement, seed));
-                }
-                catch (EntryPointNotFoundException)
-                {
-                    town.pierDiagnostic = "native_pier_unavailable";
-                    Debug.LogWarning("The loaded island library does not support coastal piers. Install the matching library and restart Unity.");
-                }
-            }
+            if (town.pier != null) return;
+            town.pier_layout_json = null;
+            PrepareSettlementPier(town,
+                settlement => PrepareSettlementPierReport(island, town, settlement, seed),
+                centre => PrepareCoastalPierReport(island, town, centre, seed));
         }
 
-        internal static void PrepareSettlementPier(TownPreparedData town, Func<TownSettlement, string> prepare)
+        internal static void PrepareSettlementPier(TownPreparedData town, Func<TownSettlement, string> prepare,
+            Func<float[], string> prepareCoast)
         {
             if (town.pier != null) return;
             var settlements = town.settlements ?? Array.Empty<TownSettlement>();
-            if (TrySite(Array.Find(settlements, settlement => settlement?.kind == "capital"))) return;
+            var capital = Array.Find(settlements, settlement => settlement?.kind == "capital");
+            if (TrySite(capital, TownPierSite.Capital)) return;
             foreach (var settlement in settlements)
-                if (settlement?.kind == "village" && TrySite(settlement)) return;
+                if (settlement?.kind == "village" && TrySite(settlement, TownPierSite.Village)) return;
+            var coastReport = prepareCoast(capital?.centre?.Length == 2 ? capital.centre : null);
+            if (coastReport != null) ApplyCapitalPierReport(town, coastReport, TownPierSite.Coast);
 
-            bool TrySite(TownSettlement settlement)
+            bool TrySite(TownSettlement settlement, TownPierSite site)
             {
                 if (settlement == null || settlement.building_count <= 0
                     || settlement.centre?.Length != 2 || settlement.mouth?.Length != 2)
                     return false;
                 var report = prepare(settlement);
                 if (report == null) return false;
-                ApplyCapitalPierReport(town, report);
-                if (town.pier == null) return false;
-                town.pier.village = settlement.kind == "village";
-                return true;
+                ApplyCapitalPierReport(town, report, site);
+                return town.pier != null;
             }
         }
 
-        private static string PreparePierReport(IntPtr island, TownPreparedData town, TownSettlement settlement, ulong seed)
+        private static string PrepareSettlementPierReport(IntPtr island, TownPreparedData town,
+            TownSettlement settlement, ulong seed)
         {
-            var request = new CapitalPierRequest
+            var request = new SettlementPierRequest
             {
                 centre = settlement.centre,
                 mouth = settlement.mouth,
                 blockers = town.routing_blockers ?? Array.Empty<TownTrackBlocker>(),
                 seed = seed,
             };
-            var report = PrepareCoastalCapitalPier(island, JsonUtility.ToJson(request));
+            return PreparePierReport(island, town, request, PrepareCoastalCapitalPier);
+        }
+
+        private static string PrepareCoastalPierReport(IntPtr island, TownPreparedData town, float[] centre, ulong seed)
+        {
+            const float midpoint = TownRenderer.NativeWorldSizeMetres * .5f;
+            var request = new PierRequest
+            {
+                centre = centre ?? new[] { midpoint, midpoint },
+                blockers = town.routing_blockers ?? Array.Empty<TownTrackBlocker>(),
+                seed = seed,
+            };
+            return PreparePierReport(island, town, request, PrepareCoastalFallbackPier);
+        }
+
+        private static TownPreparedData PrepareCoastalPierWithoutTowns(IntPtr island, ulong seed)
+        {
+            var town = new TownPreparedData();
+            var report = PrepareCoastalPierReport(island, town, null, seed);
+            if (report != null) ApplyCapitalPierReport(town, report, TownPierSite.Coast);
+            return town.pier != null ? town : null;
+        }
+
+        private static string PreparePierReport(IntPtr island, TownPreparedData town, PierRequest request,
+            Func<IntPtr, string, IntPtr> prepare)
+        {
+            IntPtr report;
+            try { report = prepare(island, JsonUtility.ToJson(request)); }
+            catch (EntryPointNotFoundException)
+            {
+                if (town.pierDiagnostic != "native_pier_unavailable")
+                    Debug.LogWarning("The loaded island library does not support this pier search. Install the matching library and restart Unity.");
+                town.pierDiagnostic = "native_pier_unavailable";
+                return null;
+            }
             if (report == IntPtr.Zero)
             {
                 town.pierDiagnostic = "native_pier_preparation_failed";
-                Debug.LogWarning("Settlement pier preparation failed: " + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
+                Debug.LogWarning("Pier preparation failed: " + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
                 return null;
             }
             return ReadPierReport(report);
@@ -119,12 +157,14 @@ namespace Motu.Towns
             finally { FreeCoastalTownJson(report); }
         }
 
-        internal static void ApplyCapitalPierReport(TownPreparedData town, string json)
+        internal static void ApplyCapitalPierReport(TownPreparedData town, string json,
+            TownPierSite site = TownPierSite.Capital)
         {
             var plan = JsonUtility.FromJson<CapitalPierReport>(json);
             // JsonUtility can materialize a null pier and its nested clearance as empty objects.
             var pier = plan?.pier;
             town.pier = !string.IsNullOrEmpty(pier?.id) && pier.berth != null ? pier : null;
+            if (town.pier != null) town.pier.site = site;
             town.pierDiagnostic = plan?.reason;
         }
     }

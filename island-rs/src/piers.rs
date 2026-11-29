@@ -1,4 +1,4 @@
-//! Fits a capital pier and navigable berth to the resident coastal terrain.
+//! Fits piers and navigable berths to the resident coastal terrain.
 
 mod mesh;
 #[cfg(test)]
@@ -139,6 +139,42 @@ pub fn survey_piers(
         }
     }
     layouts
+}
+
+/// Walk the section's open-ocean shoreline outward from the preferred easting.
+/// A rejected landing or structure leaves the remaining coastline available.
+pub(crate) fn find_coastal_pier<T>(
+    preferred_x: f32,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    sample: &impl Fn(Vec2) -> Option<f32>,
+    shoreline_allowed: &impl Fn(Vec2) -> bool,
+    mut build: impl FnMut(PierLayout) -> Option<T>,
+) -> Option<T> {
+    let [min, max] = bounds;
+    let survey = Survey {
+        sea_level,
+        bounds,
+        sample,
+    };
+    let mut eastings: Vec<_> = stations(min.x, max.x, SHORE_STEP)
+        .chain(std::iter::once(preferred_x))
+        .collect();
+    eastings.sort_unstable_by(|a, b| {
+        (a - preferred_x)
+            .abs()
+            .total_cmp(&(b - preferred_x).abs())
+            .then_with(|| a.total_cmp(b))
+    });
+    eastings.dedup();
+    eastings.into_iter().find_map(|x| {
+        // Start at the ocean end to avoid picking the shore of an inland basin.
+        let shore = survey.shore(x, min.y, max.y)?;
+        if !shoreline_allowed(shore) {
+            return None;
+        }
+        build(survey.fit_site(shore, shoreline_allowed)?)
+    })
 }
 
 struct Survey<'a, F> {

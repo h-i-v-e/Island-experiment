@@ -87,7 +87,7 @@ namespace Motu.Towns
             {
                 Debug.LogWarning("Coastal settlements omitted after native road grading rejected the network: "
                     + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
-                return null;
+                return connectCoastalSeams ? PrepareCoastalPierWithoutTowns(island, tileSeed) : null;
             }
             if (status != 1) throw Error("Town road grading", GetLastCoastalTownError());
             if (!string.IsNullOrEmpty(result.roads_json) && (result.stair_feet?.Length ?? 0) > 0)

@@ -54,12 +54,37 @@ namespace Motu.Tests
                 return settlement == (capitalFits ? capital : secondVillage)
                     ? "{\"pier\":{\"id\":\"test-pier\",\"berth\":{\"position\":[10,20,0]}},\"reason\":\"\"}"
                     : "{\"pier\":null,\"reason\":\"no_usable_explorer_berth\"}";
-            });
+            }, _ => throw new AssertionException("A settlement pier already fits."));
             Assert.That(attempted, Is.EqualTo(capitalFits
                 ? new[] { capital }
                 : new[] { capital, firstVillage, secondVillage }));
             Assert.That(town.pier.id, Is.EqualTo("test-pier"));
-            Assert.That(town.pier.village, Is.EqualTo(!capitalFits));
+            Assert.That(town.pier.site, Is.EqualTo(capitalFits ? TownPierSite.Capital : TownPierSite.Village));
+        }
+
+        [TestCase(true)]
+        [TestCase(false)]
+        public void CoastalPierRunsAfterTheLastSettlementCandidate(bool hasSettlements)
+        {
+            var capital = PierSite("capital", 1);
+            var village = PierSite("village", 1);
+            var town = new TownPreparedData
+            {
+                settlements = hasSettlements ? new[] { village, capital } : null,
+            };
+            var attempted = new System.Collections.Generic.List<TownSettlement>();
+            TownNative.PrepareSettlementPier(town, settlement =>
+            {
+                attempted.Add(settlement);
+                return "{\"pier\":null,\"reason\":\"no_usable_explorer_berth\"}";
+            }, centre =>
+            {
+                Assert.That(attempted, Is.EqualTo(hasSettlements ? new[] { capital, village } : Array.Empty<TownSettlement>()));
+                Assert.That(centre, Is.EqualTo(hasSettlements ? capital.centre : null));
+                return "{\"pier\":{\"id\":\"coastal-test\",\"berth\":{\"position\":[10,20,0]}},\"reason\":\"\"}";
+            });
+            Assert.That(town.pier.id, Is.EqualTo("coastal-test"));
+            Assert.That(town.pier.site, Is.EqualTo(TownPierSite.Coast));
         }
 
         private static TownSettlement PierSite(string kind, int buildings) =>

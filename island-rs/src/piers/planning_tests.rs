@@ -95,3 +95,33 @@ fn a_steep_bank_cannot_hide_beneath_the_quay() {
     let terrain = |point: Vec2| Some(if point.y > 0. { SEA + 6. } else { coast(point) });
     assert_eq!(None, fixture(&terrain, &|_| true));
 }
+
+#[test]
+fn coastal_fallback_reaches_a_landing_outside_settlement_range() {
+    let bounds = [BOUNDS[0], Vec2::new(500., BOUNDS[1].y)];
+    let terrain = |point| Some(coast(point));
+    let allowed = |point: Vec2| point.x >= 350.;
+    assert_eq!(None, plan_pier(CAPITAL, SEA, bounds, &terrain, &allowed));
+    let layout = find_coastal_pier(CAPITAL.x, SEA, bounds, &terrain, &allowed, |layout| {
+        // A failed structure build at the first landing must not end the search.
+        (layout.shore.x > 350.).then_some(layout)
+    })
+    .expect("a verified berth beyond the settlement search");
+    assert_eq!(layout.shore.x, 352.);
+    assert!(layout.berth.min_depth >= 5.);
+}
+
+#[test]
+fn coastal_fallback_does_not_start_at_an_inland_basin() {
+    let terrain = |point: Vec2| {
+        Some(if point.y < -160. {
+            SEA + 1.
+        } else {
+            coast(point)
+        })
+    };
+    assert_eq!(
+        None,
+        find_coastal_pier(CAPITAL.x, SEA, BOUNDS, &terrain, &|_| true, Some)
+    );
+}
