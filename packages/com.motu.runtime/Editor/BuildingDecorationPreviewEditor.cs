@@ -12,7 +12,7 @@ namespace Motu.Editor
     public sealed class BuildingDecorationPreviewEditor : UnityEditor.Editor
     {
         private int anchorIndex;
-        private int variantIndex;
+        private int variantIndex = -1;
         private GameObject trialPrefab;
         private bool tryAxes;
         private TownDecorationAxis facing, forward;
@@ -90,6 +90,15 @@ namespace Motu.Editor
             preview.SetBuilding(data.prototypes[0]);
         }
 
+        public static bool TryBuildWalkthrough(BuildingDecorationPreview preview, out Pose spawn)
+        {
+            spawn = default;
+            if (preview.Recipe == null) return false;
+            BuildRecipe(preview);
+            preview.ShowDecorations(-1, null, null, null);
+            return preview.TryGetWalkthroughSpawn(out spawn);
+        }
+
         private void Build(BuildingDecorationPreview preview)
         {
             try
@@ -140,17 +149,24 @@ namespace Motu.Editor
         private void DrawVariant(TownDecorationCatalogue catalogue, string label)
         {
             int count = catalogue != null ? catalogue.CountPrefabs(label) : 0;
-            if (count == 0) return;
-            var variants = new string[count];
+            if (count == 0)
+            {
+                variantIndex = -1;
+                return;
+            }
+            var variants = new string[count + 1];
+            variants[0] = "Use Building Seed";
             for (var index = 0; index < count; index++)
-                variants[index] = catalogue.SelectPrefab(label, (uint)index).prefab.name;
-            variantIndex = EditorGUILayout.Popup("Catalogue Variant", Mathf.Clamp(variantIndex, 0, count - 1), variants);
+                variants[index + 1] = catalogue.SelectPrefab(label, (uint)index).prefab.name;
+            variantIndex = EditorGUILayout.Popup("Catalogue Variant",
+                Mathf.Clamp(variantIndex + 1, 0, count), variants) - 1;
         }
 
         private void RefreshDecorations(BuildingDecorationPreview preview)
         {
             Quaternion? axes = tryAxes ? TownDecorationPrefabAxes.RotationOffset(facing, forward) : null;
-            int count = preview.ShowDecorations(anchorIndex, (uint)variantIndex, trialPrefab, axes);
+            uint? variant = variantIndex < 0 ? null : (uint)variantIndex;
+            int count = preview.ShowDecorations(anchorIndex, variant, trialPrefab, axes);
             status = preview.Anchors.Count == 0
                 ? "Add a decoration anchor in Building Studio, then rebuild the preview."
                 : count == 0 ? "Choose a prefab to try or add a matching label to the catalogue."
@@ -161,7 +177,7 @@ namespace Motu.Editor
 
         private void ResetTrial()
         {
-            variantIndex = 0;
+            variantIndex = -1;
             trialPrefab = null;
             tryAxes = false;
             facing = forward = TownDecorationAxis.Default;

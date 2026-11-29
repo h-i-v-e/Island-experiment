@@ -213,6 +213,8 @@ namespace Motu.Towns
         public TownRecipeCatalogue villageCatalogue;
         [Tooltip("Prefab variants for labelled Building Studio anchors in the capital and villages.")]
         public TownDecorationCatalogue decorationCatalogue;
+        [Tooltip("Optional roadside prefab variants. Use the exact labels town_road for streets and cart_track for tracks.")]
+        public TownDecorationCatalogue roadsideDecorationCatalogue;
         [Tooltip("Plan streets, place buildings along them and cut roadbeds into the native terrain.")]
         public bool roadsEnabled = true;
         [Tooltip("Connect settlement roads with terrain-following cart tracks and record prospective bridge crossings.")]

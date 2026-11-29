@@ -17,7 +17,7 @@ namespace Motu.Towns
         private TownDecorationCatalogue decorationCatalogue;
         private TownBridgeCandidate[] bridgeCandidates = Array.Empty<TownBridgeCandidate>();
         private TownCartTrackBridge[] cartTrackBridges = Array.Empty<TownCartTrackBridge>();
-        private const float NativeWorldSizeMetres = 2000f;
+        internal const float NativeWorldSizeMetres = 2000f;
         internal GameObject[] SharedPrototypes { get; private set; } = Array.Empty<GameObject>();
         internal IReadOnlyList<TownBuildingLod> BuildingLods => buildingLods;
         /// <summary>Capital and villages with at least one placed building.</summary>

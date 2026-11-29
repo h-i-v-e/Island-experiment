@@ -290,6 +290,8 @@ impl TerrainMaterialField {
     }
 
     pub(super) fn sample_surface_weights(&self, terrain: &Terrain, point: Vec2) -> Vec4 {
+        const FULL_GRASS_WEAR: f32 = 0.8;
+        const WORN_GRASS_WEIGHT: f32 = 0.5;
         sample_vertex_field(terrain, point, |vertex| {
             let mesh = terrain.mesh();
             let mut weights = surface_weights(
@@ -299,7 +301,10 @@ impl TerrainMaterialField {
             );
             let disturbance = terrain.ground_disturbance(vertex);
             weights.x += (1. - weights.x) * disturbance;
-            weights.y *= 1. - disturbance;
+            // Near half weight, the shared terrain and grass shaders break the
+            // cover into clumps. Sparse ground keeps its lower natural weight.
+            let grass_wear = (disturbance / FULL_GRASS_WEAR).min(1.);
+            weights.y = weights.y.min(1. - (1. - WORN_GRASS_WEIGHT) * grass_wear);
             weights.w *= 1. - disturbance;
             weights
         })
@@ -351,7 +356,7 @@ fn surface_weights(material: Vec4, up: f32, height: f32) -> Vec4 {
     };
     let coastal_rock = smoothstep(0.08, 0.15, slope);
     let dirt = 1. - steep.max(exposed).max(coastal_sand * coastal_rock);
-    let grass = if height > 0. {
+    let grass = if height > 0. && m.z < 1. {
         (0.59 + 0.41 * smoothstep(0., 0.35, m.y)) * dirt
     } else {
         0.
@@ -418,6 +423,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn full_river_bed_keeps_grass_out_even_on_a_slope() {
+        let soil = Vec4::new(0.25, 1., 0., 0.);
+        let meadow = surface_weights(soil, 0.75, 5.);
+        let river_bed = surface_weights(Vec4::new(soil.x, soil.y, 1., soil.w), 0.75, 5.);
+        assert!(meadow.y > 0.);
+        assert_eq!(river_bed.y.to_bits(), 0.0_f32.to_bits());
+        assert!(river_bed.z > 0.);
+    }
+
+    #[test]
     fn surface_weights_distinguish_worn_grass_dirt_stone_and_coastal_layers() {
         let meadow = Vec4::new(0.6, 0.8, 0., 0.);
         assert_eq!(surface_weights(meadow, 1., 12.), Vec4::new(1., 1., 0., 0.));
@@ -442,7 +457,7 @@ mod tests {
         let field = TerrainMaterialField {
             values: vec![Vec4::new(0.5, 0.5, 0., 0.); 3],
         };
-        let terrain = Terrain::new(Mesh {
+        let mut terrain = Terrain::new(Mesh {
             vertices: vec![
                 Vec3::new(0., 0., 0.01),
                 Vec3::new(1., 0., 0.01),
@@ -457,6 +472,11 @@ mod tests {
         assert_eq!(
             field.sample_surface_weights(&terrain, point),
             Vec4::new(0.5, 0.5, 0., 0.)
+        );
+        terrain.disturbed_ground = vec![1.; 3];
+        assert_eq!(
+            field.sample_surface_weights(&terrain, point),
+            Vec4::new(1., 0.25, 0., 0.)
         );
     }
 

@@ -12,10 +12,9 @@ use super::{
     RiverNetwork, RiverShapeOptions, RiverSourceRule, Rng, SHARP_ROCK_DISPLACEMENT_RATIO,
     StageTimer, SurfaceMaps, SurfaceMaterial, TERRAIN_RENDER_FLOOR, Terrain,
     TerrainEnvironmentField, TerrainMaterialField, Vec2, Vec3, Vec4, WaterfallPlacement,
-    append_settled_rocks, bake_surface_maps, bury_river_banks, encode_bank_distance_in_uv,
-    erode_mesh, fix_inland_seas, geology, hydraulic_erode_stage,
-    hydraulic_erode_stage_depositing_across_sea, io, legacy_catchment_hectares, mem, noise,
-    sample_grid,
+    append_settled_rocks, bake_surface_maps, bury_river_banks, erode_mesh, fix_inland_seas,
+    geology, hydraulic_erode_stage, hydraulic_erode_stage_depositing_across_sea, io,
+    legacy_catchment_hectares, mem, noise, sample_grid,
 };
 use crate::caves::{CaveNetworkOptions, CaveOptions, CaveSet, CaveWalkOptions};
 use crate::ferns::{FernMeshTile, FernMeshes, FernOptions, FernSurface, generate_ferns_with_caves};
@@ -23,7 +22,9 @@ use crate::forest::{
     ForestGenerationStats, ForestMeshKind, ForestMeshes, ForestOptions, forest_floor_mask,
 };
 use crate::reeds::{ReedMeshTile, ReedMeshes, ReedOptions, ReedSurface, generate_reeds};
-use crate::rivers::{RiverGenerationSettings, WaterfallFoot};
+use crate::rivers::{
+    LakeWater, RiverGenerationSettings, WaterfallFoot, encode_bank_distance_preserving,
+};
 
 const SEA_PROXIMITY_FULL_STRENGTH_METRES: f32 = 2.0;
 const SEA_PROXIMITY_ZERO_STRENGTH_METRES: f32 = 20.0;
@@ -59,7 +60,9 @@ pub(super) struct FinalRiverGeneration {
     pub(super) material: SurfaceMaterial,
     pub(super) rivers: Vec<River>,
     pub(super) river_mesh: Mesh,
+    lake_water: Option<LakeWater>,
     pub(super) river_bed: Vec<bool>,
+    water_bed: Vec<bool>,
     pub(super) submerged_river_carve: Vec<f32>,
     pub(super) river_rock_mesh: Mesh,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
@@ -265,8 +268,8 @@ pub(super) fn generate_final_rivers(
         let excluded = coastal_strip
             .map(|field| field.river_exclusions(&attempt_lod0, &detail_adjacency))
             .unwrap_or_default();
-        let mut network = RiverNetwork::generate_with_ocean_avoiding_sources(
-            &mut attempt_lod0,
+        let mut network = RiverNetwork::generate_with_lake_terrain(
+            &attempt_lod0,
             &detail_adjacency,
             RiverGenerationSettings {
                 source_rule,
@@ -276,6 +279,7 @@ pub(super) fn generate_final_rivers(
             seed,
             &excluded,
             inherited_sources,
+            Some(lod0),
         );
         network.shape_with_settings_and_waterfall_rejections(
             &mut attempt_lod0,
@@ -308,7 +312,9 @@ pub(super) fn generate_final_rivers(
                 material: attempt_material,
                 rivers: parts.rivers,
                 river_mesh: parts.river_mesh,
+                lake_water: parts.lake_water,
                 river_bed: parts.river_bed,
+                water_bed: parts.water_bed,
                 submerged_river_carve,
                 river_rock_mesh: parts.river_rock_mesh,
                 waterfall_feet: parts.waterfall_feet,
@@ -659,7 +665,9 @@ impl Island {
             mut material,
             rivers,
             mut river_mesh,
+            lake_water,
             mut river_bed,
+            mut water_bed,
             mut submerged_river_carve,
             mut river_rock_mesh,
             waterfall_feet,
@@ -678,6 +686,7 @@ impl Island {
             for split in splits {
                 let [a, b] = split.edge.map(|vertex| vertex as usize);
                 river_bed.push(river_bed[a] || river_bed[b]);
+                water_bed.push(water_bed[a] || water_bed[b]);
                 submerged_river_carve.push(
                     (submerged_river_carve[b] - submerged_river_carve[a])
                         .mul_add(split.interpolation, submerged_river_carve[a]),
@@ -730,17 +739,41 @@ impl Island {
                 );
             }
         }
+        let (lake_mesh, lake_shore) = lake_water.map_or_else(
+            || (Mesh::default(), Vec::new()),
+            |lake_water| {
+                let (river, lake, shore) =
+                    lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed);
+                river_mesh = river;
+                (lake, shore)
+            },
+        );
         let lod0_index = {
             let _timer = StageTimer::new("lod.simplify");
             if let Some(field) = context.coastal_strip {
-                super::lod::regenerate_coastal_lods(&mut lod0, &mut lod1, &mut lod2, field)
+                super::lod::regenerate_coastal_lods(
+                    &mut lod0,
+                    &mut lod1,
+                    &mut lod2,
+                    field,
+                    &lake_shore,
+                )
             } else {
-                regenerate_lods(&mut lod0, &mut lod1, &mut lod2)
+                regenerate_lods(&mut lod0, &mut lod1, &mut lod2, &lake_shore)
             }
         };
-        bury_river_banks(&mut river_mesh, &lod0, &lod0_index);
+        let lake_contacts: HashSet<_> = lake_mesh
+            .vertices
+            .iter()
+            .map(|point| point.to_array().map(f32::to_bits))
+            .collect();
+        let shared_water =
+            |point: Vec3| lake_contacts.contains(&point.to_array().map(f32::to_bits));
+        bury_river_banks(&mut river_mesh, &lod0, &lod0_index, shared_water);
         river_mesh = crate::rivers::clip_river_above_sea(river_mesh);
-        encode_bank_distance_in_uv(&mut river_mesh);
+        encode_bank_distance_preserving(&mut river_mesh, shared_water);
+        let lake_index =
+            (!lake_mesh.triangles.is_empty()).then(|| super::TriangleIndex::new(&lake_mesh));
         let forced_rock = sharp_rock_mask(&lod0);
         let terrain = {
             let _timer = StageTimer::new("terrain.index");
@@ -753,7 +786,9 @@ impl Island {
             network_options,
             walk_options,
             |point| {
-                rivers.iter().any(|river| {
+                lake_index.as_ref().is_some_and(|index| {
+                    super::sampling::sample_mesh_triangle(&lake_mesh, index, point).is_some()
+                }) || rivers.iter().any(|river| {
                     river.nodes.windows(2).any(|pair| {
                         let a = pair[0].position.truncate();
                         let b = pair[1].position.truncate();
@@ -766,6 +801,7 @@ impl Island {
                 })
             },
         )?;
+        append_lake_water(&mut river_mesh, lake_mesh);
         let (mut decorations, mut settled_rocks) =
             Decorations::generate(seed, &terrain, options.terrain_size as usize * 4, method)?;
         settled_rocks.retain(|rock| {
@@ -842,6 +878,11 @@ impl Island {
                     *value = Vec2::ZERO;
                 }
             }
+        }
+        // Use the whole submerged face for terrain and grass interpolation.
+        // Aquatic habitat and channel shaping use the original riverbed mask.
+        for (bed, submerged_face) in river_bed.iter_mut().zip(water_bed) {
+            *bed |= submerged_face;
         }
         let mut material = TerrainMaterialField::from_surface(&material, &river_bed, &forced_rock);
         material.suppress_grass_at_vertices(reeds.forest_exclusion_vertices());
@@ -1296,6 +1337,22 @@ impl Island {
             })
             .collect()
     }
+}
+
+fn append_lake_water(river: &mut Mesh, lake: Mesh) {
+    let offset = u32::try_from(river.vertices.len()).expect("bounded water mesh");
+    // Negative U tags standing water. Keep planar coordinates for the lake's
+    // surface texture and retain the river's bank-distance UVs.
+    river.uv.extend(
+        lake.vertices
+            .iter()
+            .map(|point| Vec2::new(-1.0 - point.x, point.y)),
+    );
+    river.vertices.extend(lake.vertices);
+    river.normals.extend(lake.normals);
+    river
+        .triangles
+        .extend(lake.triangles.into_iter().map(|index| index + offset));
 }
 
 fn combined_wave_suppression(

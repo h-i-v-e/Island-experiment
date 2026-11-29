@@ -12,6 +12,7 @@ mod coastal_strip;
 mod coastal_town;
 mod coastal_bridges;
 mod coastal_pier;
+mod coastal_road_decorations;
 mod coastal_roadside_fields;
 mod coastal_wheat;
 mod hybrid_forest;
@@ -1477,7 +1478,14 @@ pub unsafe extern "C" fn CreateRiverMesh(
         // SAFETY: non-null area must point to a readable ExportArea.
         unsafe { (*area).into() }
     };
-    let mesh = island.river_mesh().sliced(bounds);
+    let water = island.river_mesh();
+    let mesh = if bounds == BoundingBox::default() {
+        water.clone()
+    } else {
+        slice_river_mesh_grid(water, bounds, 1)
+            .pop()
+            .unwrap_or_default()
+    };
     let uv_data = mesh.uv.as_ptr();
     let uv_length = length_i32(mesh.uv.len());
     let base = export_mesh(mesh, Vec::new(), Vec::new());
@@ -1516,10 +1524,20 @@ pub unsafe extern "C" fn CreateRiverMeshGrid(
     };
     let divisions = usize::try_from(divisions.max(0)).unwrap_or(0);
     *output = export_mesh_grid(
-        island.river_mesh().sliced_grid(bounds, divisions),
+        slice_river_mesh_grid(island.river_mesh(), bounds, divisions),
         |_| Vec::new(),
         |_| Vec::new(),
     );
+}
+
+fn slice_river_mesh_grid(mesh: &Mesh, bounds: BoundingBox, divisions: usize) -> Vec<Mesh> {
+    // Standing water uses negative U for its planar chart. Keep that chart
+    // separate where the lake and flowing channel share an outlet vertex.
+    if mesh.uv.iter().any(|uv| uv.x < -0.5) {
+        mesh.sliced_grid_preserving_uv_seams(bounds, divisions)
+    } else {
+        mesh.sliced_grid(bounds, divisions)
+    }
 }
 
 /// Exports whole-tree owner tiles for the requested visual wood LOD.
@@ -3048,6 +3066,46 @@ mod tests {
             )
         };
         assert!(handle.is_null());
+    }
+
+    #[test]
+    fn river_tiles_keep_standing_water_uvs_at_the_outlet() {
+        let left = Vec3::new(0.25, 0.375, 0.1);
+        let right = Vec3::new(0.75, 0.375, 0.1);
+        let vertices = vec![
+            left,
+            Vec3::new(0.5, 0.25, 0.09),
+            right,
+            left,
+            right,
+            Vec3::new(0.5, 0.45, 0.1),
+        ];
+        let mut uv = vec![Vec2::ZERO; 3];
+        uv.extend(vertices[3..].iter().map(|p| Vec2::new(-1.0 - p.x, p.y)));
+        let water = Mesh {
+            vertices,
+            normals: vec![Vec3::Z; 6],
+            triangles: vec![0, 1, 2, 3, 4, 5],
+            uv,
+        };
+        let crop = BoundingBox::new(Vec3::new(0.375, 0.1, 0.0), Vec3::new(0.625, 0.6, 1.0));
+        for (bounds, divisions) in [(BoundingBox::default(), 2), (crop, 1)] {
+            let tiles = slice_river_mesh_grid(&water, bounds, divisions);
+            for tile in tiles.iter().filter(|tile| !tile.triangles.is_empty()) {
+                let mut lake_faces = 0;
+                let mut river_faces = 0;
+                for face in tile.triangles.chunks_exact(3) {
+                    let count = face
+                        .iter()
+                        .filter(|&&index| tile.uv[index as usize].x < -0.5)
+                        .count();
+                    assert!(count == 0 || count == 3, "outlet triangle blends UV charts");
+                    lake_faces += usize::from(count == 3);
+                    river_faces += usize::from(count == 0);
+                }
+                assert!(lake_faces > 0 && river_faces > 0);
+            }
+        }
     }
 
     unsafe fn assert_river_exports(handle: *const c_void) {

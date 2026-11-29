@@ -80,6 +80,7 @@ namespace Motu.Streaming
             internal GameObject batchObject;
             internal Mesh batchMesh;
             internal GameObject boulderColliderRoot;
+            internal List<(GameObject prefab, GameObject instance)> roadDecorations;
 
             internal TileGroup(GameObject root, Tile[] tiles, byte clampSides)
             {
@@ -565,7 +566,7 @@ namespace Motu.Streaming
             }
             foreach (var entry in lod0Groups)
             {
-                HideRetiredTerrain(entry.Value);
+                HideLod0Group(entry.Value);
                 SetLod1TileActive(entry.Key, true);
                 DestroyGroup(entry.Value);
             }
@@ -663,6 +664,12 @@ namespace Motu.Streaming
             return found;
         }
 
+        private void OnDestroy()
+        {
+            TerrainAreaPin.UnregisterResident(this);
+            ReleaseRoadDecorations();
+        }
+
         public void Dispose()
         {
             if (disposed) return;
@@ -672,6 +679,7 @@ namespace Motu.Streaming
             HasNavigationPins = false;
             footstepSurfaceMap?.Dispose(); footstepSurfaceMap = null;
             ClearPlayerFocus();
+            ReleaseRoadDecorations();
             foreach (var group in riverGroups.Values)
             {
                 DestroyGroup(group);

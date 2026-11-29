@@ -2,6 +2,53 @@ use super::drainage::Drainage;
 use super::tracing::{calculate_flow_and_catchment, drainage_order, trace_drainage};
 use super::*;
 
+#[test]
+fn lake_terminates_inlet_and_restarts_the_accumulated_flow_at_its_spill() {
+    let (mesh, _, ocean, _) = graph(
+        &[0.0, 5.0, 2.0, 1.0, 7.0, 8.0],
+        &[(0, 1), (1, 2), (2, 3), (3, 4)],
+    );
+    let lakes = lakes::Lakes {
+        vertex_lake: vec![None, None, Some(0), Some(0), None, None, None],
+        lakes: vec![lakes::Lake {
+            level: 5.0,
+            outlet: 1,
+            route: vec![1, 0],
+        }],
+    };
+    let drainage = Drainage {
+        downstream: vec![0, 0, 1, 2, 3, 5, 6],
+        reaches_ocean: vec![true, true, true, true, true, false, false],
+    };
+    let flow = [30, 24, 22, 20, 10, 1, 1];
+    let (rivers, joins) = tracing::trace_lake_drainage(
+        &mesh,
+        &drainage,
+        &flow,
+        &[3.0; 7],
+        &[1, 2, 3, 4],
+        &ocean,
+        &lakes,
+    );
+    assert_eq!(joins, [None, None]);
+    let [outflow, inlet] = rivers.as_slice() else {
+        panic!("expected one outlet and one inlet");
+    };
+    let [spill, sea] = outflow.nodes.as_slice() else {
+        panic!("the outflow starts at the spill");
+    };
+    assert_eq!(
+        (spill.vertex, spill.flow, spill.surface.to_bits()),
+        (1, 24, 5.0_f32.to_bits())
+    );
+    assert!(ocean[sea.vertex]);
+    let [above, shore] = inlet.nodes.as_slice() else {
+        panic!("the inlet includes only the first wet control point");
+    };
+    assert_eq!((above.vertex, shore.vertex, shore.flow), (4, 3, 10));
+    assert_eq!(shore.surface.to_bits(), spill.surface.to_bits());
+}
+
 /// The excluded scaffold triangulates a prescribed graph without adding routes.
 fn graph(heights: &[f32], edges: &[(usize, usize)]) -> (Mesh, Adjacency, Vec<bool>, Vec<bool>) {
     let scaffold = heights.len();

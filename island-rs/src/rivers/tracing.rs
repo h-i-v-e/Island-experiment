@@ -357,13 +357,55 @@ pub(super) fn trace_drainage(
     sources: &[usize],
     ocean: &[bool],
 ) -> (Vec<River>, Vec<Option<usize>>) {
+    trace_channels(mesh, drainage, flow, catchment, sources, ocean, None)
+}
+
+pub(super) fn trace_lake_drainage(
+    mesh: &Mesh,
+    drainage: &super::drainage::Drainage,
+    flow: &[u32],
+    catchment: &[f32],
+    sources: &[usize],
+    ocean: &[bool],
+    lakes: &super::lakes::Lakes,
+) -> (Vec<River>, Vec<Option<usize>>) {
+    let terminals: Vec<_> = ocean
+        .iter()
+        .zip(&lakes.vertex_lake)
+        .map(|(&sea, lake)| sea || lake.is_some())
+        .collect();
+    trace_channels(
+        mesh,
+        drainage,
+        flow,
+        catchment,
+        sources,
+        &terminals,
+        Some(lakes),
+    )
+}
+
+fn trace_channels(
+    mesh: &Mesh,
+    drainage: &super::drainage::Drainage,
+    flow: &[u32],
+    catchment: &[f32],
+    sources: &[usize],
+    terminals: &[bool],
+    lakes: Option<&super::lakes::Lakes>,
+) -> (Vec<River>, Vec<Option<usize>>) {
     let mut rivers = Vec::<River>::new();
     let mut joins = Vec::new();
     let mut owners = vec![None; mesh.vertices.len()];
     let order = drainage_order(&drainage.downstream);
-    let main_upstream = preferred_upstream(drainage, catchment, sources, ocean, &order);
+    let mut main_upstream = preferred_upstream(drainage, catchment, sources, terminals, &order);
+    if let Some(lakes) = lakes {
+        for lake in &lakes.lakes {
+            main_upstream[lake.outlet] = None;
+        }
+    }
     for &source in sources {
-        if !drainage.reaches_ocean[source] || ocean[source] || owners[source].is_some() {
+        if !drainage.reaches_ocean[source] || terminals[source] || owners[source].is_some() {
             continue;
         }
         let mut path = Vec::new();
@@ -376,7 +418,7 @@ pub(super) fn trace_drainage(
         }
         loop {
             path.push(vertex);
-            if ocean[vertex] || owners[vertex].is_some() {
+            if terminals[vertex] || owners[vertex].is_some() {
                 break;
             }
             vertex = drainage.downstream[vertex];
@@ -384,17 +426,25 @@ pub(super) fn trace_drainage(
         let join = owners[vertex];
         let join_vertex = join.map(|_| vertex);
         let river_index = rivers.len();
+        let inlet_flow = lakes
+            .and_then(|lakes| lakes.vertex_lake[vertex])
+            .and_then(|_| path.get(path.len().checked_sub(2)?))
+            .map(|&inlet| flow[inlet]);
         let nodes = path
             .into_iter()
-            .map(|vertex| {
-                if !ocean[vertex] {
-                    owners[vertex].get_or_insert(river_index);
+            .map(|point| {
+                if !terminals[point] {
+                    owners[point].get_or_insert(river_index);
                 }
                 RiverNode {
-                    vertex,
-                    flow: flow[vertex],
-                    surface: mesh.vertices[vertex].z,
-                    position: mesh.vertices[vertex],
+                    vertex: point,
+                    flow: if point == vertex {
+                        inlet_flow.unwrap_or(flow[point])
+                    } else {
+                        flow[point]
+                    },
+                    surface: mesh.vertices[point].z,
+                    position: mesh.vertices[point],
                 }
             })
             .collect();
@@ -404,6 +454,16 @@ pub(super) fn trace_drainage(
     // Spill connectivity is a hydraulic reference, not permission to excavate
     // every downstream vertex to the floor of an upstream depression.
     let mut levels: Vec<_> = mesh.vertices.iter().map(|vertex| vertex.z).collect();
+    if let Some(lakes) = lakes {
+        for (level, lake) in levels.iter_mut().zip(&lakes.vertex_lake) {
+            if let Some(lake) = lake {
+                *level = lakes.lakes[*lake].level;
+            }
+        }
+        for lake in &lakes.lakes {
+            levels[lake.outlet] = lake.level;
+        }
+    }
     for &vertex in order.iter().rev() {
         let receiver = drainage.downstream[vertex];
         if owners[vertex].is_some() {

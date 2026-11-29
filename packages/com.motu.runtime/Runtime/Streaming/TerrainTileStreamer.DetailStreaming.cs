@@ -164,17 +164,8 @@ namespace Motu.Streaming
                 var retired = new List<TileGroup>(lod0Groups.Count);
                 foreach (var replacement in replacements)
                 {
-                    var replacesDetail = lod0Groups.TryGetValue(replacement.Key, out var existing);
-                    if (replacesDetail)
-                    {
-                        HideRetiredTerrain(existing);
-                        lod0Groups.Remove(replacement.Key);
-                        retired.Add(existing);
-                    }
-                    lod0Groups.Add(replacement.Key, replacement.Value);
-                    pendingTransitionGroups.Remove(replacement.Value);
-                    replacement.Value.root.SetActive(true);
-                    ShowWheatPlants(replacement.Key, replacement.Value.tiles[0]?.wheatPlants, !replacesDetail);
+                    var previous = PublishLod0Group(replacement.Key, replacement.Value);
+                    if (previous != null) retired.Add(previous);
                 }
 
                 var desiredSet = new HashSet<Vector2Int>(desired);
@@ -189,7 +180,7 @@ namespace Motu.Streaming
                 foreach (var key in removalScratch)
                 {
                     var group = lod0Groups[key];
-                    HideRetiredTerrain(group);
+                    HideLod0Group(group);
                     retired.Add(group);
                     lod0Groups.Remove(key);
                     SetLod1TileActive(key, true);
@@ -228,6 +219,25 @@ namespace Motu.Streaming
                     }
                 }
             }
+        }
+
+        internal TileGroup PublishLod0Group(Vector2Int key, TileGroup replacement)
+        {
+            if (lod0Groups.TryGetValue(key, out var previous))
+                HideLod0Group(previous);
+            lod0Groups[key] = replacement;
+            pendingTransitionGroups.Remove(replacement);
+            replacement.root.SetActive(true);
+            var tile = replacement.tiles[0];
+            if (tile != null) ShowRoadDecorations(key, replacement, tile);
+            ShowWheatPlants(key, tile?.wheatPlants, previous == null);
+            return previous;
+        }
+
+        private void HideLod0Group(TileGroup group)
+        {
+            ReturnRoadDecorations(group);
+            HideRetiredTerrain(group);
         }
 
         private static void HideRetiredTerrain(TileGroup group)

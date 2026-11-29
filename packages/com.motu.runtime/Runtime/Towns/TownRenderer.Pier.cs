@@ -58,7 +58,8 @@ namespace Motu.Towns
             CapitalPierDiagnostic = diagnostic;
             if (pier == null) return;
 
-            var root = new GameObject("Capital Pier");
+            var name = pier.village ? "Village Pier" : "Capital Pier";
+            var root = new GameObject(name);
             root.transform.SetParent(transform, false);
             pierOrigin = (Vector(pier.start) + Vector(pier.end)) * .5f;
             root.transform.localPosition = pierOrigin - new Vector3(NativeWorldSizeMetres * .5f, 0f, NativeWorldSizeMetres * .5f);
@@ -87,8 +88,8 @@ namespace Motu.Towns
                 }),
             });
             lod.RecalculateBounds();
-            root.AddComponent<MeshCollider>().sharedMesh = CreateMesh(pier.collision, "Capital pier collision", pierOrigin);
-            pierNavigation = CreateMesh(pier.navigation, "Capital pier navigation", pierOrigin);
+            root.AddComponent<MeshCollider>().sharedMesh = CreateMesh(pier.collision, name + " collision", pierOrigin);
+            pierNavigation = CreateMesh(pier.navigation, name + " navigation", pierOrigin);
             CapitalPierBerth = root.AddComponent<TownPierBerth>();
             CapitalPierBerth.Configure(pier, pierOrigin);
             pierPropPoints = pier.prop_points ?? Array.Empty<TownPierPropPointData>();

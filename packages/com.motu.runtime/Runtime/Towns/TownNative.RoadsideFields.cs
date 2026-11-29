@@ -23,12 +23,9 @@ namespace Motu.Towns
         {
             var wind = prevailingWind ?? new Vector2(1f, 0.25f);
             if (!float.IsFinite(wind.x) || !float.IsFinite(wind.y)) wind = new Vector2(1f, 0.25f);
-            var exclusion = WaterfrontClearance(town, 12f);
-            exclusion.AddRange(town.routing_blockers ?? Array.Empty<TownTrackBlocker>());
-            exclusion.AddRange(town.wheat_fields ?? Array.Empty<TownTrackBlocker>());
             var request = new RoadsideFieldRequest {
                 seed = seed.ToString(CultureInfo.InvariantCulture), wind_direction = new[] { wind.x, wind.y },
-                blockers = exclusion.ToArray(),
+                blockers = RoadsideBlockers(town),
             };
             var report = PrepareCoastalRoadsideFields(island, JsonUtility.ToJson(request));
             if (report == IntPtr.Zero) throw Error("Roadside field preparation", GetLastCoastalTownError());
@@ -38,6 +35,14 @@ namespace Motu.Towns
                     ?? throw new InvalidOperationException("The native roadside field report is invalid.");
             }
             finally { FreeCoastalTownJson(report); }
+        }
+
+        private static TownTrackBlocker[] RoadsideBlockers(TownPreparedData town)
+        {
+            var exclusion = WaterfrontClearance(town, 12f);
+            exclusion.AddRange(town.routing_blockers ?? Array.Empty<TownTrackBlocker>());
+            exclusion.AddRange(town.wheat_fields ?? Array.Empty<TownTrackBlocker>());
+            return exclusion.ToArray();
         }
     }
 }

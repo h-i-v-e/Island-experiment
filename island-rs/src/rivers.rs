@@ -30,6 +30,8 @@ mod drainage;
 mod drainage_tests;
 mod finishing;
 mod geometry;
+mod lake_routes;
+mod lakes;
 mod rocks;
 mod surface;
 mod tracing;
@@ -45,7 +47,8 @@ use carving::{
 };
 #[cfg(test)]
 use channel::duplicate_river_topology;
-pub(crate) use channel::encode_bank_distance_in_uv;
+use channel::encode_bank_distance_in_uv;
+pub(crate) use channel::encode_bank_distance_preserving;
 use channel::{
     ConfluenceCarveTarget, apply_averaged, build_river_footprint, carve_confluence_connectors,
     carve_river_corridor, is_river_bed_triangle, is_river_boundary, lower_river_surroundings,
@@ -59,6 +62,7 @@ use geometry::{
     lower_precarve_river_corridors_to_profiles, lower_precarve_river_valleys,
     raise_precarve_waterfall_shoulders, river_reaches_ocean, transfer_tributary_budgets,
 };
+pub(crate) use lakes::LakeWater;
 use rocks::generate_river_rock_mesh;
 pub(crate) use rocks::{
     append_settled_rocks, density_acceptance as rock_density_acceptance, sample_rock_size,
@@ -86,7 +90,9 @@ mod tests;
 pub(crate) struct RiverParts {
     pub(crate) rivers: Vec<River>,
     pub(crate) river_mesh: Mesh,
+    pub(crate) lake_water: Option<LakeWater>,
     pub(crate) river_bed: Vec<bool>,
+    pub(crate) water_bed: Vec<bool>,
     pub(crate) river_rock_mesh: Mesh,
     pub(crate) waterfall_feet: Vec<WaterfallFoot>,
     pub(crate) failed_waterfalls: Vec<usize>,
@@ -323,6 +329,7 @@ pub(crate) struct RiverNetwork {
     ocean: Vec<bool>,
     perimeter: Vec<bool>,
     cross_sections: Vec<Vec<RiverCrossSection>>,
+    lakes: lakes::Lakes,
 }
 
 impl RiverNetwork {
@@ -372,13 +379,36 @@ impl RiverNetwork {
     }
 
     pub(crate) fn generate_with_ocean_avoiding_sources(
-        mesh: &mut Mesh,
+        mesh: &Mesh,
         adjacency: &Adjacency,
         settings: RiverGenerationSettings,
         ocean: Vec<bool>,
         seed: u64,
         excluded: &[bool],
         inherited_sources: &[Vec2],
+    ) -> Self {
+        Self::generate_with_lake_terrain(
+            mesh,
+            adjacency,
+            settings,
+            ocean,
+            seed,
+            excluded,
+            inherited_sources,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn generate_with_lake_terrain(
+        mesh: &Mesh,
+        adjacency: &Adjacency,
+        settings: RiverGenerationSettings,
+        ocean: Vec<bool>,
+        seed: u64,
+        excluded: &[bool],
+        inherited_sources: &[Vec2],
+        lake_terrain: Option<&Mesh>,
     ) -> Self {
         debug_assert_eq!(ocean.len(), mesh.vertices.len());
         let perimeter = mesh.perimeter_mask();
@@ -396,8 +426,52 @@ impl RiverNetwork {
             inherited_sources,
             seed,
         );
-        let (mut rivers, join_vertices) =
+        let (mut rivers, mut join_vertices) =
             tracing::trace_drainage(mesh, &drainage, &flow, &catchment_areas, &sources, &ocean);
+        let mut lakes = lakes::Lakes::default();
+        if let Some(terrain) = lake_terrain {
+            let proposed = lakes::detect(terrain, adjacency, &rivers, &ocean, excluded, &perimeter);
+            if !proposed.lakes.is_empty()
+                && let Some(connected) =
+                    lake_routes::connect(terrain, adjacency, &drainage, &ocean, &proposed)
+            {
+                let (lake_flow, lake_catchment) =
+                    tracing::calculate_flow_and_catchment(mesh, &connected.downstream);
+                let candidates = tracing::find_sources(
+                    mesh,
+                    adjacency,
+                    &connected.downstream,
+                    &lake_catchment,
+                    settings.source_rule,
+                );
+                let mut lake_sources = tracing::prioritize_inherited_sources(
+                    mesh,
+                    adjacency,
+                    &candidates,
+                    inherited_sources,
+                    excluded,
+                    &lake_catchment,
+                );
+                for lake in &proposed.lakes {
+                    if !lake_sources.contains(&lake.outlet) {
+                        lake_sources.push(lake.outlet);
+                    }
+                }
+                lake_sources.sort_by(|&left, &right| {
+                    lake_catchment[right].total_cmp(&lake_catchment[left])
+                });
+                (rivers, join_vertices) = tracing::trace_lake_drainage(
+                    mesh,
+                    &connected,
+                    &lake_flow,
+                    &lake_catchment,
+                    &lake_sources,
+                    &ocean,
+                    &proposed,
+                );
+                lakes = proposed;
+            }
+        }
         update_join_flows(&mut rivers, &join_vertices);
         let max_flow = rivers
             .iter()
@@ -429,6 +503,7 @@ impl RiverNetwork {
             ocean,
             perimeter,
             cross_sections,
+            lakes,
         }
     }
 
@@ -437,6 +512,32 @@ impl RiverNetwork {
             .iter()
             .filter_map(|river| river.nodes.first())
             .map(|node| node.position.truncate())
+    }
+
+    fn lake_level(&self, vertex: usize) -> Option<f32> {
+        lake_level(&self.lakes, vertex)
+    }
+
+    fn downstream_surface(&self, river_index: usize) -> f32 {
+        let river = &self.rivers[river_index];
+        river
+            .join
+            .and_then(|join| self.rivers.get(join))
+            .and_then(|receiver| {
+                let join_vertex = self.join_vertices[river_index];
+                receiver
+                    .nodes
+                    .iter()
+                    .find(|node| Some(node.vertex) == join_vertex)
+            })
+            .map(|node| node.surface)
+            .or_else(|| {
+                river
+                    .nodes
+                    .last()
+                    .and_then(|node| self.lake_level(node.vertex))
+            })
+            .unwrap_or(f32::NEG_INFINITY)
     }
 
     #[cfg(test)]
@@ -533,13 +634,21 @@ impl RiverNetwork {
         material: &mut SurfaceMaterial,
         seed: u64,
     ) -> RiverParts {
-        let geometry = self.build_mesh_with_mask(mesh, material, seed);
+        let mut geometry = self.build_mesh_with_mask(mesh, material, seed);
+        for (bed, lake) in geometry.river_bed.iter_mut().zip(&self.lakes.vertex_lake) {
+            *bed |= lake.is_some();
+        }
         mesh.calculate_normals();
         self.refresh(mesh);
         RiverParts {
             rivers: self.rivers,
             river_mesh: geometry.river_mesh,
+            lake_water: geometry.lake_channels.map(|channels| LakeWater {
+                lakes: self.lakes,
+                channels,
+            }),
             river_bed: geometry.river_bed,
+            water_bed: geometry.water_bed,
             river_rock_mesh: geometry.river_rock_mesh,
             waterfall_feet: geometry.waterfall_feet,
             failed_waterfalls: geometry.failed_waterfalls,
@@ -887,17 +996,7 @@ impl RiverNetwork {
                 ocean: &self.ocean,
             };
             let terminal_ocean = river_reaches_ocean(&self.rivers[river_index], &self.ocean);
-            let join_vertex = self.join_vertices[river_index];
-            let downstream_surface = self.rivers[river_index]
-                .join
-                .and_then(|join| self.rivers.get(join))
-                .and_then(|river| {
-                    river
-                        .nodes
-                        .iter()
-                        .find(|node| Some(node.vertex) == join_vertex)
-                })
-                .map_or(f32::NEG_INFINITY, |node| node.surface);
+            let downstream_surface = self.downstream_surface(river_index);
             *ocean_entry = form_river_profile(
                 environment,
                 &mut self.rivers[river_index].nodes,
@@ -913,6 +1012,11 @@ impl RiverNetwork {
                 },
                 &mut scratch.gradients,
             );
+            if let Some(head) = self.rivers[river_index].nodes.first_mut()
+                && let Some(level) = lake_level(&self.lakes, head.vertex)
+            {
+                head.surface = level;
+            }
         }
         // Join targets always have lower indices than their tributaries. Walk
         // upstream branches first so a later, lower sibling cannot invalidate
@@ -965,26 +1069,16 @@ impl RiverNetwork {
     }
 
     fn reconcile_confluence_profile(&mut self, incoming: usize) {
-        let Some(receiver) = self.rivers[incoming].join else {
+        let level = self.downstream_surface(incoming);
+        if !level.is_finite() {
             return;
-        };
-        let Some(join_vertex) = self.join_vertices[incoming] else {
-            return;
-        };
-        let Some(level) = self.rivers[receiver]
-            .nodes
-            .iter()
-            .find(|node| node.vertex == join_vertex)
-            .map(|node| node.surface)
-        else {
-            return;
-        };
+        }
         let river = &mut self.rivers[incoming];
         let Some(terminal) = river.nodes.last_mut() else {
             return;
         };
         terminal.surface = level;
-        // The established, larger-catchment receiver owns the hydraulic grade.
+        // The downstream lake or established receiver owns the hydraulic grade.
         // A low incoming reach pools upstream to that boundary; it cannot pull
         // the trunk down or leave a second sheet beside it at another level.
         let mut ceiling = level;
@@ -1008,17 +1102,7 @@ impl RiverNetwork {
         let mut scratch = RiverCarveScratch::new(terrain.mesh.vertices.len());
         for (river_index, budget_output) in budgets.iter_mut().enumerate() {
             let terminal_ocean = river_reaches_ocean(&self.rivers[river_index], &self.ocean);
-            let join_vertex = self.join_vertices[river_index];
-            let downstream_surface = self.rivers[river_index]
-                .join
-                .and_then(|join| self.rivers.get(join))
-                .and_then(|river| {
-                    river
-                        .nodes
-                        .iter()
-                        .find(|node| Some(node.vertex) == join_vertex)
-                })
-                .map_or(f32::NEG_INFINITY, |node| node.surface);
+            let downstream_surface = self.downstream_surface(river_index);
             let nodes = &mut self.rivers[river_index].nodes;
             let cross_sections = &self.cross_sections[river_index];
             let result = shape_and_carve_river(
@@ -1176,11 +1260,28 @@ impl RiverNetwork {
         for river in &mut self.rivers {
             for node in &mut river.nodes {
                 let position = mesh.vertices[node.vertex];
-                node.surface += position.z - node.position.z;
+                node.surface = lake_level(&self.lakes, node.vertex)
+                    .unwrap_or(node.surface + (position.z - node.position.z));
                 node.position = position;
             }
         }
     }
+}
+
+fn lake_level(lakes: &lakes::Lakes, vertex: usize) -> Option<f32> {
+    lakes
+        .vertex_lake
+        .get(vertex)
+        .copied()
+        .flatten()
+        .map(|index| lakes.lakes[index].level)
+        .or_else(|| {
+            lakes
+                .lakes
+                .iter()
+                .find(|lake| lake.outlet == vertex)
+                .map(|lake| lake.level)
+        })
 }
 
 fn record_submerged_river_carves(

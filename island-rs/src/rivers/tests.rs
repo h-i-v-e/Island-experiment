@@ -144,6 +144,7 @@ fn pre_carve_valley_gently_lowers_several_rings_around_the_course() {
         })
         .collect::<Vec<_>>();
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River { nodes, join: None }],
         join_vertices: vec![None],
         waterfalls: vec![vec![false; 3]],
@@ -208,6 +209,7 @@ fn reconciled_profile_pulls_terrain_and_water_below_the_stale_corridor() {
         }
     };
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: (1..width - 1).map(node).collect(),
             join: None,
@@ -328,6 +330,7 @@ fn pre_carve_waterfall_shoulders_raise_low_banks_without_moving_the_channel() {
         position: mesh.vertices[vertex],
     };
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![node(upper, 0.8), node(lower, 0.4)],
             join: None,
@@ -419,6 +422,7 @@ fn final_one_ring_footprint_bridges_an_early_confluence_gap() {
         position: mesh.vertices[vertex],
     };
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(join, 0.4), node(vertex_at(6.0, 1.0), 0.3)],
@@ -528,6 +532,7 @@ fn pre_carve_valley_connects_touching_river_centrelines_without_a_dam() {
         position: mesh.vertices[vertex],
     };
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(join), node(vertex_at(6.0, 1.0))],
@@ -903,6 +908,7 @@ fn final_sharp_point_repair_refines_and_rounds_an_isolated_spike() {
         coverage: vec![0; original_vertex_count],
         surfaces: vec![0.0; original_vertex_count],
         river_uv: vec![Vec2::ZERO; original_vertex_count],
+        flow_directions: vec![Vec2::ZERO; original_vertex_count],
         owners: vec![None; original_vertex_count],
         waterfall_lips: vec![false; original_vertex_count],
         target_half_widths: vec![0.0; original_vertex_count],
@@ -921,6 +927,7 @@ fn final_sharp_point_repair_refines_and_rounds_an_isolated_spike() {
     assert_eq!(buffers.surfaces.len(), terrain.vertices.len());
     assert_eq!(buffers.river_uv.len(), terrain.vertices.len());
     assert_eq!(buffers.owners.len(), terrain.vertices.len());
+    assert_eq!(buffers.flow_directions.len(), terrain.vertices.len());
     assert_eq!(buffers.waterfall_lips.len(), terrain.vertices.len());
     assert_eq!(buffers.target_half_widths.len(), terrain.vertices.len());
     assert_eq!(buffers.target_depths.len(), terrain.vertices.len());
@@ -943,6 +950,7 @@ fn final_sharp_point_repair_leaves_an_inclined_plane_unchanged() {
         coverage: vec![0; vertex_count],
         surfaces: vec![0.0; vertex_count],
         river_uv: vec![Vec2::ZERO; vertex_count],
+        flow_directions: vec![Vec2::ZERO; vertex_count],
         owners: vec![None; vertex_count],
         waterfall_lips: vec![false; vertex_count],
         target_half_widths: vec![0.0; vertex_count],
@@ -1407,6 +1415,7 @@ fn unplaceable_optional_waterfalls_preserve_the_river_and_its_tributary_outlet()
         ..RiverCrossSection::default()
     };
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: main,
@@ -1789,6 +1798,7 @@ fn receiver_authority_propagates_upstream_through_a_join_chain() {
         position: Vec3::new(vertex as f32, 0.0, surface),
     };
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(0, 0.7), node(1, 0.7)],
@@ -1863,6 +1873,7 @@ fn a_joined_sea_handoff_submerges_only_the_tributarys_terminal_node() {
             .collect::<Vec<_>>()
     };
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(0, 0.4), node(1, 0.2), node(2, 0.01), node(3, -0.02)],
@@ -1979,6 +1990,7 @@ fn tributary_keeps_its_water_when_it_joins_before_the_receiver_mouth() {
         position: Vec3::new(vertex as f32, 0.0, surface),
     };
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(0, 0.4), node(1, 0.2), node(2, -0.01), node(3, -0.02)],
@@ -2014,6 +2026,7 @@ fn submerged_river_floor_uses_channel_depth_below_sea_not_below_its_profile() {
     let adjacency = mesh.adjacency();
     let channel_depth = 0.004;
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: 0,
@@ -2061,6 +2074,7 @@ fn lower_sibling_pools_to_the_established_mainstem_without_lowering_it() {
         position: Vec3::new(vertex as f32, 0.0, surface),
     };
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(0, 0.7), node(1, 0.7)],
@@ -2127,6 +2141,7 @@ fn confluence_is_reconciled_after_independent_vertical_displacement() {
         position: Vec3::new(vertex as f32, 0.0, surface),
     };
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(0, 0.7), node(1, 0.7), node(2, 0.5)],
@@ -2185,6 +2200,7 @@ fn a_later_local_bed_correction_does_not_pull_the_established_receiver_down() {
         position: Vec3::new(vertex as f32, 0.0, surface),
     };
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![
             River {
                 nodes: vec![node(0, 0.7), node(1, 0.7), node(2, 0.5)],
@@ -2456,6 +2472,7 @@ fn bent_same_river_waterfalls_relocate_without_overlapping_support_or_losing_hei
         &mut Vec::new()
     ));
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: nodes.clone(),
             join: None,
@@ -3821,6 +3838,7 @@ fn waterfall_reach_repair_retains_hydraulics_for_final_inclination_binding() {
             terrain.vertices[upstream[0]].z,
             surfaces[upstream[0]],
             terrain.normals[upstream[0]],
+            Vec2::ZERO,
             false,
         );
         assert!((point.z - expected).abs() < 1.0e-6);
@@ -4091,6 +4109,7 @@ fn final_waterfall_face_refinement_is_unconditional_and_reprojects_the_face() {
         coverage: vec![2; original_vertices],
         surfaces: vec![0.3; original_vertices],
         river_uv: vec![Vec2::ZERO; original_vertices],
+        flow_directions: vec![Vec2::ZERO; original_vertices],
         owners: vec![Some(RiverOwnerKey { river: 0, node: 0 }); original_vertices],
         waterfall_lips: vec![false; original_vertices],
         target_half_widths: vec![patch.half_width; original_vertices],
@@ -4245,6 +4264,7 @@ fn final_relaxation_does_not_collapse_waterfall_support_to_lower_water() {
     waterfall.patch[centre] = true;
     waterfall.support[centre] = true;
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: Vec::new(),
         join_vertices: Vec::new(),
         waterfalls: Vec::new(),
@@ -4565,6 +4585,7 @@ fn all_channel_footprints_use_one_ring_regardless_of_flow() {
         .position(|point| *point == Vec2::new(0.5, 0.5))
         .unwrap();
     let network = |flow| RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: center,
@@ -4738,6 +4759,7 @@ fn channel_rings_are_shaped_without_changing_topology() {
     let adjacency = mesh.adjacency();
     let perimeter = mesh.perimeter_mask();
     let mut network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River { nodes, join: None }],
         join_vertices: vec![None],
         waterfalls: vec![vec![false; path.len()]],
@@ -4799,6 +4821,7 @@ fn corridor_rings_share_the_centre_floor_then_smooth_into_the_banks() {
         .unwrap();
     let adjacency = mesh.adjacency();
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: centre,
@@ -4934,6 +4957,7 @@ fn river_mesh_is_hard_clipped_at_sea_level() {
         .collect();
     let omitted_terminal = terrain.vertices[*path.last().unwrap()].truncate();
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River { nodes, join: None }],
         join_vertices: vec![None],
         waterfalls: vec![vec![false, false, true, false, false, false, false]],
@@ -4974,6 +4998,7 @@ fn final_river_mesh_hands_only_the_carved_mouth_to_the_sea() {
     let coverage = vec![1; terrain.vertices.len()];
     let owners = vec![Some(RiverOwnerKey { river: 0, node: 0 }); terrain.vertices.len()];
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: Vec::new(),
             join: None,
@@ -4994,6 +5019,7 @@ fn final_river_mesh_hands_only_the_carved_mouth_to_the_sea() {
     assert!(visible[4..].iter().all(|&remaining| remaining == 0));
 
     let inland_network = RiverNetwork {
+        lakes: Default::default(),
         river_mesh_ends: vec![None],
         ..network
     };
@@ -5140,6 +5166,7 @@ fn river_corridor_refinement_caps_large_faces_in_the_bank_apron() {
         coverage,
         surfaces: vec![0.05; original_vertex_count],
         river_uv: vec![Vec2::ZERO; original_vertex_count],
+        flow_directions: vec![Vec2::ZERO; original_vertex_count],
         owners: vec![None; original_vertex_count],
         waterfall_lips: vec![false; original_vertex_count],
         target_half_widths: vec![2.0 / ISLAND_WORLD_METRES; original_vertex_count],
@@ -5155,6 +5182,7 @@ fn river_corridor_refinement_caps_large_faces_in_the_bank_apron() {
     assert_eq!(buffers.surfaces.len(), terrain.vertices.len());
     assert_eq!(buffers.river_uv.len(), terrain.vertices.len());
     assert_eq!(buffers.owners.len(), terrain.vertices.len());
+    assert_eq!(buffers.flow_directions.len(), terrain.vertices.len());
     assert_eq!(buffers.waterfall_lips.len(), terrain.vertices.len());
     assert_eq!(buffers.target_half_widths.len(), terrain.vertices.len());
     assert_eq!(buffers.target_depths.len(), terrain.vertices.len());
@@ -5212,6 +5240,7 @@ fn final_channel_integrity_lowers_the_core_and_keeps_banks_pinned() {
     let waterfall_lips = vec![false; terrain.vertices.len()];
     let banks = river_topology_masks(&terrain, &coverage).1;
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: center,
@@ -5278,6 +5307,7 @@ fn river_mesh_banks_never_climb_terrain_and_centreline_stays_below_water() {
         .unwrap();
     let surface = 0.025;
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: center,
@@ -5339,6 +5369,7 @@ fn river_mesh_omits_triangles_made_only_from_its_outer_ring() {
         .unwrap();
     let surface = 0.12;
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: center,
@@ -5379,6 +5410,7 @@ fn river_mesh_extraction_refines_the_authoritative_terrain_topology() {
         .position(|point| *point == Vec2::new(0.5, 0.5))
         .unwrap();
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: center,
@@ -5495,6 +5527,7 @@ fn river_mesh_extraction_repairs_an_isolated_sharp_bed_point() {
         .unwrap();
     terrain.vertices[center].z = -0.1;
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River {
             nodes: vec![RiverNode {
                 vertex: center,
@@ -6227,6 +6260,7 @@ fn exported_multi_waterfall_mesh_preserves_vertical_flow_distance() {
         })
         .collect();
     let network = RiverNetwork {
+        lakes: Default::default(),
         rivers: vec![River { nodes, join: None }],
         join_vertices: vec![None],
         waterfalls: vec![vec![false, true, false, true, false, true, false]],

@@ -11,15 +11,17 @@ const LOWEST_GROUND_METRES: f32 = 1.75;
 const WET_BANK_MARGIN: f32 = 3.0;
 const MIN_UP_FIELD: f32 = 0.939_692_6; // cos(20°)
 const MIN_UP_WHEAT: f32 = 0.970_295_7; // cos(14°)
+const MIN_PROP_UP: f32 = 0.975;
+const MIN_PROP_HEIGHT_METRES: f32 = 0.75;
 
-pub(super) struct Surface<'a> {
+pub(in crate::terrain) struct Surface<'a> {
     island: &'a Island,
     water_index: Option<TriangleIndex>,
     obstacles: SpatialBins<Obstacle>,
 }
 
 impl<'a> Surface<'a> {
-    pub(super) fn new(island: &'a Island, blockers: &[DecorationClearance]) -> Self {
+    pub(in crate::terrain) fn new(island: &'a Island, blockers: &[DecorationClearance]) -> Self {
         let mut obstacles = SpatialBins::new();
         for blocker in blockers.iter().filter(|area| area.validate().is_ok()) {
             let centre = Vec2::from_array(blocker.centre);
@@ -181,12 +183,85 @@ impl<'a> Surface<'a> {
             .any(|margins| intersects_marked_triangle(quad, points, margins))
     }
 
-    pub(super) fn position(&self, point: Vec2) -> Option<[f32; 3]> {
+    pub(in crate::terrain) fn position(&self, point: Vec2) -> Option<[f32; 3]> {
         let hit = self
             .island
             .terrain()
             .sample_accurate_surface(point / ISLAND_WORLD_METRES)?;
         Some([point.x, point.y, hit.position.z * ISLAND_WORLD_METRES])
+    }
+
+    pub(in crate::terrain) fn prop_ground(&self, point: Vec2) -> Option<(Vec3, Vec3)> {
+        let hit = self
+            .island
+            .terrain()
+            .sample_accurate_surface(point / ISLAND_WORLD_METRES)?;
+        let height = hit.position.z * ISLAND_WORLD_METRES;
+        (height >= MIN_PROP_HEIGHT_METRES && hit.normal.z >= MIN_PROP_UP)
+            .then_some((point.extend(height), hit.normal))
+    }
+
+    /// Check the ground under the projected footprint, with its base in the mount plane.
+    pub(in crate::terrain) fn check_prop_support(
+        &self,
+        quad: &[Vec2; 4],
+        position: Vec3,
+        up: Vec3,
+    ) -> Option<()> {
+        let [min, max] = bounds(quad);
+        if min.min_element() < 0.25
+            || max.max_element() > ISLAND_WORLD_METRES - 0.25
+            || self
+                .obstacles
+                .nearby(min, max)
+                .any(|item| item.intersects(quad))
+            || self.near_water(quad, min, max)
+        {
+            return None;
+        }
+        let terrain = self.island.terrain();
+        for face in terrain
+            .triangle_index
+            .faces_in_bounds(min / ISLAND_WORLD_METRES, max / ISLAND_WORLD_METRES)
+        {
+            let indices = face_indices(terrain.mesh(), face);
+            let vertices = indices.map(|index| terrain.mesh().vertices[index]);
+            let points = vertices.map(world_xy);
+            if !overlaps(quad, &points) {
+                continue;
+            }
+            let [a, b, c] = vertices;
+            let normal = (b - a).cross(c - a).normalize_or_zero();
+            let submerged =
+                vertices.map(|vertex| MIN_PROP_HEIGHT_METRES - vertex.z * ISLAND_WORLD_METRES);
+            let bed = indices.map(|i| self.island.material.values[i].z - 0.35);
+            let path = indices.map(|i| {
+                f32::from(
+                    terrain
+                        .footpaths
+                        .as_ref()
+                        .is_some_and(|paint| paint.contains_vertex(i)),
+                ) - 0.35
+            });
+            if normal.z.abs() < MIN_PROP_UP
+                || intersects_marked_triangle(quad, points, submerged)
+                || intersects_marked_triangle(quad, points, bed)
+                || intersects_marked_triangle(quad, points, path)
+            {
+                return None;
+            }
+        }
+        // Sample actual support at the base corners and edge midpoints.
+        for (a, b) in super::geometry::edges(quad) {
+            for point in [a, (a + b) * 0.5] {
+                let height = self.position(point)?[2];
+                let base = position.z - up.truncate().dot(point - position.truncate()) / up.z;
+                if height < MIN_PROP_HEIGHT_METRES || (height - base).abs() > 0.24 {
+                    return None;
+                }
+            }
+        }
+        Some(())
     }
 
     pub(super) fn sheltered(&self, point: Vec2, wind: Vec2) -> bool {

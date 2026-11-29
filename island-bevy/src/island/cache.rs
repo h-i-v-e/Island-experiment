@@ -54,7 +54,8 @@ use crate::{
 // 19 connects drainage basins through their spill points before selecting rivers.
 // 20 preserves shallow graded channels and limits sea carving to their mouths.
 // 23 joins touching channel footprints before profiling the shared junction.
-const CACHE_FORMAT_VERSION: u32 = 23;
+// 24 regenerates terrain and fresh water with inland lakes and outlets.
+const CACHE_FORMAT_VERSION: u32 = 26;
 
 const MAGIC: &[u8; 8] = b"MOTUBVY\0";
 /// Distinguishes a cache key from the crate's other hashed values.

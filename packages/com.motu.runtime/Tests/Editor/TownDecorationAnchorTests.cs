@@ -121,6 +121,50 @@ namespace Motu.Tests
         }
 
         [Test]
+        public void PooledDecorationsReceiveTheirBuildingAndAnchorSeedsBeforeEachEnable()
+        {
+            var owner = new GameObject("Town with seeded decorations");
+            var prefab = new GameObject("Sconce");
+            var group = new GameObject("Plain group");
+            group.transform.SetParent(prefab.transform, false);
+            var child = new GameObject("Seeded child");
+            child.transform.SetParent(group.transform, false);
+            child.AddComponent<TownDecorationSeedProbe>();
+            var catalogue = Catalogue("sconce", prefab);
+            try
+            {
+                var town = TownRenderer.Install(owner.transform, TownData(2, Sconce("first", 1f), Sconce("second", 2f)),
+                    2000f, useBuildingLodBudget: true, decorationCatalogue: catalogue);
+                var buildings = town.GetComponentsInChildren<TownDecorationAnchors>();
+                town.BuildingLods[0].SetLevel(0);
+                var first = MountedProbes(buildings[0], 1);
+                var originalSeeds = first.Select(probe => probe.Seeds).ToArray();
+
+                town.BuildingLods[0].SetLevel(1);
+                Assert.That(first.All(probe => !probe.gameObject.activeInHierarchy), Is.True);
+                town.BuildingLods[1].SetLevel(0);
+                var second = MountedProbes(buildings[1], 2);
+                Assert.That(second, Is.EquivalentTo(first), "Both instances should transfer through the pool.");
+                Assert.That(second[0].Seeds.root, Is.Not.EqualTo(originalSeeds[0].root));
+                Assert.That(second.Select(probe => probe.Seeds.local).Intersect(originalSeeds.Select(seed => seed.local)),
+                    Is.Empty, "Each building should have its own anchor locals.");
+
+                town.BuildingLods[1].SetLevel(1);
+                town.BuildingLods[0].SetLevel(0);
+                var remounted = MountedProbes(buildings[0], 3);
+                Assert.That(remounted, Is.EquivalentTo(first));
+                Assert.That(remounted.Select(probe => probe.Seeds), Is.EqualTo(originalSeeds),
+                    "Returning to a placement should restore each anchor's original seeds.");
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(catalogue);
+                Object.DestroyImmediate(prefab);
+            }
+        }
+
+        [Test]
         public void ReorderingAnchorsPreservesTheVariantAtEachPlacedMount()
         {
             var owner = new GameObject("Decorated town variants");
@@ -202,6 +246,93 @@ namespace Motu.Tests
                 Object.DestroyImmediate(catalogue);
                 Object.DestroyImmediate(prefab);
             }
+        }
+
+        [Test]
+        public void PreviewUsesRuntimeSeedsAndKeepsTrialOverridesOnTheSelectedAnchor()
+        {
+            const uint seed = 0xc1234567;
+            var owner = new GameObject("Decoration preview");
+            var preview = owner.AddComponent<BuildingDecorationPreview>();
+            var variants = new[] { new GameObject("Iron"), new GameObject("Silver"), new GameObject("Gold") };
+            var trial = new GameObject("Trial");
+            var catalogue = Catalogue("sconce", variants);
+            try
+            {
+                foreach (var prefab in variants) prefab.AddComponent<TownDecorationSeedProbe>();
+                trial.AddComponent<TownDecorationSeedProbe>();
+                var catalogueSettings = new SerializedObject(catalogue);
+                var themes = catalogueSettings.FindProperty("buildingThemes");
+                themes.arraySize = 1;
+                var bindings = themes.GetArrayElementAtIndex(0).FindPropertyRelative("bindings");
+                bindings.arraySize = 1;
+                var sconce = bindings.GetArrayElementAtIndex(0);
+                sconce.FindPropertyRelative("label").stringValue = "sconce";
+                var themed = sconce.FindPropertyRelative("prefabs");
+                themed.arraySize = 2;
+                themed.GetArrayElementAtIndex(0).objectReferenceValue = variants[1];
+                themed.GetArrayElementAtIndex(1).objectReferenceValue = variants[2];
+                catalogueSettings.ApplyModifiedPropertiesWithoutUndo();
+                preview.Catalogue = catalogue;
+                var settings = new SerializedObject(preview);
+                settings.FindProperty("buildingSeed").longValue = seed;
+                settings.ApplyModifiedPropertiesWithoutUndo();
+                preview.SetBuilding(TownData(0, Sconce("first", 1f), Sconce("left", 2f)).prototypes[0]);
+
+                GameObject Seeded(int index)
+                {
+                    uint local = TownDecorationAnchors.AnchorSeed(seed, preview.Anchors[index].Id);
+                    return catalogue.SelectPrefab("sconce", local, catalogue.SelectBuildingTheme(seed)).prefab;
+                }
+
+                void Check(uint? variant, GameObject trialPrefab, Quaternion? axes, GameObject expectedFirst)
+                {
+                    Assert.That(preview.ShowDecorations(0, variant, trialPrefab, axes), Is.EqualTo(2));
+                    var probes = owner.GetComponentsInChildren<TownDecorationSeedProbe>();
+                    Assert.That(probes.Length, Is.EqualTo(2));
+                    for (var i = 0; i < probes.Length; i++)
+                    {
+                        var anchor = preview.Anchors[i];
+                        var local = TownDecorationAnchors.AnchorSeed(seed, anchor.Id);
+                        Assert.That(probes[i].Seeds, Is.EqualTo((unchecked((int)seed), unchecked((int)local))));
+                        Assert.That(probes[i].SeededWhileActive, Is.False);
+                        Assert.That(probes[i].name, Is.EqualTo((i == 0 ? expectedFirst : Seeded(i)).name + "(Clone)"));
+                        var rotation = i == 0 && axes.HasValue ? anchor.LocalRotation * axes.Value : anchor.LocalRotation;
+                        Assert.That(Quaternion.Angle(probes[i].transform.localRotation, rotation), Is.LessThan(0.1f));
+                    }
+                }
+
+                Assert.That(Seeded(0), Is.Not.EqualTo(Seeded(1)));
+                Check(null, null, null, Seeded(0));
+                Check(0, null, null, variants[0]);
+                Check(0, trial, Quaternion.Euler(0f, 90f, 0f), trial);
+                Check(null, null, null, Seeded(0));
+            }
+            finally
+            {
+                Object.DestroyImmediate(owner);
+                Object.DestroyImmediate(catalogue);
+                Object.DestroyImmediate(trial);
+                foreach (var variant in variants) Object.DestroyImmediate(variant);
+            }
+        }
+
+        private static TownDecorationSeedProbe[] MountedProbes(TownDecorationAnchors building, int mountCount)
+        {
+            var probes = building.transform.Cast<Transform>().OrderBy(mount => mount.localPosition.x)
+                .Select(mount => mount.GetComponentInChildren<TownDecorationSeedProbe>())
+                .Where(probe => probe != null).ToArray();
+            Assert.That(probes.Length, Is.EqualTo(2));
+            foreach (var probe in probes)
+            {
+                Assert.That(probe.SeedCount, Is.EqualTo(mountCount));
+                Assert.That(probe.EnableCount, Is.EqualTo(mountCount));
+                Assert.That(probe.SeedCountAtEnable, Is.EqualTo(mountCount));
+                Assert.That(probe.SeededWhileActive, Is.False);
+            }
+            Assert.That(probes[1].Seeds.root, Is.EqualTo(probes[0].Seeds.root));
+            Assert.That(probes[1].Seeds.local, Is.Not.EqualTo(probes[0].Seeds.local));
+            return probes;
         }
 
         private static string[] Variants(TownRenderer town)

@@ -17,6 +17,7 @@ use crate::{Mesh, Vec2};
 pub(super) struct InstalledCartTracks {
     surface: CartTrackSurface,
     runs: Arc<[CartTrackRun]>,
+    bridge_clearance: Vec<DecorationClearance>,
     detail: Option<Mesh>,
     #[cfg(feature = "surface-atlas")]
     atlas: [OnceLock<Option<Mesh>>; 2],
@@ -50,6 +51,12 @@ impl Terrain {
 
     pub(crate) fn cart_track_runs(&self) -> &[CartTrackRun] {
         self.cart_tracks.as_ref().map_or(&[], |tracks| &tracks.runs)
+    }
+
+    pub(super) fn cart_bridge_clearance(&self) -> &[DecorationClearance] {
+        self.cart_tracks
+            .as_ref()
+            .map_or(&[], |tracks| &tracks.bridge_clearance)
     }
 
     pub(crate) fn cart_track_coverage(&self, xy: Vec2) -> f32 {
@@ -183,6 +190,7 @@ impl Island {
             }
             self.terrain.cart_tracks = Some(InstalledCartTracks {
                 surface,
+                bridge_clearance: plan.bridge_clearance().collect(),
                 runs: Arc::clone(&runs),
                 detail,
                 #[cfg(feature = "surface-atlas")]

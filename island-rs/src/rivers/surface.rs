@@ -1,14 +1,41 @@
-//! Bind the complete river to final terrain inclination, then clip exact bank
-//! contacts. Every patch uses the same rule; there is no face/foot switch.
+//! Bind water to the terrain's inclination along flow, then clip bank contacts.
 use std::collections::{BTreeMap, HashMap};
 
 use super::{Mesh, RIVER_SURFACE_OFFSET, Vec2, Vec3, WATERFALL_WATER_CLEARANCE, is_river_boundary};
 
-pub(super) fn water_height(bed: f32, hydraulic: f32, normal: Vec3, boundary: bool) -> f32 {
+pub(super) fn blend_flow_axes(from: Vec2, to: Vec2, weight: f32, fallback: Vec2) -> Vec2 {
+    // Both signs define the same vertical plane. Align them before blending
+    // so near-opposite tangents do not rotate the plane across a tight bend.
+    let aligned = if from.dot(to) < 0.0 { -to } else { to };
+    from.lerp(aligned, weight)
+        .try_normalize()
+        .unwrap_or(fallback)
+}
+
+fn flow_alignment(normal: Vec3, direction: Vec2) -> f32 {
+    if direction == Vec2::ZERO {
+        return normal.z.clamp(0.0, 1.0);
+    }
+    // A steep sidewall is flat in the vertical plane through the flow.
+    let projected = Vec2::new(normal.truncate().dot(direction), normal.z);
+    if projected.length_squared() <= f32::EPSILON.powi(2) {
+        1.0
+    } else {
+        (normal.z / projected.length()).clamp(0.0, 1.0)
+    }
+}
+
+pub(super) fn water_height(
+    bed: f32,
+    hydraulic: f32,
+    normal: Vec3,
+    direction: Vec2,
+    boundary: bool,
+) -> f32 {
     if hydraulic <= 0.0 {
         return hydraulic.min(bed + WATERFALL_WATER_CLEARANCE);
     }
-    let alignment = normal.dot(Vec3::Z).clamp(0.0, 1.0);
+    let alignment = flow_alignment(normal, direction);
     let flat = alignment * alignment * (3.0 - 2.0 * alignment);
     let regular = if boundary {
         hydraulic.min(bed)
@@ -26,38 +53,52 @@ struct Corner {
     fields: [f32; 2],
 }
 
-pub(super) fn water_heights(terrain: &Mesh, coverage: &[u8], surfaces: &[f32]) -> Vec<f32> {
+pub(super) fn water_heights(
+    terrain: &Mesh,
+    coverage: &[u8],
+    surfaces: &[f32],
+    flow_directions: &[Vec2],
+) -> impl Iterator<Item = f32> {
     terrain
         .vertices
         .iter()
         .enumerate()
-        .map(|(i, position)| {
+        .map(move |(i, position)| {
             water_height(
                 position.z,
                 surfaces[i],
                 terrain.normals.get(i).copied().unwrap_or(Vec3::Z),
+                flow_directions.get(i).copied().unwrap_or(Vec2::ZERO),
                 is_river_boundary(coverage[i]),
             )
         })
-        .collect()
 }
 
 #[cfg(test)]
 pub(super) fn build(terrain: &Mesh, coverage: &[u8], surfaces: &[f32], uv: &[Vec2]) -> Mesh {
-    build_with_heights(
-        terrain,
-        coverage,
-        &water_heights(terrain, coverage, surfaces),
-        uv,
-    )
+    let heights: Vec<_> = water_heights(terrain, coverage, surfaces, &[]).collect();
+    build_with_heights(terrain, coverage, &heights, uv)
 }
 
 /// Keep the inclination blend frozen through final contact grading.
+#[cfg(test)]
 pub(super) fn build_with_heights(
     terrain: &Mesh,
     coverage: &[u8],
     heights: &[f32],
     uv: &[Vec2],
+) -> Mesh {
+    build_water_faces(terrain, coverage, heights, uv, &[], &[], &mut [])
+}
+
+pub(super) fn build_water_faces(
+    terrain: &Mesh,
+    coverage: &[u8],
+    heights: &[f32],
+    uv: &[Vec2],
+    excluded_faces: &[bool],
+    join_faces: &[bool],
+    water_bed: &mut [bool],
 ) -> Mesh {
     let mut out = Mesh::default();
     let mut vertices = vec![None; terrain.vertices.len()];
@@ -72,8 +113,10 @@ pub(super) fn build_with_heights(
         .collect();
     let mut polygon = Vec::with_capacity(6);
     let mut clipped = Vec::with_capacity(6);
-    for face in terrain.triangles.chunks_exact(3) {
-        if face.iter().any(|&i| coverage[i as usize] == 0)
+    for (face_index, face) in terrain.triangles.chunks_exact(3).enumerate() {
+        if excluded_faces.get(face_index).copied().unwrap_or(false)
+            || (!join_faces.get(face_index).copied().unwrap_or(false)
+                && face.iter().any(|&i| coverage[i as usize] == 0))
             || face.iter().all(|&i| fields[i as usize][0] <= 0.0)
             || face.iter().all(|&i| fields[i as usize][1] <= 0.0)
         {
@@ -128,6 +171,7 @@ pub(super) fn build_with_heights(
             }
             std::mem::swap(&mut polygon, &mut clipped);
         }
+        let previous = out.triangles.len();
         for i in 1..polygon.len().saturating_sub(1) {
             let face = [polygon[0].id, polygon[i].id, polygon[i + 1].id];
             let [a, b, c] = face.map(|id| out.vertices[id as usize]);
@@ -137,6 +181,11 @@ pub(super) fn build_with_heights(
                 > 0.0
             {
                 out.triangles.extend(face);
+            }
+        }
+        if out.triangles.len() > previous && !water_bed.is_empty() {
+            for &i in face {
+                water_bed[i as usize] = true;
             }
         }
     }
@@ -208,6 +257,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn partially_submerged_face_marks_each_corner_without_spreading_to_dry_faces() {
+        let terrain = Mesh {
+            vertices: vec![
+                Vec3::new(0., 0., 0.01),
+                Vec3::new(1., 0., 0.03),
+                Vec3::new(0., 1., 0.03),
+                Vec3::new(1., 1., 0.03),
+            ],
+            triangles: vec![0, 1, 2, 1, 3, 2],
+            ..Mesh::default()
+        };
+        let mut bed = [false; 4];
+        let water = build_water_faces(
+            &terrain,
+            &[1; 4],
+            &[0.02; 4],
+            &[Vec2::ZERO; 4],
+            &[],
+            &[],
+            &mut bed,
+        );
+        assert!(!water.triangles.is_empty());
+        assert_eq!(bed, [true, true, true, false]);
+    }
+
+    #[test]
     fn coincident_contacts_are_shared_instead_of_becoming_artificial_dry_banks() {
         let mut vertices = vec![
             Vec3::new(0.0, 0.0, 0.01),
@@ -259,16 +334,82 @@ mod tests {
     fn inclination_blends_the_whole_surface_and_keeps_dry_banks_in_contact() {
         let bed = 0.04;
         let hydraulic = 0.05;
-        let vertical = water_height(bed, hydraulic, Vec3::X, false);
-        let flat = water_height(bed, hydraulic, Vec3::Z, false);
-        let halfway = water_height(bed, hydraulic, Vec3::new(0.75_f32.sqrt(), 0.0, 0.5), false);
+        let vertical = water_height(bed, hydraulic, Vec3::X, Vec2::X, false);
+        let flat = water_height(bed, hydraulic, Vec3::Z, Vec2::X, false);
+        let halfway = water_height(
+            bed,
+            hydraulic,
+            Vec3::new(0.75_f32.sqrt(), 0.0, 0.5),
+            Vec2::X,
+            false,
+        );
         assert!((vertical - bed - WATERFALL_WATER_CLEARANCE).abs() < 1.0e-8);
         assert!((flat - hydraulic - RIVER_SURFACE_OFFSET).abs() < 1.0e-8);
         assert!((halfway - (vertical + flat) * 0.5).abs() < 1.0e-8);
         for normal in [Vec3::X, Vec3::Z, Vec3::new(0.75_f32.sqrt(), 0.0, 0.5)] {
-            assert!(water_height(bed, hydraulic, normal, true) <= bed);
-            assert!(water_height(-0.001, 0.0, normal, false) <= 0.0);
+            assert!(water_height(bed, hydraulic, normal, Vec2::X, true) <= bed);
+            assert!(water_height(-0.001, 0.0, normal, Vec2::X, false) <= 0.0);
         }
+    }
+
+    #[test]
+    fn steep_side_banks_do_not_pull_water_above_the_hydraulic_surface() {
+        const SIZE: f32 = crate::ISLAND_WORLD_METRES;
+        let section = [
+            (-1.8, 0.9),
+            (-1.7, 0.4),
+            (-1.6, -0.8),
+            (0.0, -0.8),
+            (1.6, -0.8),
+            (1.7, 0.4),
+            (1.8, 0.9),
+        ];
+        let hydraulic = |x: f32| (10.0 - x * 0.01) / SIZE;
+        let mut terrain = Mesh::default();
+        let mut levels = Vec::new();
+        let mut coverage = Vec::new();
+        for x in [0.0, 2.0, 4.0] {
+            for (column, (y, offset)) in section.into_iter().enumerate() {
+                terrain
+                    .vertices
+                    .push(Vec3::new(x / SIZE, y / SIZE, hydraulic(x) + offset / SIZE));
+                levels.push(hydraulic(x));
+                let edge = column == 0 || column + 1 == section.len();
+                coverage.push(
+                    2 | if edge {
+                        super::super::RIVER_BOUNDARY
+                    } else {
+                        0
+                    },
+                );
+            }
+        }
+        let width = section.len() as u32;
+        for row in 0..2 {
+            for column in 0..width - 1 {
+                let a = row * width + column;
+                let b = a + width;
+                terrain.triangles.extend([a, b, a + 1, a + 1, b, b + 1]);
+            }
+        }
+        terrain.calculate_normals();
+        let uv = vec![Vec2::ZERO; levels.len()];
+        let full_normal = build(&terrain, &coverage, &levels, &uv);
+        let directions = vec![Vec2::X; levels.len()];
+        let heights: Vec<_> = water_heights(&terrain, &coverage, &levels, &directions).collect();
+        let streamwise = build_with_heights(&terrain, &coverage, &heights, &uv);
+        let excess = |point: &Vec3| point.z - hydraulic(point.x * SIZE) - RIVER_SURFACE_OFFSET;
+        assert!(full_normal.vertices.iter().any(|p| excess(p) * SIZE > 0.1));
+        assert!(!streamwise.triangles.is_empty());
+        assert!(streamwise.vertices.iter().all(|p| excess(p) < 1.0e-7));
+        assert!((flow_alignment(Vec3::Y, Vec2::X) - 1.0).abs() < f32::EPSILON);
+    }
+
+    #[test]
+    fn blending_a_tight_flow_reversal_keeps_the_local_axis() {
+        let returning = Vec2::new(-1.0, 0.01).normalize();
+        let axis = blend_flow_axes(Vec2::X, returning, 0.5, Vec2::X);
+        assert!(axis.dot(Vec2::X).abs() > 0.999);
     }
 
     #[test]

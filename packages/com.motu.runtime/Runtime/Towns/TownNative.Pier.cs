@@ -57,43 +57,65 @@ namespace Motu.Towns
             if (town.pier == null)
             {
                 town.pier_layout_json = null;
-                PrepareCapitalPier(island, town, seed);
+                try
+                {
+                    PrepareSettlementPier(town, settlement => PreparePierReport(island, town, settlement, seed));
+                }
+                catch (EntryPointNotFoundException)
+                {
+                    town.pierDiagnostic = "native_pier_unavailable";
+                    Debug.LogWarning("The loaded island library does not support coastal piers. Install the matching library and restart Unity.");
+                }
             }
         }
 
-        private static void PrepareCapitalPier(IntPtr island, TownPreparedData town, ulong seed)
+        internal static void PrepareSettlementPier(TownPreparedData town, Func<TownSettlement, string> prepare)
         {
-            var capital = Array.Find(town.settlements ?? Array.Empty<TownSettlement>(),
-                settlement => settlement.kind == "capital" && settlement.building_count > 0);
-            if (capital?.centre?.Length != 2 || capital.mouth?.Length != 2) return;
+            if (town.pier != null) return;
+            var settlements = town.settlements ?? Array.Empty<TownSettlement>();
+            if (TrySite(Array.Find(settlements, settlement => settlement?.kind == "capital"))) return;
+            foreach (var settlement in settlements)
+                if (settlement?.kind == "village" && TrySite(settlement)) return;
 
+            bool TrySite(TownSettlement settlement)
+            {
+                if (settlement == null || settlement.building_count <= 0
+                    || settlement.centre?.Length != 2 || settlement.mouth?.Length != 2)
+                    return false;
+                var report = prepare(settlement);
+                if (report == null) return false;
+                ApplyCapitalPierReport(town, report);
+                if (town.pier == null) return false;
+                town.pier.village = settlement.kind == "village";
+                return true;
+            }
+        }
+
+        private static string PreparePierReport(IntPtr island, TownPreparedData town, TownSettlement settlement, ulong seed)
+        {
             var request = new CapitalPierRequest
             {
-                centre = capital.centre,
-                mouth = capital.mouth,
+                centre = settlement.centre,
+                mouth = settlement.mouth,
                 blockers = town.routing_blockers ?? Array.Empty<TownTrackBlocker>(),
                 seed = seed,
             };
-            IntPtr report;
-            try { report = PrepareCoastalCapitalPier(island, JsonUtility.ToJson(request)); }
-            catch (EntryPointNotFoundException)
-            {
-                town.pierDiagnostic = "native_pier_unavailable";
-                Debug.LogWarning("The loaded island library does not support capital piers. Install the matching library and restart Unity.");
-                return;
-            }
+            var report = PrepareCoastalCapitalPier(island, JsonUtility.ToJson(request));
             if (report == IntPtr.Zero)
             {
                 town.pierDiagnostic = "native_pier_preparation_failed";
-                Debug.LogWarning("Capital pier preparation failed: " + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
-                return;
+                Debug.LogWarning("Settlement pier preparation failed: " + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
+                return null;
             }
-            ReadCapitalPier(town, report);
+            return ReadPierReport(report);
         }
 
-        private static void ReadCapitalPier(TownPreparedData town, IntPtr report)
+        private static void ReadCapitalPier(TownPreparedData town, IntPtr report) =>
+            ApplyCapitalPierReport(town, ReadPierReport(report));
+
+        private static string ReadPierReport(IntPtr report)
         {
-            try { ApplyCapitalPierReport(town, Marshal.PtrToStringUTF8(report)); }
+            try { return Marshal.PtrToStringUTF8(report); }
             finally { FreeCoastalTownJson(report); }
         }
 

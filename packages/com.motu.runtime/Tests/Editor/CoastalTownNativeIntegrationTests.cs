@@ -250,7 +250,15 @@ namespace Motu.Tests
             try
             {
                 var result = TownNative.Prepare(handle, request.TownRecipeJson, request.TownSeed, request.TownDependencies,
-                    request.VillageRecipeJson, connectCoastalSeams: true, coastalSectionCount: 8);
+                    request.VillageRecipeJson, connectCoastalSeams: true, coastalSectionCount: 8,
+                    roadsidePrefabs: new[]
+                    {
+                        new TownRoadDecorationPrefab { index = 0, kind = 0, half_length = 1.5f, half_width = .65f },
+                        new TownRoadDecorationPrefab {
+                            index = 1, kind = 1, half_length = 1.2f, half_width = .75f,
+                            random_yaw = true, align_to_normal = true,
+                        },
+                    });
                 Assert.That(result.schema_version, Is.EqualTo(2));
                 Assert.That(result.seed, Is.EqualTo(request.TownSeed.ToString()));
                 Assert.That(result.clearance_json, Is.Not.Null.And.Not.Empty);
@@ -355,6 +363,31 @@ namespace Motu.Tests
         }
 
         [Test, Category("NativeIntegration"), Timeout(300000)]
+        public void RealCoastPlacesPropsFromBothRoadsideLabels()
+        {
+            var markers = RealFixture.Value.town.roadDecorations;
+            Assert.That(markers.Select(marker => marker.prefab_index).Distinct(), Is.EquivalentTo(new[] { 0, 1 }));
+            Assert.That(markers.Select(marker => marker.id), Is.Unique);
+            foreach (var marker in markers)
+            {
+                Assert.That(marker.id, Is.Not.Empty);
+                Assert.That(marker.position, Has.Length.EqualTo(3));
+                Assert.That(marker.position[0], Is.InRange(0f, 2000f));
+                Assert.That(marker.position[1], Is.InRange(0f, 2000f));
+                Assert.That(marker.position[2], Is.GreaterThan(0f));
+                Assert.That(marker.forward, Has.Length.EqualTo(3));
+                Assert.That(marker.up, Has.Length.EqualTo(3));
+                var forward = TownRenderer.Vector(marker.forward);
+                var up = TownRenderer.Vector(marker.up);
+                Assert.That(forward.sqrMagnitude, Is.EqualTo(1f).Within(.001f));
+                Assert.That(up.sqrMagnitude, Is.EqualTo(1f).Within(.001f));
+                Assert.That(Vector3.Dot(forward, up), Is.EqualTo(0f).Within(.001f));
+                if (marker.prefab_index == 0) Assert.That(up, Is.EqualTo(Vector3.up));
+            }
+            Assert.That(markers.Any(marker => marker.prefab_index == 1 && marker.up[2] < .99999f), Is.True);
+        }
+
+        [Test, Category("NativeIntegration"), Timeout(300000)]
         public void RealCoastRoadMeshMeetsCarvedTerrainCollision()
         {
             var fixture = RealFixture.Value;
@@ -379,7 +412,7 @@ namespace Motu.Tests
                 Assert.That(environment.Exists(weights => Mathf.Abs(weights.z - 0.5f) < 0.05f), Is.True, "Paving edge");
                 Assert.That(environment.Exists(weights => weights.z == 0f), Is.True, "Ground clear of roads");
                 Assert.That(FindDirtBank(fixture.terrain, Vector3.zero), Is.GreaterThanOrEqualTo(0),
-                    "The native terrain weights should mark a dirt bank alongside the paving.");
+                    "The native terrain weights should mark a partially grassed dirt bank alongside the paving.");
                 var collider = ground.AddComponent<MeshCollider>();
                 collider.sharedMesh = terrainMesh;
                 Physics.SyncTransforms();
@@ -1139,7 +1172,7 @@ namespace Motu.Tests
             var max = terrain.vertices.Aggregate(Vector3.Max) - new Vector3(8f, 0, 8f);
             return Enumerable.Range(0, terrain.roadCoverage.Length)
                 .Where(i => terrain.roadCoverage[i] is > 0.35f and < 0.48f
-                    && terrain.material[i].r > 0.95f && terrain.material[i].g < 0.05f
+                    && terrain.material[i].r > 0.95f && terrain.material[i].g is > 0.42f and < 0.58f
                     && (terrain.gravelCoverage.Length == 0 || terrain.gravelCoverage[i] < 0.1f)
                     && terrain.vertices[i].x > min.x && terrain.vertices[i].x < max.x
                     && terrain.vertices[i].z > min.z && terrain.vertices[i].z < max.z)

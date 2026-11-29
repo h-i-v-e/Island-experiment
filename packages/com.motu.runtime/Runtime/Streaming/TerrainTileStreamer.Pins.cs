@@ -22,7 +22,6 @@ namespace Motu.Streaming
             if (pinRuntime != null) colliderRoot.transform.SetParent(pinRuntime.transform, true);
             TerrainAreaPin.RegisterResident(this);
         }
-        private void OnDestroy() => TerrainAreaPin.UnregisterResident(this);
 
         internal void RefreshPinnedColliders()
         {

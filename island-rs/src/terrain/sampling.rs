@@ -597,12 +597,17 @@ fn sample_domain_edge(
     })
 }
 
-pub(super) fn bury_river_banks(mesh: &mut Mesh, terrain: &Mesh, triangle_index: &TriangleIndex) {
+pub(super) fn bury_river_banks(
+    mesh: &mut Mesh,
+    terrain: &Mesh,
+    triangle_index: &TriangleIndex,
+    is_open_water: impl Fn(Vec3) -> bool + Sync,
+) {
     let banks = mesh.perimeter_mask();
     mesh.vertices
         .par_iter_mut()
         .zip(banks)
-        .filter(|(_, is_bank)| *is_bank)
+        .filter(|(vertex, is_bank)| *is_bank && !is_open_water(**vertex))
         .for_each(|(vertex, _)| {
             let point = vertex.truncate();
             let terrain_height = triangle_index
@@ -780,7 +785,9 @@ mod river_bank_burial_tests {
             triangles: vec![0, 1, 2],
             ..Mesh::default()
         };
-        bury_river_banks(&mut water, &terrain, &TriangleIndex::new(&terrain));
+        bury_river_banks(&mut water, &terrain, &TriangleIndex::new(&terrain), |_| {
+            false
+        });
         assert!(water.vertices.iter().all(|p| p.z.abs() < f32::EPSILON));
         assert!(
             crate::rivers::clip_river_above_sea(water)
@@ -824,7 +831,9 @@ mod river_bank_burial_tests {
             triangles: vec![0, 1, 2],
             ..Mesh::default()
         };
-        bury_river_banks(&mut water, &terrain, &TriangleIndex::new(&terrain));
+        bury_river_banks(&mut water, &terrain, &TriangleIndex::new(&terrain), |_| {
+            false
+        });
         for (position, expected) in water.vertices.iter().zip(expected) {
             assert!((position.z - expected).abs() < 1.0e-8);
             assert!(position.z > 0.0002);

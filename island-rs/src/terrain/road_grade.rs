@@ -48,7 +48,7 @@ impl TownProtectedTerrain {
 }
 
 impl Island {
-    /// The fixed tile collar and cave approach/roof support cannot be regraded.
+    /// Areas reserved for tile collars, cave support and standing water.
     #[must_use]
     pub fn town_protected_terrain(&self) -> Vec<TownProtectedTerrain> {
         let size = ISLAND_WORLD_METRES;
@@ -77,6 +77,7 @@ impl Island {
                 .max(entrance.max(approach) + Vec2::splat(mouth_width));
             areas.push(TownProtectedTerrain::new(min, max));
         }
+        extend_lake_reservations(&self.river_mesh, &mut areas);
         areas
     }
 
@@ -178,7 +179,9 @@ impl Island {
             let (min, max) = area.bounds();
             corridor.overlaps(min, max, false)
         }) {
-            return Err("road grading crosses a tile seam or protected cave terrain".into());
+            return Err(
+                "road grading crosses a tile seam or protected cave or lake terrain".into(),
+            );
         }
         for river in &self.rivers {
             let widths = river.target_half_widths(
@@ -202,6 +205,42 @@ impl Island {
             }
         }
         Ok(())
+    }
+}
+
+fn extend_lake_reservations(water: &Mesh, areas: &mut Vec<TownProtectedTerrain>) {
+    if !water.uv.iter().any(|uv| uv.x < -0.5) {
+        return;
+    }
+    let adjacency = water.adjacency();
+    let mut seen = vec![false; water.vertices.len()];
+    let mut pending = Vec::new();
+    for (vertex, uv) in water.uv.iter().enumerate() {
+        if uv.x >= -0.5 || seen[vertex] {
+            continue;
+        }
+        seen[vertex] = true;
+        pending.push(vertex);
+        let point = water.vertices[vertex].truncate();
+        let mut min = point;
+        let mut max = point;
+        while let Some(next) = pending.pop() {
+            let point = water.vertices[next].truncate();
+            min = min.min(point);
+            max = max.max(point);
+            for &neighbour in &adjacency[next] {
+                if !seen[neighbour] && water.uv[neighbour].x < -0.5 {
+                    seen[neighbour] = true;
+                    pending.push(neighbour);
+                }
+            }
+        }
+        if min.cmplt(max).all() {
+            areas.push(TownProtectedTerrain::new(
+                min * ISLAND_WORLD_METRES,
+                max * ISLAND_WORLD_METRES,
+            ));
+        }
     }
 }
 
@@ -425,6 +464,7 @@ impl Corridor {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct CorridorIndex {
     roads: Vec<Corridor>,
+    strip_count: usize,
     bins: Vec<Vec<usize>>,
     min: Vec2,
     max: Vec2,
@@ -455,6 +495,41 @@ impl Terrain {
         self.road_coverage
             .as_ref()
             .is_some_and(|corridor| corridor.overlaps(min, max, true))
+    }
+
+    /// The original graded strips, excluding the extra surfaces covering junctions.
+    pub(super) fn paved_streets(&self) -> impl Iterator<Item = ([Vec2; 2], f32, [bool; 2])> + '_ {
+        self.road_coverage
+            .iter()
+            .flat_map(|index| &index.roads[..index.strip_count])
+            .map(|street| {
+                (
+                    [street.start, street.end],
+                    street.core_radius,
+                    street.joined_ends,
+                )
+            })
+    }
+
+    pub(super) fn paved_footprint_overlaps(&self, quad: &[Vec2; 4], min: Vec2, max: Vec2) -> bool {
+        use super::roadside_fields::geometry::{intersects_circle, overlaps};
+        self.road_coverage.as_ref().is_some_and(|index| {
+            index.candidates(min, max).any(|road| {
+                if road.length == 0. {
+                    return intersects_circle(quad, road.start, road.core_radius);
+                }
+                let side = road.axis.perp() * road.core_radius;
+                overlaps(
+                    quad,
+                    &[
+                        road.start + side,
+                        road.end + side,
+                        road.end - side,
+                        road.start - side,
+                    ],
+                )
+            })
+        })
     }
 
     pub(super) fn paved_road_bounds(&self) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
@@ -522,6 +597,7 @@ impl CorridorIndex {
         }
         Self {
             roads,
+            strip_count: network.strips.len(),
             bins,
             min,
             max,
@@ -643,6 +719,18 @@ mod tests {
             );
             assert_eq!(terrain.footpath_coverage_at(bank), 0.);
             assert_eq!(weights[0], crate::Vec4::ZERO);
+
+            island
+                .material
+                .values
+                .fill(crate::Vec4::new(0.3, 0.9, 0., 0.));
+            let grass_bank = island
+                .material
+                .sample_surface_weights(island.terrain(), bank);
+            assert!(
+                (0.49..0.56).contains(&grass_bank.y),
+                "{grass_bank} at {road_height} m"
+            );
         }
     }
 

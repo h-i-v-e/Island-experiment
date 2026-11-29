@@ -1186,7 +1186,14 @@ pub(super) fn duplicate_river_topology(
 ///
 /// This runs on the compact, complete river mesh before it is sliced for Unity,
 /// so generated tiles interpolate one continuous distance field at their seams.
-pub(crate) fn encode_bank_distance_in_uv(mesh: &mut Mesh) {
+pub(super) fn encode_bank_distance_in_uv(mesh: &mut Mesh) {
+    encode_bank_distance_preserving(mesh, |_| false);
+}
+
+pub(crate) fn encode_bank_distance_preserving(
+    mesh: &mut Mesh,
+    is_open_water: impl Fn(Vec3) -> bool,
+) {
     debug_assert_eq!(mesh.uv.len(), mesh.vertices.len());
     if mesh.vertices.is_empty() || mesh.uv.len() != mesh.vertices.len() {
         return;
@@ -1198,7 +1205,7 @@ pub(crate) fn encode_bank_distance_in_uv(mesh: &mut Mesh) {
     let mut queue = BinaryHeap::new();
 
     for (vertex, is_bank) in perimeter.into_iter().enumerate() {
-        if is_bank {
+        if is_bank && !is_open_water(mesh.vertices[vertex]) {
             distances[vertex] = 0.0;
             queue.push(RouteState { cost: 0.0, vertex });
         }
@@ -1222,7 +1229,7 @@ pub(crate) fn encode_bank_distance_in_uv(mesh: &mut Mesh) {
     }
 
     for (uv, distance) in mesh.uv.iter_mut().zip(distances) {
-        uv.x = distance;
+        uv.x = if distance.is_finite() { distance } else { 0.0 };
     }
 }
 

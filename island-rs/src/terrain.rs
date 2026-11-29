@@ -27,7 +27,7 @@ use crate::{
     profiling::StageTimer,
     rivers::{
         RiverChannelSettings, RiverNetwork, RiverShapeOptions, RiverSourceRule, WaterfallPlacement,
-        append_settled_rocks, encode_bank_distance_in_uv, fix_inland_seas,
+        append_settled_rocks, fix_inland_seas,
     },
     rng::Rng,
 };
@@ -54,6 +54,7 @@ mod generation_method;
 mod gpu_generation;
 mod lod;
 mod material;
+pub(crate) mod road_decorations;
 mod road_grade;
 mod roadside_fields;
 mod sampling;

@@ -6,8 +6,8 @@ use super::{
     Mesh, RIVER_BOUNDARY, RiverNetwork, SurfaceMaterial, WaterfallPatch,
     WaterfallTerrainConstraints,
     geometry::{RiverMeshBuffers, river_bank_edges},
-    is_river_boundary, mark_river_boundary,
-    surface::water_height,
+    mark_river_boundary,
+    surface::{blend_flow_axes, water_heights},
 };
 
 pub(super) fn align_waterfall_corridors(
@@ -36,13 +36,21 @@ pub(super) fn align_waterfall_corridors(
         let Some(patch) = patch else {
             continue;
         };
-        let (distance, width) = patch.corridor_at(
+        let (distance, width, blend) = patch.corridor_at(
             position.truncate(),
             buffers.river_uv[i].x,
             buffers.target_half_widths[i],
         );
         buffers.river_uv[i].x = distance;
         buffers.target_half_widths[i] = width;
+        if blend > 0.0 {
+            buffers.flow_directions[i] = blend_flow_axes(
+                buffers.flow_directions[i],
+                patch.direction,
+                blend,
+                patch.direction,
+            );
+        }
         // Keep the inherited topology on the shoulders; use one constant span
         // throughout the face. The next refinement adds detail to this outline.
         if patch.plane_zone(position.truncate()) == super::waterfalls::WaterfallPlaneZone::Face {
@@ -113,20 +121,18 @@ pub(super) fn outlet_ids(network: &RiverNetwork) -> Vec<usize> {
 }
 
 fn wet_outline(terrain: &Mesh, buffers: &RiverMeshBuffers) -> Vec<[u32; 2]> {
-    let wet: Vec<_> = terrain
-        .vertices
-        .iter()
-        .enumerate()
-        .map(|(i, position)| {
-            let water = water_height(
-                position.z,
-                buffers.surfaces[i],
-                terrain.normals[i],
-                is_river_boundary(buffers.coverage[i]),
-            );
-            buffers.coverage[i] != 0 && water > 0.0 && water - position.z > 1.0e-9
-        })
-        .collect();
+    let wet: Vec<_> = water_heights(
+        terrain,
+        &buffers.coverage,
+        &buffers.surfaces,
+        &buffers.flow_directions,
+    )
+    .zip(&terrain.vertices)
+    .zip(&buffers.coverage)
+    .map(|((water, position), &coverage)| {
+        coverage != 0 && water > 0.0 && water - position.z > 1.0e-9
+    })
+    .collect();
     let mut edges = BTreeMap::<(u32, u32), usize>::new();
     for face in terrain.triangles.chunks_exact(3) {
         if !face.iter().any(|&i| wet[i as usize]) {
@@ -291,12 +297,14 @@ mod tests {
                     .map(|p| Vec2::new(p.y, p.x))
                     .collect(),
                 owners: vec![Some(RiverOwnerKey { river: 0, node: 1 }); terrain.vertices.len()],
+                flow_directions: vec![Vec2::X; terrain.vertices.len()],
                 waterfall_lips: vec![false; terrain.vertices.len()],
                 target_half_widths: vec![patch.half_width; terrain.vertices.len()],
                 target_depths: vec![step; terrain.vertices.len()],
             },
         );
         let network = RiverNetwork {
+            lakes: Default::default(),
             rivers: vec![River {
                 nodes: Vec::new(),
                 join: None,
@@ -368,7 +376,15 @@ mod tests {
         }
         grade_upstream_banks(&mut terrain, &network, &buffers, &[patch]);
         assert_eq!(terrain.vertices[mouth].z.to_bits(), bed.to_bits());
-        assert!(water_height(bed, buffers.surfaces[mouth], Vec3::X, false) <= 0.0);
+        assert!(
+            super::super::surface::water_height(
+                bed,
+                buffers.surfaces[mouth],
+                Vec3::X,
+                Vec2::X,
+                false
+            ) <= 0.0
+        );
     }
 
     #[test]
@@ -438,7 +454,7 @@ mod tests {
 
     #[test]
     fn lateral_frame_keeps_the_crest_and_foot_aligned_while_leaving_a_sloping_drop() {
-        let (_, _, _, patch) = fixture();
+        let (terrain, mut buffers, _, patch) = fixture();
         for lateral in [-patch.half_width, 0.0, patch.half_width] {
             let crest = patch.upper_centre - patch.direction * WaterfallPatch::face_run()
                 + patch.across * lateral;
@@ -449,6 +465,10 @@ mod tests {
             assert!((top.1 - bottom.1).abs() < 1.0e-8);
             assert!(crest.distance(foot) > 0.0);
         }
+        buffers.flow_directions.fill(Vec2::Y);
+        align_waterfall_corridors(&terrain, &mut buffers, &[patch]);
+        assert!(buffers.flow_directions[patch.upper_vertex].dot(patch.direction) > 0.999);
+        assert_eq!(buffers.flow_directions[0], Vec2::Y);
     }
     #[test]
     fn dry_shoulder_rungs_are_graded_and_survive_final_water_contact_splitting() {

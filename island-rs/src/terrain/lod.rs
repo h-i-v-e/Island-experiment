@@ -16,12 +16,26 @@ type LockFeatures<'a> = dyn Fn(&Mesh, &mut [bool]) + 'a;
 /// from LOD1 so every coarser vertex is also present in the next finer mesh.
 /// Perimeter constraints outrank target budgets: a tiny mesh may retain more
 /// triangles when the requested count cannot represent all locked edge samples.
-pub(super) fn regenerate_lods(lod0: &mut Mesh, lod1: &mut Mesh, lod2: &mut Mesh) -> TriangleIndex {
+pub(super) fn regenerate_lods(
+    lod0: &mut Mesh,
+    lod1: &mut Mesh,
+    lod2: &mut Mesh,
+    lake_shore: &[bool],
+) -> TriangleIndex {
     let lod1_target = refined_index_budget(lod1);
     let lod2_target = refined_index_budget(lod2);
 
     refresh_surface_attributes(lod0);
-    *lod1 = simplify_mesh(lod0, lod1_target);
+    *lod1 = if lake_shore.is_empty() {
+        simplify_mesh(lod0, lod1_target)
+    } else {
+        simplify_mesh_preserving(
+            lod0,
+            lod1_target,
+            Some(&|_, locks| lock_lake_shore(locks, lake_shore)),
+            None,
+        )
+    };
     *lod2 = simplify_mesh(lod1, lod2_target);
 
     TriangleIndex::new(lod0)
@@ -32,6 +46,7 @@ pub(super) fn regenerate_coastal_lods(
     lod1: &mut Mesh,
     lod2: &mut Mesh,
     field: super::coastal_strip::CoastalStripField,
+    lake_shore: &[bool],
 ) -> TriangleIndex {
     // The fully retained collar is additional geometry. Reserve the existing
     // interior budgets too, rather than spending them all on locked faces.
@@ -40,9 +55,19 @@ pub(super) fn regenerate_coastal_lods(
     let lod2_target = refined_index_budget(lod2).saturating_add(collar_indices);
     refresh_surface_attributes(lod0);
     field.apply_boundary_normals(lod0);
-    *lod1 = simplify_mesh_preserving(lod0, lod1_target, Some(&lock_coastal_vertices), None);
+    let lock_detail = |mesh: &Mesh, locks: &mut [bool]| {
+        lock_coastal_vertices(mesh, locks);
+        lock_lake_shore(locks, lake_shore);
+    };
+    *lod1 = simplify_mesh_preserving(lod0, lod1_target, Some(&lock_detail), None);
     *lod2 = simplify_mesh_preserving(lod1, lod2_target, Some(&lock_coastal_vertices), None);
     TriangleIndex::new(lod0)
+}
+
+fn lock_lake_shore(locks: &mut [bool], lake_shore: &[bool]) {
+    for (lock, &shore) in locks.iter_mut().zip(lake_shore) {
+        *lock |= shore;
+    }
 }
 
 /// Derive the render hierarchy from the graded collision surface. The staged
@@ -407,14 +432,19 @@ mod tests {
         let expected_lod1_maximum = lod1.triangles.len() * 4;
         let expected_lod2_maximum = lod2.triangles.len() * 4;
 
-        let index = regenerate_lods(&mut lod0, &mut lod1, &mut lod2);
+        let index = regenerate_lods(&mut lod0, &mut lod1, &mut lod2, &[]);
         let mut repeated_lod1 = Mesh::default();
         let mut repeated_lod2 = Mesh::default();
         let mut repeated_lod0 = source.clone();
         // Supply the same established budgets as the staged inputs.
         repeated_lod1.triangles.resize(expected_lod1_maximum / 4, 0);
         repeated_lod2.triangles.resize(expected_lod2_maximum / 4, 0);
-        regenerate_lods(&mut repeated_lod0, &mut repeated_lod1, &mut repeated_lod2);
+        regenerate_lods(
+            &mut repeated_lod0,
+            &mut repeated_lod1,
+            &mut repeated_lod2,
+            &[],
+        );
 
         assert!(lod1.triangles.len() <= expected_lod1_maximum);
         assert!(lod2.triangles.len() <= expected_lod2_maximum);

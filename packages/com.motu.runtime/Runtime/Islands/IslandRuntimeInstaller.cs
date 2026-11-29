@@ -98,6 +98,8 @@ namespace Motu.Islands
                     frameBudget,
                     prepared.boulderColliders,
                     prepared.wheat);
+                generator.terrainStreamer.InstallRoadDecorations(prepared.town?.roadDecorations,
+                    request.RoadsideDecorationVariants);
                 generator.terrainStreamer.SetWaterfallFootDebug(
                     generator.DebugSettings.ShowWaterfallFeet);
                 generator.islandRuntime.InstallLod3(prepared.lod3, generator.Generation.MaximumHeightMetres,

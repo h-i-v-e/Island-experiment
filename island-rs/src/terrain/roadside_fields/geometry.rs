@@ -2,27 +2,27 @@ use crate::Vec2;
 
 const CONTACT_TOLERANCE: f32 = 0.002;
 
-pub(super) fn edges(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+pub(in crate::terrain) fn edges(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
     points
         .iter()
         .copied()
         .zip(points.iter().copied().cycle().skip(1))
 }
 
-pub(super) fn bounds(points: &[Vec2]) -> [Vec2; 2] {
+pub(in crate::terrain) fn bounds(points: &[Vec2]) -> [Vec2; 2] {
     points.iter().fold(
         [Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)],
         |[min, max], point| [min.min(*point), max.max(*point)],
     )
 }
 
-pub(super) fn contains_convex(polygon: &[Vec2], point: Vec2) -> bool {
+pub(in crate::terrain) fn contains_convex(polygon: &[Vec2], point: Vec2) -> bool {
     let turns = || edges(polygon).map(|(a, b)| (b - a).perp_dot(point - a));
     turns().all(|turn| turn >= 0.) || turns().all(|turn| turn <= 0.)
 }
 
 /// Compare convex interiors. Coincident edges are allowed for shared dividers.
-pub(super) fn overlaps(a: &[Vec2], b: &[Vec2]) -> bool {
+pub(in crate::terrain) fn overlaps(a: &[Vec2], b: &[Vec2]) -> bool {
     let origin = a[0];
     let along = |polygon: &[Vec2], axis| {
         polygon
@@ -50,13 +50,13 @@ pub(super) fn convex(quad: &[Vec2; 4], orientation: f32) -> bool {
     })
 }
 
-pub(super) fn intersects_circle(polygon: &[Vec2], centre: Vec2, radius: f32) -> bool {
+pub(in crate::terrain) fn intersects_circle(polygon: &[Vec2], centre: Vec2, radius: f32) -> bool {
     contains_convex(polygon, centre)
         || edges(polygon)
             .any(|(a, b)| point_segment_distance_squared(centre, a, b) <= radius * radius)
 }
 
-pub(super) fn segment_near(polygon: &[Vec2], a: Vec2, b: Vec2, radius: f32) -> bool {
+pub(in crate::terrain) fn segment_near(polygon: &[Vec2], a: Vec2, b: Vec2, radius: f32) -> bool {
     contains_convex(polygon, a)
         || contains_convex(polygon, b)
         || edges(polygon).any(|(c, d)| segments_within(a, b, c, d, radius))

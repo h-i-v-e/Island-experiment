@@ -128,8 +128,8 @@ impl WaterfallPatch {
             })
     }
 
-    /// One lateral frame through the drop, fading into the natural channel.
-    pub(super) fn corridor_at(self, point: Vec2, distance: f32, width: f32) -> (f32, f32) {
+    /// Lateral distance, half-width, and waterfall frame influence.
+    pub(super) fn corridor_at(self, point: Vec2, distance: f32, width: f32) -> (f32, f32, f32) {
         let (along, lateral) = self.local_coordinates(point);
         let weight = if along < -Self::face_run() {
             (along + Self::face_run() + WATERFALL_EDGE_BLEND_RUN) / WATERFALL_EDGE_BLEND_RUN
@@ -143,6 +143,7 @@ impl WaterfallPatch {
         (
             (lateral - distance).mul_add(weight, distance),
             (self.half_width - width).mul_add(weight, width),
+            weight,
         )
     }
 

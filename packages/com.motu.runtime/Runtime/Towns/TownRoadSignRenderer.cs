@@ -16,6 +16,9 @@ namespace Motu.Towns
         private const float SignBoardFront = -.075f;
         private const float SignBoardBack = .033f;
         private const float SignBoardCentre = 1.66f;
+        private const float SignBoardHalfWidth = .82f;
+        private const float SignBoardHalfHeight = .33137f;
+        private const float SignArrowTip = SignBoardHalfWidth + .40f; // Covered by the forward clearance in cart_track_signs.rs.
         private static readonly int SignAlbedo = Shader.PropertyToID("_BaseMap");
 
         internal int CartTrackSignCount { get; private set; }
@@ -215,12 +218,13 @@ namespace Motu.Towns
             var triangles = new List<int>();
 
             // Recess the post below the terrain sample so the foot stays buried on a sloping verge.
-            AddPrism(new[] { new Vector2(-.105f, -.23f), new Vector2(.105f, -.23f), new Vector2(.086f, 1.43f),
-                new Vector2(.046f, 1.49f), new Vector2(-.064f, 1.485f), new Vector2(-.091f, 1.455f) },
+            AddPrism(new[] { new Vector2(-.105f, -.23f), new Vector2(.105f, -.23f), new Vector2(.086f, 1.37f),
+                new Vector2(.046f, 1.427f), new Vector2(-.064f, 1.417f), new Vector2(-.091f, 1.39f) },
                 -.005f, .162f, true);
-            AddPrism(new[] { new Vector2(-.82f, 1.45f), new Vector2(-.78f, 1.411f), new Vector2(.49f, 1.411f),
-                new Vector2(.84f, SignBoardCentre), new Vector2(.49f, 1.908f),
-                new Vector2(-.78f, 1.908f), new Vector2(-.82f, 1.868f) }, SignBoardFront, SignBoardBack, false);
+            const float bottom = SignBoardCentre - SignBoardHalfHeight, top = SignBoardCentre + SignBoardHalfHeight;
+            AddPrism(new[] { new Vector2(-SignBoardHalfWidth, bottom), new Vector2(SignBoardHalfWidth, bottom),
+                new Vector2(SignArrowTip, SignBoardCentre), new Vector2(SignBoardHalfWidth, top),
+                new Vector2(-SignBoardHalfWidth, top) }, SignBoardFront, SignBoardBack, false);
 
             var mesh = new Mesh { name = "Hewn oak cart-track sign" };
             mesh.SetVertices(vertices);
@@ -269,7 +273,7 @@ namespace Motu.Towns
 
         private static Mesh CreateSignLetteringMesh()
         {
-            const float left = -.76f, right = .46f, halfHeight = (right - left) / 8f;
+            const float right = SignBoardHalfWidth - .04f, left = -right, halfHeight = (right - left) / 8f;
             const float bottom = SignBoardCentre - halfHeight, top = SignBoardCentre + halfHeight;
             const float front = SignBoardFront - .004f, back = SignBoardBack + .004f;
             return new Mesh

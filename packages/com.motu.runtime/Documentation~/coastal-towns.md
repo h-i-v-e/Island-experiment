@@ -134,16 +134,18 @@ weathered exterior stone and render as one mesh per detail level. Unity
 installs a continuous collider and includes the deck in navigation. The
 distant mesh retains the open arch silhouettes.
 
-### Capital pier
+### Settlement pier
 
-The coastal capital has one pier where the closest usable open-ocean shoreline
-can support an Explorer berth. The shared Rust planner checks the resident seabed
+The generator first looks for an Explorer berth on the open-ocean shoreline
+near the coastal capital. The shared Rust planner checks the resident seabed
 under the whole berth and its approach. It currently fits a 42 by 16 metre berth
 with at least 5 metres of water depth. The timber piles follow the seabed.
 With roads enabled, the planner reserves a landing and grades a straight paved
 street between it and the network before fitting the adjoining plots. Buildings
 and wheat fields can use that street as frontage. If a straight paved approach
 cannot fit, the pier can still use a verified footpath to the street network.
+If the capital has no suitable pier, the generator checks built villages in
+settlement order and uses the first site that supports an Explorer berth.
 
 The pier exports separate meshes for rendering, collision and walking. The same
 plan supplies the berth position and heading, the approach waypoint and
@@ -211,6 +213,29 @@ Some fields remain pasture and others use the same streamed wheat as the town.
 Walls share the settlement stone material. Walls and closed gates block movement
 and navigation. Select the generated town in the Unity Scene view to inspect
 the field and gate outlines.
+
+### Roadside decorations
+
+Assign a **Roadside Decoration Catalogue** in the coastal town settings. Use
+`town_road` for town verges and paved dead ends and `cart_track` for verges
+along cart tracks. A town road connected to a cart track counts as a through
+route. The catalogue uses the same prefab lists and axis settings as building
+decorations. Placement measures each prefab's mesh and collider footprint.
+Add a **Town Road Decoration Footprint** component to the prefab root to
+specify its clearance and ground offset by hand.
+
+Props face the road by default. On a paved dead end they face back down the
+street. The catalogue's **Roadside Prefab Orientations** list gives each
+prefab two independent toggles. **Randomize Rotation Around Up** turns the
+prefab by a seeded angle around its up axis. **Align Up To Ground Normal**
+tilts it to the terrain at the placement point. A prefab listed under both
+labels shares its orientation settings.
+
+Cart-track placement tries irregular gaps averaging 50 metres and chooses
+either verge within 3 metres of the track edge. The native planner checks
+ground support and the prefab footprint against nearby obstructions. At a true
+dead end, a prop can occupy the paved cap. The terrain streamer rents the
+prefabs while their tile is at LOD0 and returns them when it leaves LOD0.
 
 The Unity adapter shares prototype meshes, materials and textures across copies.
 The scene hierarchy groups buildings by capital and village.

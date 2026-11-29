@@ -57,7 +57,7 @@ namespace Motu.Towns
         internal static TownPreparedData Prepare(IntPtr island, string recipeJson, ulong tileSeed,
             TownDependencyData[] dependencies = null, string villageRecipeJson = null,
             bool connectSettlements = true, bool connectCoastalSeams = false, Vector2? roadsideFieldWind = null,
-            string settlementNameCorpus = null, uint coastalSectionCount = 0)
+            string settlementNameCorpus = null, uint coastalSectionCount = 0, TownRoadDecorationPrefab[] roadsidePrefabs = null)
         {
             if (string.IsNullOrEmpty(recipeJson)) return null;
             if (GetCoastalTownApiVersion() != ApiVersion)
@@ -104,6 +104,8 @@ namespace Motu.Towns
                 result.wheat_fields = PrepareWheatFields(island, result);
             if ((result.cartTracks?.run_count ?? 0) > 0)
                 result.roadsideFields = PrepareRoadsideFields(island, result, tileSeed, roadsideFieldWind);
+            if ((roadsidePrefabs?.Length ?? 0) > 0)
+                result.roadDecorations = PrepareRoadDecorations(island, result, tileSeed, roadsidePrefabs);
             return result;
         }
 

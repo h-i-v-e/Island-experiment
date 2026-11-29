@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using Motu.Islands;
 using UnityEngine;
 
 namespace Motu.Towns
@@ -49,7 +51,7 @@ namespace Motu.Towns
     [Serializable]
     public sealed class TownDecorationBinding
     {
-        [Tooltip("Exact decoration label from Building Studio.")]
+        [Tooltip("Exact Building Studio anchor label, or town_road / cart_track in a roadside catalogue.")]
         public string label;
         [Tooltip("By default, prefab +Y faces away from the mounting surface and +Z follows the anchor's forward arrow.")]
         public GameObject[] prefabs = Array.Empty<GameObject>();
@@ -74,26 +76,128 @@ namespace Motu.Towns
         }
     }
 
+    [Serializable]
+    public sealed class TownDecorationThemeBinding
+    {
+        public string label;
+        [Tooltip("Choose prefabs from the catalogue entries for this label. Their mounting axes come from those entries.")]
+        public GameObject[] prefabs = Array.Empty<GameObject>();
+
+        internal bool Includes(GameObject prefab) => prefabs != null && Array.IndexOf(prefabs, prefab) >= 0;
+    }
+
+    [Serializable]
+    public sealed class TownDecorationTheme
+    {
+        public string name;
+        [Tooltip("One binding per themed anchor label. Labels shared by all buildings, such as planters, can be omitted from every theme.")]
+        public TownDecorationThemeBinding[] bindings = Array.Empty<TownDecorationThemeBinding>();
+
+        internal TownDecorationThemeBinding FindBinding(string label)
+        {
+            foreach (var binding in bindings ?? Array.Empty<TownDecorationThemeBinding>())
+                if (binding != null && binding.label == label) return binding;
+            return null;
+        }
+    }
+
+    [Serializable]
+    public sealed class TownRoadDecorationOrientation
+    {
+        [Tooltip("A prefab listed under town_road or cart_track in this catalogue.")]
+        public GameObject prefab;
+        [Tooltip("Give each instance a seeded random turn around its up axis. By default props face the road.")]
+        public bool randomizeRotationAroundUp;
+        [Tooltip("Tilt this prefab with the ground at its anchor.")]
+        public bool alignUpToGroundNormal;
+    }
+
     [CreateAssetMenu(menuName = "Motu/Town Decoration Catalogue", fileName = "TownDecorationCatalogue")]
     public sealed class TownDecorationCatalogue : ScriptableObject
     {
         [SerializeField] private TownDecorationBinding[] entries = Array.Empty<TownDecorationBinding>();
+        [Tooltip("Each building chooses one theme. An anchor used by another theme stays empty if its own theme omits it.")]
+        [SerializeField] private TownDecorationTheme[] buildingThemes = Array.Empty<TownDecorationTheme>();
+        [Tooltip("One orientation entry per roadside prefab, shared by the road labels in this catalogue.")]
+        [SerializeField] private TownRoadDecorationOrientation[] roadsidePrefabOrientations =
+            Array.Empty<TownRoadDecorationOrientation>();
 
-        internal int CountPrefabs(string label)
+        internal TownRoadDecorationVariant[] CaptureRoadsideVariants(out TownRoadDecorationPrefab[] prefabs)
+        {
+            var variants = new List<TownRoadDecorationVariant>();
+            var footprints = new List<TownRoadDecorationPrefab>();
+            foreach (var binding in entries ?? Array.Empty<TownDecorationBinding>())
+            {
+                var kind = binding?.label switch { "town_road" => 0, "cart_track" => 1, _ => -1 };
+                if (kind < 0 || binding.prefabs == null) continue;
+                foreach (var prefab in binding.prefabs)
+                {
+                    if (prefab == null) continue;
+                    var rotation = binding.RotationOffsetFor(prefab);
+                    if (!TownRoadDecorationFootprint.TryCapture(prefab, rotation, out var size, out var groundOffset))
+                    {
+                        Debug.LogWarning($"Roadside prefab '{prefab.name}' needs measurable geometry or a valid Road Decoration Footprint.", prefab);
+                        continue;
+                    }
+                    var orientation = RoadsideOrientationFor(prefab);
+                    footprints.Add(new TownRoadDecorationPrefab {
+                        index = variants.Count, kind = kind, half_length = size.y, half_width = size.x,
+                        random_yaw = orientation?.randomizeRotationAroundUp ?? false,
+                        align_to_normal = orientation?.alignUpToGroundNormal ?? false,
+                    });
+                    variants.Add(new TownRoadDecorationVariant(prefab, rotation, prefab.transform.localScale, groundOffset));
+                }
+            }
+            prefabs = footprints.ToArray();
+            return variants.ToArray();
+        }
+
+        private TownRoadDecorationOrientation RoadsideOrientationFor(GameObject prefab)
+        {
+            foreach (var entry in roadsidePrefabOrientations ?? Array.Empty<TownRoadDecorationOrientation>())
+                if (entry != null && entry.prefab == prefab) return entry;
+            return null;
+        }
+
+        internal TownDecorationTheme SelectBuildingTheme(uint rootSeed)
+        {
+            if (buildingThemes == null) return null;
+            var count = 0;
+            foreach (var theme in buildingThemes)
+                if (theme?.bindings?.Length > 0) count++;
+            if (count == 0) return null;
+
+            var index = IslandRandom.Mix(rootSeed) % (uint)count;
+            foreach (var theme in buildingThemes)
+                if (theme?.bindings?.Length > 0 && index-- == 0) return theme;
+            return null;
+        }
+
+        internal int CountPrefabs(string label) => CountPrefabs(label, null);
+
+        private int CountPrefabs(string label, TownDecorationThemeBinding filter)
         {
             var count = 0;
             foreach (var entry in entries ?? Array.Empty<TownDecorationBinding>())
             {
                 if (entry == null || entry.label != label || entry.prefabs == null) continue;
                 foreach (var prefab in entry.prefabs)
-                    if (prefab != null) count++;
+                    if (prefab != null && (filter == null || filter.Includes(prefab))) count++;
             }
             return count;
         }
 
-        internal (GameObject prefab, Quaternion rotationOffset) SelectPrefab(string label, uint variant)
+        internal (GameObject prefab, Quaternion rotationOffset) SelectPrefab(string label, uint variant) =>
+            SelectPrefab(label, variant, null);
+
+        internal (GameObject prefab, Quaternion rotationOffset) SelectPrefab(string label, uint variant, TownDecorationTheme theme)
         {
-            var count = CountPrefabs(label);
+            var filter = theme?.FindBinding(label);
+            if (theme != null && filter == null)
+                foreach (var other in buildingThemes ?? Array.Empty<TownDecorationTheme>())
+                    if (other?.FindBinding(label) != null) return default;
+
+            var count = CountPrefabs(label, filter);
             if (count == 0) return default;
 
             var index = (int)(variant % (uint)count);
@@ -101,7 +205,8 @@ namespace Motu.Towns
             {
                 if (entry == null || entry.label != label || entry.prefabs == null) continue;
                 foreach (var prefab in entry.prefabs)
-                    if (prefab != null && index-- == 0) return (prefab, entry.RotationOffsetFor(prefab));
+                    if (prefab != null && (filter == null || filter.Includes(prefab)) && index-- == 0)
+                        return (prefab, entry.RotationOffsetFor(prefab));
             }
             return default;
         }

@@ -841,6 +841,7 @@ fn extend_river_attributes_after_tessellation(
         surfaces,
         river_uv,
         owners,
+        flow_directions,
         waterfall_lips,
         target_half_widths,
         target_depths,
@@ -849,6 +850,7 @@ fn extend_river_attributes_after_tessellation(
     surfaces.reserve(stencils.len());
     river_uv.reserve(stencils.len());
     owners.reserve(stencils.len());
+    flow_directions.reserve(stencils.len());
     waterfall_lips.reserve(stencils.len());
     target_half_widths.reserve(stencils.len());
     target_depths.reserve(stencils.len());
@@ -875,6 +877,13 @@ fn extend_river_attributes_after_tessellation(
         } else {
             Vec2::ZERO
         });
+        flow_directions.push(interpolated_flow_direction(
+            flow_directions,
+            owners,
+            [a, b],
+            owner,
+            0.5,
+        ));
         owners.push(owner);
         waterfall_lips.push(selected && waterfall_lips[a] && waterfall_lips[b]);
         target_half_widths.push(target_half_widths[a].max(target_half_widths[b]));
@@ -883,6 +892,27 @@ fn extend_river_attributes_after_tessellation(
         } else {
             0.0
         });
+    }
+}
+
+fn interpolated_flow_direction(
+    directions: &[Vec2],
+    owners: &[Option<RiverOwnerKey>],
+    [a, b]: [usize; 2],
+    owner: Option<RiverOwnerKey>,
+    t: f32,
+) -> Vec2 {
+    let Some(owner) = owner else {
+        return Vec2::ZERO;
+    };
+    let fallback = directions[if owners[a] == Some(owner) { a } else { b }];
+    if [a, b]
+        .into_iter()
+        .all(|i| owners[i].is_some_and(|endpoint| endpoint.river == owner.river))
+    {
+        super::surface::blend_flow_axes(directions[a], directions[b], t, fallback)
+    } else {
+        fallback
     }
 }
 
@@ -1478,15 +1508,6 @@ fn repair_sharp_terrain_points(
     material: &mut SurfaceMaterial,
     buffers: &mut RiverMeshBuffers,
 ) {
-    let RiverMeshBuffers {
-        coverage,
-        surfaces,
-        river_uv,
-        owners,
-        waterfall_lips,
-        target_half_widths,
-        target_depths,
-    } = buffers;
     let adjacency = terrain.adjacency();
     let perimeter = terrain.perimeter_mask();
     let sharp = sharp_point_mask(terrain, &adjacency, &perimeter);
@@ -1500,50 +1521,17 @@ fn repair_sharp_terrain_points(
 
     let mut patch = sharp;
     patch.reserve(stencils.len());
-    coverage.reserve(stencils.len());
-    surfaces.reserve(stencils.len());
-    river_uv.reserve(stencils.len());
-    owners.reserve(stencils.len());
-    waterfall_lips.reserve(stencils.len());
-    target_half_widths.reserve(stencils.len());
-    target_depths.reserve(stencils.len());
-    for stencil in stencils {
-        let [a, b] = [
-            stencil.surrounding[0] as usize,
-            stencil.surrounding[1] as usize,
-        ];
+    for stencil in &stencils {
         let count = usize::from(stencil.count);
-        let selected = coverage[a] != 0 && coverage[b] != 0;
-        let owner = interpolated_river_owner(owners, surfaces, a, b, selected);
         patch.push(
             stencil.surrounding[..count]
                 .iter()
                 .any(|&vertex| patch[vertex as usize]),
         );
-        coverage.push(if selected {
-            coverage[a].min(coverage[b]) & !RIVER_BOUNDARY
-        } else {
-            0
-        });
-        surfaces.push(if selected {
-            (surfaces[a] + surfaces[b]) * 0.5
-        } else {
-            0.0
-        });
-        river_uv.push(if selected {
-            (river_uv[a] + river_uv[b]) * 0.5
-        } else {
-            Vec2::ZERO
-        });
-        owners.push(owner);
-        waterfall_lips.push(selected && waterfall_lips[a] && waterfall_lips[b]);
-        target_half_widths.push(target_half_widths[a].max(target_half_widths[b]));
-        target_depths.push(if selected {
-            (target_depths[a] + target_depths[b]) * 0.5
-        } else {
-            0.0
-        });
     }
+    buffers.extend_after_tessellation(&stencils);
+    let coverage = &mut buffers.coverage;
+    let surfaces = &buffers.surfaces;
 
     let adjacency = terrain.adjacency();
     let perimeter = terrain.perimeter_mask();
@@ -1689,6 +1677,7 @@ pub(super) struct RiverMeshAttributes {
     pub(super) surfaces: Vec<f32>,
     pub(super) uv: Vec<Vec2>,
     pub(super) owners: Vec<Option<RiverOwnerKey>>,
+    pub(super) flow_directions: Vec<Vec2>,
     pub(super) waterfall_lips: Vec<bool>,
     pub(super) target_half_widths: Vec<f32>,
     pub(super) target_depths: Vec<f32>,
@@ -1699,6 +1688,8 @@ pub(super) struct RiverMeshBuffers {
     pub(super) surfaces: Vec<f32>,
     pub(super) river_uv: Vec<Vec2>,
     pub(super) owners: Vec<Option<RiverOwnerKey>>,
+    /// Streamwise axes used for normal projection, independent of animated UVs.
+    pub(super) flow_directions: Vec<Vec2>,
     pub(super) waterfall_lips: Vec<bool>,
     pub(super) target_half_widths: Vec<f32>,
     pub(super) target_depths: Vec<f32>,
@@ -1711,6 +1702,7 @@ impl RiverMeshBuffers {
             surfaces: attributes.surfaces,
             river_uv: attributes.uv,
             owners: attributes.owners,
+            flow_directions: attributes.flow_directions,
             waterfall_lips: attributes.waterfall_lips,
             target_half_widths: attributes.target_half_widths,
             target_depths: attributes.target_depths,
@@ -1748,6 +1740,7 @@ impl RiverMeshBuffers {
         self.surfaces.reserve(stencils.len());
         self.river_uv.reserve(stencils.len());
         self.owners.reserve(stencils.len());
+        self.flow_directions.reserve(stencils.len());
         self.waterfall_lips.reserve(stencils.len());
         self.target_half_widths.reserve(stencils.len());
         self.target_depths.reserve(stencils.len());
@@ -1772,6 +1765,13 @@ impl RiverMeshBuffers {
             } else {
                 Vec2::ZERO
             });
+            self.flow_directions.push(interpolated_flow_direction(
+                &self.flow_directions,
+                &self.owners,
+                [a, b],
+                owner,
+                t,
+            ));
             self.owners.push(owner);
             self.waterfall_lips
                 .push(selected && self.waterfall_lips[a] && self.waterfall_lips[b]);
@@ -1794,6 +1794,7 @@ pub(super) fn river_mesh_attributes(
         surfaces: Vec::with_capacity(owners.len()),
         uv: Vec::with_capacity(owners.len()),
         owners: Vec::with_capacity(owners.len()),
+        flow_directions: Vec::with_capacity(owners.len()),
         waterfall_lips: Vec::with_capacity(owners.len()),
         target_half_widths: Vec::with_capacity(owners.len()),
         target_depths: Vec::with_capacity(owners.len()),
@@ -1803,6 +1804,7 @@ pub(super) fn river_mesh_attributes(
             attributes.surfaces.push(0.0);
             attributes.uv.push(Vec2::ZERO);
             attributes.owners.push(None);
+            attributes.flow_directions.push(Vec2::ZERO);
             attributes.waterfall_lips.push(false);
             attributes.target_half_widths.push(0.0);
             attributes.target_depths.push(0.0);
@@ -1812,6 +1814,7 @@ pub(super) fn river_mesh_attributes(
         let across = Vec2::new(-owner.flow_direction.y, owner.flow_direction.x);
         attributes.surfaces.push(owner.surface);
         attributes.owners.push(Some(owner.key));
+        attributes.flow_directions.push(owner.flow_direction);
         attributes.uv.push(Vec2::new(
             offset.dot(across),
             owner.distance_along + offset.dot(owner.flow_direction),
@@ -1832,7 +1835,9 @@ pub(super) struct RiverFootprint {
 
 pub(super) struct BuiltRiverGeometry {
     pub(super) river_mesh: Mesh,
+    pub(super) lake_channels: Option<super::lakes::LakeChannels>,
     pub(super) river_bed: Vec<bool>,
+    pub(super) water_bed: Vec<bool>,
     pub(super) river_rock_mesh: Mesh,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
     pub(super) failed_waterfalls: Vec<usize>,
@@ -1944,7 +1949,7 @@ impl<'a> RiverGeometryBuilder<'a> {
             &self.buffers,
             &patches,
         );
-        let river_mesh = super::contact_banks::finish(
+        let water = super::contact_banks::grade_water(
             self.terrain,
             self.material,
             self.network,
@@ -1952,7 +1957,31 @@ impl<'a> RiverGeometryBuilder<'a> {
             &patches,
             &bank_constraints,
         );
-        self.assemble(&patches, river_mesh)
+        let mut water_bed = vec![false; self.terrain.vertices.len()];
+        let (river_mesh, lake_channels) = if self.network.lakes.lakes.is_empty() {
+            (
+                super::surface::build_water_faces(
+                    self.terrain,
+                    &water.visible,
+                    &water.heights,
+                    &self.buffers.river_uv,
+                    &[],
+                    &[],
+                    &mut water_bed,
+                ),
+                None,
+            )
+        } else {
+            (
+                Mesh::default(),
+                Some(super::lakes::LakeChannels {
+                    visible: water.visible,
+                    heights: water.heights,
+                    uv: std::mem::take(&mut self.buffers.river_uv),
+                }),
+            )
+        };
+        self.assemble(&patches, river_mesh, lake_channels, water_bed)
     }
 
     fn refine_channel(&mut self) {
@@ -2105,7 +2134,13 @@ impl<'a> RiverGeometryBuilder<'a> {
         );
     }
 
-    fn assemble(self, patches: &[WaterfallPatch], mut river_mesh: Mesh) -> BuiltRiverGeometry {
+    fn assemble(
+        self,
+        patches: &[WaterfallPatch],
+        mut river_mesh: Mesh,
+        lake_channels: Option<super::lakes::LakeChannels>,
+        water_bed: Vec<bool>,
+    ) -> BuiltRiverGeometry {
         let failed_waterfalls = if ENABLE_FINAL_WATERFALL_REJECTION {
             detect_failed_final_waterfalls(
                 self.terrain,
@@ -2125,7 +2160,9 @@ impl<'a> RiverGeometryBuilder<'a> {
         };
         BuiltRiverGeometry {
             river_mesh,
+            lake_channels,
             river_bed,
+            water_bed,
             river_rock_mesh,
             waterfall_feet: patches.iter().copied().map(WaterfallPatch::foot).collect(),
             failed_waterfalls,

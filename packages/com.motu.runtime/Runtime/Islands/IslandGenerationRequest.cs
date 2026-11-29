@@ -33,6 +33,8 @@ namespace Motu.Islands
         internal string VillageRecipeJson { get; }
         internal bool TownRoadsRequested { get; }
         internal TownDependencyData[] TownDependencies { get; }
+        internal TownRoadDecorationPrefab[] RoadsideDecorationPrefabs { get; } = Array.Empty<TownRoadDecorationPrefab>();
+        internal TownRoadDecorationVariant[] RoadsideDecorationVariants { get; } = Array.Empty<TownRoadDecorationVariant>();
         internal ulong TownSeed { get; }
         internal string SettlementNameCorpus { get; }
         internal MotuNative.ForestOptions ForestOptions { get; }
@@ -193,7 +195,15 @@ namespace Motu.Islands
                 : null;
             TownRoadsRequested = TownRecipeJson != null && Profile.Towns.roadsEnabled;
             if (TownRoadsRequested)
+            {
                 TownRoadHorizonPath = IslandHorizonCache.TownRoadPathFor(SnapshotPath, TownRecipeJson, TownSeed, VillageRecipeJson);
+                var roadside = Profile.Towns.roadsideDecorationCatalogue;
+                if (roadside != null)
+                {
+                    RoadsideDecorationVariants = roadside.CaptureRoadsideVariants(out var footprints);
+                    RoadsideDecorationPrefabs = footprints;
+                }
+            }
         }
 
         internal void ApplyProfileTo(IslandGenerator generator)

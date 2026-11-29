@@ -12,6 +12,8 @@ namespace Motu.Towns
         [SerializeField] private TownDecorationCatalogue decorationCatalogue;
         [SerializeField, Tooltip("Optional material bindings for recipes that reference external material JSON files.")]
         private TownRecipeCatalogue materialCatalogue;
+        [SerializeField, Tooltip("The runtime building identity used to select the theme and seed each anchor's decoration.")]
+        private uint buildingSeed = 42;
 
         private TownRenderer owner;
         private GameObject building;
@@ -32,23 +34,19 @@ namespace Motu.Towns
             (owner, building) = next;
         }
 
-        internal int ShowDecorations(int selected, uint variant, GameObject trialPrefab, Quaternion? trialAxes)
+        internal int ShowDecorations(int selected, uint? variant, GameObject trialPrefab, Quaternion? trialAxes)
         {
             if (props != null) DestroyUnityObject(props);
             props = null;
             var anchors = Anchors;
+            var theme = decorationCatalogue != null ? decorationCatalogue.SelectBuildingTheme(buildingSeed) : null;
             int mounted = 0;
             for (var index = 0; index < anchors.Count; index++)
             {
                 var anchor = anchors[index];
-                var (prefab, rotation) = decorationCatalogue != null
-                    ? decorationCatalogue.SelectPrefab(anchor.Label, index == selected ? variant : 0)
-                    : (null, Quaternion.identity);
-                if (index == selected && trialPrefab != null)
-                {
-                    prefab = trialPrefab;
-                    rotation = Quaternion.identity;
-                }
+                var anchorSeed = TownDecorationAnchors.AnchorSeed(buildingSeed, anchor.Id);
+                var (prefab, rotation) = SelectDecoration(anchor.Label, theme, anchorSeed,
+                    index == selected ? variant : null, index == selected ? trialPrefab : null);
                 if (prefab == null) continue;
                 if (props == null)
                 {
@@ -57,15 +55,26 @@ namespace Motu.Towns
                     props.transform.SetParent(building.transform, false);
                 }
                 var instance = Instantiate(prefab, props.transform, false);
-                foreach (var child in instance.GetComponentsInChildren<Transform>(true))
-                    child.gameObject.hideFlags = HideFlags.DontSave;
                 anchor.Mount(instance.transform, props.transform, prefab.transform.localScale,
                     index == selected ? trialAxes ?? rotation : rotation);
+                TownDecorationTree.Apply(instance.transform, unchecked((int)buildingSeed), unchecked((int)anchorSeed));
+                foreach (var child in instance.GetComponentsInChildren<Transform>(true))
+                    child.gameObject.hideFlags = HideFlags.DontSave;
                 instance.SetActive(true);
                 mounted++;
             }
             if (props != null) props.SetActive(true);
             return mounted;
+        }
+
+        private (GameObject, Quaternion) SelectDecoration(string label, TownDecorationTheme theme,
+            uint anchorSeed, uint? variant, GameObject trialPrefab)
+        {
+            if (trialPrefab != null) return (trialPrefab, Quaternion.identity);
+            if (decorationCatalogue == null) return default;
+            return variant.HasValue
+                ? decorationCatalogue.SelectPrefab(label, variant.Value)
+                : decorationCatalogue.SelectPrefab(label, anchorSeed, theme);
         }
 
         internal Bounds BuildingBounds()
@@ -77,6 +86,23 @@ namespace Motu.Towns
             bounds = renderers[0].bounds;
             for (var index = 1; index < renderers.Length; index++) bounds.Encapsulate(renderers[index].bounds);
             return bounds;
+        }
+
+        internal bool TryGetWalkthroughSpawn(out Pose spawn)
+        {
+            var centre = BuildingBounds().center;
+            foreach (var door in building.GetComponentsInChildren<TownDoor>())
+            {
+                if (!door.IsExterior || !door.TryGetComponent<BoxCollider>(out var leaf)) continue;
+                var threshold = door.transform.TransformPoint(leaf.center);
+                threshold.y = door.transform.position.y;
+                var outward = door.transform.forward;
+                if (Vector3.Dot(outward, threshold - centre) < 0f) outward = -outward;
+                spawn = new Pose(threshold + outward * 1.7f + Vector3.up * .06f, Quaternion.LookRotation(-outward));
+                return true;
+            }
+            spawn = default;
+            return false;
         }
 
         internal Pose AnchorPose(int index)

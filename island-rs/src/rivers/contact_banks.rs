@@ -10,6 +10,12 @@ use super::{
 
 const CONTACT_EPSILON: f32 = 1.0e-9;
 
+pub(super) struct WaterLevels {
+    pub(super) visible: Vec<u8>,
+    pub(super) heights: Vec<f32>,
+}
+
+#[cfg(test)]
 pub(super) fn finish(
     terrain: &mut Mesh,
     material: &mut SurfaceMaterial,
@@ -18,10 +24,35 @@ pub(super) fn finish(
     patches: &[WaterfallPatch],
     bank_constraints: &[(usize, usize)],
 ) -> Mesh {
+    let water = grade_water(
+        terrain,
+        material,
+        network,
+        buffers,
+        patches,
+        bank_constraints,
+    );
+    surface::build_with_heights(terrain, &water.visible, &water.heights, &buffers.river_uv)
+}
+
+pub(super) fn grade_water(
+    terrain: &mut Mesh,
+    material: &mut SurfaceMaterial,
+    network: &RiverNetwork,
+    buffers: &mut RiverMeshBuffers,
+    patches: &[WaterfallPatch],
+    bank_constraints: &[(usize, usize)],
+) -> WaterLevels {
     terrain.calculate_normals();
     let mut visible =
         visible_river_water_coverage(network, terrain, &buffers.coverage, &buffers.owners);
-    let mut water = surface::water_heights(terrain, &visible, &buffers.surfaces);
+    let mut water = surface::water_heights(
+        terrain,
+        &visible,
+        &buffers.surfaces,
+        &buffers.flow_directions,
+    )
+    .collect();
     let mut stations = bank_stations(terrain, buffers, patches);
     insert_contacts(
         terrain,
@@ -41,7 +72,10 @@ pub(super) fn finish(
         bank_constraints,
     );
     terrain.calculate_normals();
-    surface::build_with_heights(terrain, &visible, &water, &buffers.river_uv)
+    WaterLevels {
+        visible,
+        heights: water,
+    }
 }
 
 pub(super) fn bank_stations(
@@ -262,12 +296,14 @@ mod tests {
                     .map(|p| Vec2::new(p.y, p.x))
                     .collect(),
                 owners: vec![Some(RiverOwnerKey { river: 0, node: 1 }); count],
+                flow_directions: vec![Vec2::X; count],
                 waterfall_lips: vec![false; count],
                 target_half_widths: vec![0.002; count],
                 target_depths: vec![0.001; count],
             },
         );
         let network = RiverNetwork {
+            lakes: Default::default(),
             rivers: vec![River {
                 nodes: Vec::new(),
                 join: None,
@@ -396,6 +432,7 @@ mod tests {
             buffers.coverage.len(),
             buffers.surfaces.len(),
             buffers.owners.len(),
+            buffers.flow_directions.len(),
             buffers.river_uv.len(),
             buffers.target_depths.len(),
             buffers.target_half_widths.len(),
@@ -446,13 +483,19 @@ mod tests {
         let before = surface::build(&terrain, &visible, &buffers.surfaces, &buffers.river_uv);
         assert!(surface_dips(&before) > 0);
         let mut material = SurfaceMaterial::empty(terrain.vertices.len());
-        let finished = finish(
+        let water = grade_water(
             &mut terrain,
             &mut material,
             &network,
             &mut buffers,
             &[],
             &[],
+        );
+        let finished = surface::build_with_heights(
+            &terrain,
+            &water.visible,
+            &water.heights,
+            &buffers.river_uv,
         );
         assert_eq!(surface_dips(&finished), 0);
         assert!(!finished.triangles.is_empty());

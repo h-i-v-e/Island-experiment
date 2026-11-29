@@ -56,7 +56,14 @@ namespace Motu.Tests
                     var replacementTexture = LabelTexture(thirdPaint);
                     var longTexture = LabelTexture(group.GetChild(3).Find("Painted destination").GetComponent<MeshRenderer>());
                     var point = timberMesh.vertices.OrderByDescending(vertex => vertex.x).First();
-                    Assert.That(point.x, Is.GreaterThan(textMesh.bounds.max.x));
+                    var shoulders = timberMesh.vertices
+                        .Where(vertex => vertex.x > .5f && vertex.x < point.x && vertex.z == point.z)
+                        .Distinct().ToArray();
+                    Assert.That(shoulders, Has.Length.EqualTo(2));
+                    Assert.That(point.x - shoulders[0].x, Is.EqualTo(.40f).Within(.001f));
+                    Assert.That(point.x, Is.EqualTo(1.22f).Within(.001f));
+                    Assert.That(shoulders[0].x, Is.GreaterThan(textMesh.bounds.max.x));
+                    Assert.That(textMesh.bounds.center.x, Is.EqualTo(0f).Within(.001f));
                     Assert.That(first.TransformPoint(point).x, Is.GreaterThan(first.position.x));
                     Assert.That(second.TransformPoint(point).x, Is.LessThan(second.position.x));
                     Assert.That(Vector3.Dot(first.right, Vector3.right), Is.GreaterThan(.999f));

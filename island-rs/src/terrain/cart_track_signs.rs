@@ -13,7 +13,9 @@ use super::{
 };
 use crate::{DecorationClearance, ISLAND_WORLD_METRES, Vec2, Vec3};
 
-const FOOTPRINT_RADIUS: f32 = 0.85;
+pub(super) const FOOTPRINT_RADIUS: f32 = 0.85;
+// A second clearance probe covers the arrow tip 1.22 m past the post in TownRoadSignRenderer.cs.
+pub(super) const FORWARD_CLEARANCE_OFFSET: f32 = 0.46;
 const VERGE_OFFSETS: [f32; 3] = [2.05, 2.7, 3.35];
 const STATION_DISTANCES: [f32; 8] = [2.75, 4., 5.5, 7., 9., 12., 15., 18.];
 const LOWEST_GROUND_METRES: f32 = 0.75;
@@ -577,8 +579,13 @@ impl<'a> SignVerge<'a> {
         for offset in VERGE_OFFSETS {
             let across = direction.perp() * offset;
             for position in [track + across, track - across] {
-                if let Some(height) = self.height(position) {
-                    self.occupied.push(position);
+                let footprint = [position, position + direction * FORWARD_CLEARANCE_OFFSET];
+                if footprint
+                    .into_iter()
+                    .all(|point| self.footprint_clear(point))
+                    && let Some(height) = self.post_height(position)
+                {
+                    self.occupied.extend(footprint);
                     return Some((position.extend(height).to_array(), direction.to_array()));
                 }
             }
@@ -586,24 +593,24 @@ impl<'a> SignVerge<'a> {
         None
     }
 
-    fn height(&self, point: Vec2) -> Option<f32> {
+    fn footprint_clear(&self, point: Vec2) -> bool {
         let min = point - FOOTPRINT_RADIUS;
         let max = point + FOOTPRINT_RADIUS;
         let terrain = self.island.terrain();
-        if terrain.paved_road_overlaps(min, max)
-            || self.tracks.corridor_overlaps(min, max)
-            || !self.planner.clear_sign_ground(point, FOOTPRINT_RADIUS)
-            || self
+        !terrain.paved_road_overlaps(min, max)
+            && !self.tracks.corridor_overlaps(min, max)
+            && self.planner.clear_sign_ground(point, FOOTPRINT_RADIUS)
+            && !self
                 .obstacles
                 .nearby(min, max)
                 .any(|obstacle| obstacle.blocks(point))
-            || self
+            && !self
                 .occupied
                 .iter()
                 .any(|other| point.distance_squared(*other) <= (2. * FOOTPRINT_RADIUS).powi(2))
-        {
-            return None;
-        }
+    }
+
+    fn post_height(&self, point: Vec2) -> Option<f32> {
         let centre = self.support_height(point)?;
         for direction in [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y] {
             self.support_height(point + direction * FOOTPRINT_RADIUS)?;

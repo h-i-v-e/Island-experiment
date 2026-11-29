@@ -28,6 +28,7 @@ namespace Motu.Towns
         public TownTrackBlocker[] wheat_fields;
         public TownCartTrackPlan cartTracks;
         [NonSerialized] public TownRoadsideFieldPlan roadsideFields;
+        [NonSerialized] internal TownRoadDecorationMarker[] roadDecorations;
         [NonSerialized] public TownBridgePlan bridgePlan;
         [NonSerialized] public TownCapitalPier pier;
         [NonSerialized] public string pierDiagnostic;
@@ -48,6 +49,18 @@ namespace Motu.Towns
     {
         public float[] centre, half_extents;
         public float yaw;
+    }
+    [Serializable] internal sealed class TownRoadDecorationMarker
+    {
+        public string id;
+        public float[] position, forward, up;
+        public int prefab_index;
+    }
+    [Serializable] internal sealed class TownRoadDecorationPrefab
+    {
+        public int index, kind;
+        public float half_length, half_width;
+        public bool random_yaw, align_to_normal;
     }
     [Serializable] internal sealed class TownRoadsideFieldPlan
     {
@@ -190,6 +203,7 @@ namespace Motu.Towns
         public TownPierBerthDefinition berth;
         public TownTrackBlocker clearance;
         public bool access_connected;
+        [NonSerialized] public bool village;
         public TownMesh timber, stone, metal, coarse_timber, coarse_stone, collision, navigation;
         public TownPierPropPointData[] prop_points;
     }

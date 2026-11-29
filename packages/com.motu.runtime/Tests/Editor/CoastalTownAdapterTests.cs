@@ -34,6 +34,37 @@ namespace Motu.Tests
             Assert.That(town.pier.clearance.half_extents, Is.EqualTo(new[] { 3f, 4f }));
         }
 
+        [TestCase(true)]
+        [TestCase(false)]
+        public void SettlementPierTriesTheCapitalThenBuiltVillagesUntilOneFits(bool capitalFits)
+        {
+            var capital = PierSite("capital", 1);
+            var empty = PierSite("village", 0);
+            var firstVillage = PierSite("village", 1);
+            var secondVillage = PierSite("village", 1);
+            var thirdVillage = PierSite("village", 1);
+            var town = new TownPreparedData
+            {
+                settlements = new[] { empty, firstVillage, secondVillage, thirdVillage, capital },
+            };
+            var attempted = new System.Collections.Generic.List<TownSettlement>();
+            TownNative.PrepareSettlementPier(town, settlement =>
+            {
+                attempted.Add(settlement);
+                return settlement == (capitalFits ? capital : secondVillage)
+                    ? "{\"pier\":{\"id\":\"test-pier\",\"berth\":{\"position\":[10,20,0]}},\"reason\":\"\"}"
+                    : "{\"pier\":null,\"reason\":\"no_usable_explorer_berth\"}";
+            });
+            Assert.That(attempted, Is.EqualTo(capitalFits
+                ? new[] { capital }
+                : new[] { capital, firstVillage, secondVillage }));
+            Assert.That(town.pier.id, Is.EqualTo("test-pier"));
+            Assert.That(town.pier.village, Is.EqualTo(!capitalFits));
+        }
+
+        private static TownSettlement PierSite(string kind, int buildings) =>
+            new TownSettlement { kind = kind, building_count = buildings, centre = new[] { 10f, 10f }, mouth = new[] { 10f, 0f } };
+
         [TestCase("Towns/TownBuilding")]
         [TestCase("Towns/TownRoad")]
         public void PackagedTownShadersImportWithoutErrors(string path)
@@ -269,6 +300,29 @@ namespace Motu.Tests
                     Quaternion.Euler(0f, -1.75f * Mathf.Rad2Deg, 0f)), Is.LessThan(0.001f));
             }
             finally { Object.DestroyImmediate(owner); }
+        }
+
+        [Test]
+        public void TogglingDoorUpdatesPassageCollisionBeforeTheNextPhysicsStep()
+        {
+            var hinge = new GameObject("Shop entrance");
+            try
+            {
+                var door = hinge.AddComponent<TownDoor>();
+                door.Initialize(new TownDoorData { id = "entrance", swing_angle = Mathf.PI / 2f });
+                var leaf = hinge.AddComponent<BoxCollider>();
+                leaf.center = new Vector3(.5f, 1f, 0f);
+                leaf.size = new Vector3(1f, 2f, .05f);
+                Physics.SyncTransforms();
+                var throughEntrance = new Ray(new Vector3(.5f, 1f, -1f), Vector3.forward);
+                Assert.That(leaf.Raycast(throughEntrance, out _, 2f), Is.True);
+
+                door.Toggle();
+                Assert.That(leaf.Raycast(throughEntrance, out _, 2f), Is.False);
+                door.Toggle();
+                Assert.That(leaf.Raycast(throughEntrance, out _, 2f), Is.True);
+            }
+            finally { Object.DestroyImmediate(hinge); }
         }
 
         [Test]

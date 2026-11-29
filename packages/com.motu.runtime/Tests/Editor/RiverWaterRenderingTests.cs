@@ -63,6 +63,23 @@ namespace Motu.Tests
                 "Depth writes must preserve the opaque scene seen through calm water.");
         }
 
+        [Test]
+        public void StandingWaterIgnoresRiverFlowAndFoam()
+        {
+            using var fixture = new Fixture();
+            fixture.LookFrom(1, true);
+            fixture.UseStandingWaterCoordinates();
+            fixture.Material.SetFloat("_WhitewaterStrength", 0);
+            var still = fixture.Capture();
+            fixture.Material.SetFloat("_CoarseFlowSpeed", 20);
+            fixture.Material.SetFloat("_FineFlowSpeed", 25);
+            fixture.Material.SetFloat("_WhitewaterStrength", 1);
+            Assert.That(Difference(still, fixture.Capture()), Is.LessThan(.001f));
+            fixture.Water.SetActive(false);
+            Assert.That(Difference(still, fixture.Capture()), Is.GreaterThan(.01f),
+                "The lake surface must render while suppressing river flow and foam.");
+        }
+
         private static float Difference(Color[] first, Color[] second)
         {
             float sum = 0;
@@ -220,6 +237,14 @@ namespace Motu.Tests
             }
 
             internal void ReverseSheets() => mesh.triangles = new[] { 4, 6, 5, 4, 7, 6, 0, 2, 1, 0, 3, 2 };
+
+            internal void UseStandingWaterCoordinates()
+            {
+                var uv = mesh.uv;
+                for (var index = 0; index < uv.Length; index++)
+                    uv[index].x = -1f - uv[index].x;
+                mesh.uv = uv;
+            }
 
             internal void SetBackground(Color colour) => backdropMaterial.SetColor("_BaseColor", colour);
 

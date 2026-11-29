@@ -115,8 +115,8 @@ mod tests {
         let mesh = island.terrain.mesh();
         let values = island.surface_weights_for(mesh);
         let shoulder = &values[7..11];
-        assert!(shoulder.iter().all(|value| value.y < 0.5));
-        assert!(shoulder.iter().any(|value| value.y < 0.35));
+        assert!(shoulder.iter().all(|value| (0.5..0.7).contains(&value.y)));
+        assert!(shoulder.iter().any(|value| value.y < 0.55));
         assert!(shoulder.iter().any(|value| value.y != shoulder[0].y));
         assert_eq!(values[0], Vec4::new(1., 1., 0.1, 0.));
         assert!(

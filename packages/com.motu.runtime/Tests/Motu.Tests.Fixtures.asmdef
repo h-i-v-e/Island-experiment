@@ -1,0 +1,6 @@
+{
+  "name": "Motu.Tests.Fixtures",
+  "references": ["Motu.Runtime"],
+  "autoReferenced": false,
+  "defineConstraints": ["UNITY_INCLUDE_TESTS"]
+}

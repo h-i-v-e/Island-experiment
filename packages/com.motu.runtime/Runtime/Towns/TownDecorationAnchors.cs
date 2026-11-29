@@ -55,6 +55,7 @@ namespace Motu.Towns
         private readonly List<(GameObject prefab, GameObject instance)> props = new();
         private TownDecorationPool pool;
         private uint? placedSeed;
+        private TownDecorationTheme theme;
         private bool budgeted;
         private bool refreshBudgetProps;
         private int budgetLevel = TownBuildingLod.PaintedShell;
@@ -75,13 +76,20 @@ namespace Motu.Towns
         {
             catalogue = value;
             budgeted = useBudget;
-            placedSeed = AddPosition(BuildingSeed(seed, entry), position);
+            SetPlacedSeed(AddPosition(BuildingSeed(seed, entry), position));
         }
 
         internal void ConfigureBaked(TownDecorationCatalogue value, string seed, string entry)
         {
             catalogue = value;
             prefabSeed = BuildingSeed(seed, entry);
+            placedSeed = null;
+        }
+
+        private void SetPlacedSeed(uint rootSeed)
+        {
+            placedSeed = rootSeed;
+            theme = catalogue != null ? catalogue.SelectBuildingTheme(rootSeed) : null;
         }
 
         internal void SetBudgetLevel(int level)
@@ -159,16 +167,19 @@ namespace Motu.Towns
             }
             if (!isActiveAndEnabled || catalogue == null || props.Count != 0) return;
 
-            var identity = placedSeed ??= AddPosition(prefabSeed, transform.position);
+            if (!placedSeed.HasValue) SetPlacedSeed(AddPosition(prefabSeed, transform.position));
+            var rootSeed = placedSeed.Value;
             foreach (var anchor in anchors)
             {
                 if (!isActiveAndEnabled) break;
-                var (prefab, rotationOffset) = catalogue.SelectPrefab(anchor.Label, IslandRandom.Mix(AddText(identity, anchor.Id)));
+                var localSeed = AnchorSeed(rootSeed, anchor.Id);
+                var (prefab, rotationOffset) = catalogue.SelectPrefab(anchor.Label, localSeed, theme);
                 if (prefab == null) continue;
                 pool ??= TownDecorationPool.Acquire(gameObject.scene);
                 var instance = pool.Rent(prefab);
                 anchor.Mount(instance.transform, transform, prefab.transform.localScale, rotationOffset);
                 props.Add((prefab, instance));
+                TownDecorationTree.Apply(instance.transform, unchecked((int)rootSeed), unchecked((int)localSeed));
                 instance.SetActive(true);
             }
         }
@@ -191,6 +202,8 @@ namespace Motu.Towns
                 }
             }
         }
+
+        internal static uint AnchorSeed(uint rootSeed, string anchorId) => IslandRandom.Mix(AddText(rootSeed, anchorId));
 
         private static uint BuildingSeed(string seed, string entry) => AddText(AddText(2166136261u, seed), entry);
 

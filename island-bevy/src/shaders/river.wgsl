@@ -403,20 +403,25 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     let normal = normalize(pbr_input.world_normal);
     let range = max(length(view.world_position - world), 1.0e-3);
 
-    // The generator's channel coordinates in metres. Without them there is no
-    // river here at all, only a translucent lid, so the fallback is a still one.
+    // Flowing water uses bank distance and downstream distance. Lakes use
+    // island XY with X encoded as -1 - X in the same mesh attribute.
 #ifdef VERTEX_UVS_A
+    let standing_water = in.uv.x < -0.5;
     let downstream = in.uv.y * settings.world_metres;
-    let bank = in.uv.x * settings.world_metres;
+    let lateral_metres = select(in.uv.x, -1.0 - in.uv.x, standing_water) * settings.world_metres;
+    let bank = select(lateral_metres, settings.bank_metres, standing_water);
 #else
+    let standing_water = false;
     let downstream = 0.0;
     let bank = settings.bank_metres;
+    let lateral_metres = bank;
 #endif
+    let flow_weight = select(1.0, 0.0, standing_water);
 
     // What the vertex knows about the nearest fall. Without it every reach is
     // an ordinary channel, which is what the surface was before phase E.
 #ifdef VERTEX_COLORS
-    let drop = clamp(in.color, vec4<f32>(0.0), vec4<f32>(1.0));
+    let drop = clamp(in.color, vec4<f32>(0.0), vec4<f32>(1.0)) * flow_weight;
 #else
     let drop = vec4<f32>(0.0);
 #endif
@@ -428,7 +433,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // A falling sheet tilts its normal downstream, so the length of that
     // normal's horizontal part is the grade the water is running down: nothing
     // on a pool, one on a fall.
-    let grade = clamp(length(normal.xz), 0.0, 1.0);
+    let grade = clamp(length(normal.xz), 0.0, 1.0) * flow_weight;
 
     // The four states, as weights that never overlap. Falling comes first
     // because it overrides everything under it; the plunge takes what the sheet
@@ -492,11 +497,12 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
     // is a grade to run down; the streak runs at the fall's speed and only on
     // a fall. Neither of the last two shows on the reaches where the shear
     // between neighbouring speeds would.
-    let speed = settings.flow_speed + max(grade, falling * 0.85) * settings.grade_speed;
+    let base_speed = settings.flow_speed * flow_weight;
+    let speed = base_speed + max(grade, falling * 0.85) * settings.grade_speed;
     let ripple = flow_pair(
         downstream,
-        settings.flow_speed,
-        bank,
+        base_speed,
+        lateral_metres,
         RIPPLE_ALONG,
         RIPPLE_ACROSS,
         RIPPLE_AMPLITUDE,
@@ -524,7 +530,7 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         // Drifting along world up rather than any surface direction: the layer
         // exists to break the flow layers up, and a channel is thin enough that
         // its own height barely moves across one.
-        let chop = world_layer(world, CHOP_SPEED, CHOP_METRES);
+        let chop = world_layer(world, CHOP_SPEED * flow_weight, CHOP_METRES);
         let amplitude = CHOP_AMPLITUDE / CHOP_METRES * near;
         slope += vec3<f32>(chop.y, 0.0, chop.w) * amplitude;
     }

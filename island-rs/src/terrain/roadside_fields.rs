@@ -1,7 +1,7 @@
 //! Plan enclosed fields against the final terrain and cart-track centrelines.
-mod geometry;
+pub(super) mod geometry;
 mod route;
-mod surface;
+pub(super) mod surface;
 
 use crate::{DecorationClearance, ISLAND_WORLD_METRES, Vec2, Vec3, forest::TreePlacement};
 use serde::Serialize;
