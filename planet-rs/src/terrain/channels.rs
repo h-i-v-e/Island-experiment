@@ -3,6 +3,7 @@ use super::{
     RiverSegment, TerrainOptions,
     banks::BankPins,
     graph::{SurfaceGraph, arc},
+    lakes::Lakes,
     river_profile::{Waterfall, WaterfallBlend},
 };
 use crate::{DVec3, PlanetMesh};
@@ -46,6 +47,7 @@ struct Sample {
     protected: bool,
     blend: WaterfallBlend,
     fall: Option<usize>,
+    fall_weight: f64,
     /// Ownership follows the natural reach even where a fall straightens its
     /// cross-sections; a nearby disconnected river must not capture the patch.
     ownership_ratio: f64,
@@ -73,6 +75,7 @@ impl<'a> Footprints<'a> {
         Self::with_widths(mesh, rivers, levels, settings, padding, &[])
     }
 
+    #[cfg(test)]
     pub fn with_widths(
         mesh: &PlanetMesh,
         rivers: &[RiverSegment],
@@ -80,6 +83,26 @@ impl<'a> Footprints<'a> {
         settings: &TerrainOptions,
         padding: f64,
         widths: &[f64],
+    ) -> Self {
+        Self::with_lakes(
+            mesh,
+            rivers,
+            levels,
+            settings,
+            padding,
+            widths,
+            &Lakes::default(),
+        )
+    }
+
+    pub(super) fn with_lakes(
+        mesh: &PlanetMesh,
+        rivers: &[RiverSegment],
+        levels: &[f64],
+        settings: &TerrainOptions,
+        padding: f64,
+        widths: &[f64],
+        lakes: &Lakes,
     ) -> Self {
         let mut result = Self {
             reaches: Vec::with_capacity(rivers.len()),
@@ -94,6 +117,13 @@ impl<'a> Footprints<'a> {
         let threshold = settings.river_catchment * 4.0 * std::f64::consts::PI;
         for river in rivers {
             let factor = (river.catchment / threshold).sqrt().clamp(1.0, 3.0);
+            // Each inlet reaches standing water at its own width. A shared
+            // lake vertex accumulates the pool's flow and can be much wider.
+            let end_width_vertex = if lakes.basin(river.to).is_some() {
+                river.from
+            } else {
+                river.to
+            };
             let reach = Reach {
                 from: river.from,
                 to: river.to,
@@ -101,7 +131,7 @@ impl<'a> Footprints<'a> {
                 b: mesh.directions[river.to],
                 water_a: levels[river.from],
                 water_b: levels[river.to],
-                widths: [river.from, river.to].map(|i| {
+                widths: [river.from, end_width_vertex].map(|i| {
                     widths
                         .get(i)
                         .filter(|_| settings.river_taper > 0.0)
@@ -438,9 +468,10 @@ impl<'a> Footprints<'a> {
             .min_by(|a, b| a.2.total_cmp(&b.2));
         let width = r.widths[0] + (r.widths[1] - r.widths[0]) * t;
         let ownership_ratio = distance / width;
-        let (distance, width) = patch.map_or((distance, width), |(_, fall, _)| {
-            fall.corridor_at(point, distance, width)
-        });
+        let (distance, width, fall_weight) = patch
+            .map_or((distance, width, 0.0), |(_, fall, _)| {
+                fall.corridor_at(point, distance, width)
+            });
         Sample {
             reach: id,
             distance,
@@ -454,8 +485,28 @@ impl<'a> Footprints<'a> {
             protected: patch.is_some(),
             blend: patch.map_or_else(WaterfallBlend::default, |(_, fall, _)| fall.blend(point)),
             fall: patch.map(|(id, _, _)| id),
+            fall_weight,
             ownership_ratio,
         }
+    }
+
+    fn flow_axis(&self, point: DVec3, sample: Sample) -> DVec3 {
+        let reach = self.reaches[sample.reach];
+        let flow = reach.b - reach.a;
+        let Some(fall) = sample.fall.filter(|_| sample.fall_weight > 0.0) else {
+            return flow;
+        };
+        let tangent = |axis: DVec3| (axis - point * axis.dot(point)).normalize_or_zero();
+        let flow = tangent(flow);
+        let waterfall = tangent(self.waterfalls[fall].direction);
+        // Opposite signs are equivalent for the inclination plane. Blend the
+        // nearer axes so a bend never cancels the flow direction.
+        let aligned = if flow.dot(waterfall) < 0.0 {
+            -waterfall
+        } else {
+            waterfall
+        };
+        flow.lerp(aligned, sample.fall_weight)
     }
 
     fn samples(&self, point: DVec3) -> impl Iterator<Item = Sample> + '_ {
@@ -591,8 +642,22 @@ impl<'a> Footprints<'a> {
     pub fn hydraulic_protection(&self, mesh: &PlanetMesh) -> Vec<bool> {
         mesh.directions
             .iter()
-            .map(|&point| self.owner(point).is_some_and(|s| s.protected))
+            .map(|&point| self.waterfall_protected(point))
             .collect()
+    }
+
+    pub(super) fn waterfall_protected(&self, point: DVec3) -> bool {
+        self.owner(point).is_some_and(|sample| sample.protected)
+    }
+
+    pub(super) fn shore_pin_weight(&self, point: DVec3) -> f64 {
+        // Feather from the actual channel rim across the next two metres at
+        // the 2 km reference radius, independently of its wider dry apron.
+        const CHANNEL_FEATHER: f64 = 0.001;
+        self.owner(point).map_or(1.0, |sample| {
+            let t = ((sample.distance - sample.width) / CHANNEL_FEATHER).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        })
     }
 
     pub fn carve(&self, mesh: &PlanetMesh, heights: &mut [f64], soil: &mut [f64]) {
@@ -717,14 +782,8 @@ impl<'a> Footprints<'a> {
             .collect();
         let flows = samples
             .iter()
-            .map(|sample| {
-                sample.map_or(DVec3::ZERO, |s| {
-                    s.fall.map_or_else(
-                        || self.reaches[s.reach].b - self.reaches[s.reach].a,
-                        |id| self.waterfalls[id].direction,
-                    )
-                })
-            })
+            .zip(&mesh.directions)
+            .map(|(sample, &point)| sample.map_or(DVec3::ZERO, |s| self.flow_axis(point, s)))
             .collect();
         BankPins::new(graph, levels, &distances, widths, support)
             .with_divides(divides)
@@ -1423,6 +1482,9 @@ mod tests {
                 assert_eq!(right.distance < right.width, lateral < 0.003);
                 assert!((left.water - right.water).abs() < 1.0e-12);
                 assert!(left.pinned && right.pinned);
+                let p = point(x, lateral);
+                let fall_tangent = (DVec3::X - p * p.dot(DVec3::X)).normalize();
+                assert!(footprint.flow_axis(p, left).dot(fall_tangent).abs() > 0.999_999);
                 let left_station = footprint.bank_station_at(point(x, lateral)).unwrap();
                 let right_station = footprint.bank_station_at(point(x, -lateral)).unwrap();
                 assert!(
@@ -1431,11 +1493,27 @@ mod tests {
                 );
             }
         }
+        let shoulder = point(-0.00375, 0.0);
+        let sample = footprint.owner(shoulder).unwrap();
+        let flow = footprint.flow_axis(shoulder, sample).normalize();
+        let fall_axis = (DVec3::X - shoulder * shoulder.x).normalize();
+        let reach = footprint.reaches[sample.reach];
+        let reach_axis = reach.b - reach.a;
+        let reach_axis = (reach_axis - shoulder * reach_axis.dot(shoulder)).normalize();
+        let alignment = flow.dot(fall_axis).abs();
+        assert!(alignment > reach_axis.dot(fall_axis).abs() && alignment < 1.0);
+        for (lateral, weight) in [(0.002, 0.0), (0.0035, 0.5), (0.0041, 1.0)] {
+            assert!(
+                (footprint.shore_pin_weight(point(-0.00125, lateral)) - weight).abs() < 1.0e-12
+            );
+        }
         let fall = falls[0];
         for x in [-fall.face_run * 2.0, fall.half_width * 1.5 + 0.00075] {
-            let (distance, width) = fall.corridor_at(point(x, 0.001), 0.002, 0.004);
+            let (distance, width, blend) = fall.corridor_at(point(x, 0.001), 0.002, 0.004);
             assert!(
-                (distance - 0.002).abs() < 1.0e-12 && (width - 0.004).abs() < 1.0e-12,
+                (distance - 0.002).abs() < 1.0e-12
+                    && (width - 0.004).abs() < 1.0e-12
+                    && blend < 1.0e-12,
                 "the natural river width and centreline resume at both shoulders"
             );
         }

@@ -5,7 +5,9 @@ use super::{
     channels::{BankStation, BankSupport, Footprints},
     drainage,
     graph::SurfaceGraph,
-    refine,
+    lake_shore::LakeShore,
+    lakes::Lakes,
+    refine, respect_lake_shores,
     water_mesh::{self, BuiltSurface, RiverSurface, Source},
 };
 use crate::{DVec3, PlanetError, PlanetMesh};
@@ -110,8 +112,32 @@ fn contact_station(
 }
 
 /// Preserve the original blend/clearance while lifting the explicit contact.
-#[allow(clippy::too_many_lines)]
+#[cfg(test)]
 pub(super) fn finish(
+    mesh: &mut PlanetMesh,
+    fields: Fields<'_>,
+    footprints: &Footprints<'_>,
+    banks: &[(usize, usize)],
+    old_drainage: Drainage,
+    old_rivers: Vec<RiverSegment>,
+    settings: &TerrainOptions,
+) -> Result<Finished, PlanetError> {
+    finish_with_lakes(
+        mesh,
+        fields,
+        footprints,
+        banks,
+        old_drainage,
+        old_rivers,
+        settings,
+        &mut Lakes::default(),
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_lines)]
+pub(super) fn finish_with_lakes(
     mesh: &mut PlanetMesh,
     mut fields: Fields<'_>,
     footprints: &Footprints<'_>,
@@ -119,13 +145,27 @@ pub(super) fn finish(
     old_drainage: Drainage,
     old_rivers: Vec<RiverSegment>,
     settings: &TerrainOptions,
+    lakes: &mut Lakes,
+    shore: Option<&LakeShore>,
 ) -> Result<Finished, PlanetError> {
     let built = water_mesh::build_with_sources(mesh, fields.heights, fields.water);
     let edges = built.surface.dry_bank_edges();
     let mut stations = vec![None; built.surface.positions.len()];
+    let protected =
+        |i| lakes.lake_level(i).is_some() || shore.is_some_and(|shore| shore.is_protected(i));
     for &(a, b) in &edges {
         for id in [a, b] {
             let id = id as usize;
+            let fixed = match built.sources[id] {
+                Source::Terrain(vertex) => protected(vertex),
+                Source::Edge { vertices, .. } => {
+                    vertices.into_iter().any(|v| protected(v as usize))
+                }
+                Source::Sea => false,
+            };
+            if fixed {
+                continue;
+            }
             if stations[id].is_none() {
                 stations[id] = contact_station(
                     built.surface.positions[id].normalize(),
@@ -178,7 +218,8 @@ pub(super) fn finish(
     // the lift-only flood; recomputing normals here would recreate the dips.
     let before = fields.heights.clone();
     let graph = SurfaceGraph::new(mesh);
-    let (drainage, rivers) = drainage::lift_banks_with_sources(
+    lakes.update_membership(&graph, fields.original);
+    let (drainage, rivers) = drainage::lift_banks_with_lakes(
         &mesh.directions,
         &graph,
         fields.heights,
@@ -186,7 +227,9 @@ pub(super) fn finish(
         &constraints,
         settings,
         &sources,
+        lakes,
     )?;
+    respect_lake_shores(lakes, shore, fields.original, fields.heights, fields.soil);
     for ((water, &height), &old) in fields
         .water
         .iter_mut()

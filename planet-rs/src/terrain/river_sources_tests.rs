@@ -335,12 +335,12 @@ fn priority_tree() -> (Vec<DVec3>, SurfaceGraph, Vec<f64>, Drainage) {
 #[test]
 fn largest_catchments_get_priority_and_anchors_only_break_equal_area_ties() {
     let (_, _, _, drainage) = priority_tree();
-    let order = candidate_order(&drainage, &[true; 7], &[false; 7], 0.09);
+    let order = candidate_order(&drainage, &[true; 7], &[false; 7], &[false; 7], 0.09);
     assert_eq!(order, [1, 2, 4, 3, 5, 6]);
     let mut inherited = [false; 7];
     inherited[5] = true;
     assert_eq!(
-        candidate_order(&drainage, &[true; 7], &inherited, 0.09),
+        candidate_order(&drainage, &[true; 7], &inherited, &[false; 7], 0.09),
         [1, 2, 4, 5, 3, 6]
     );
 }
@@ -348,7 +348,7 @@ fn largest_catchments_get_priority_and_anchors_only_break_equal_area_ties() {
 #[test]
 fn priority_main_stem_extends_to_its_strongest_qualifying_headwater() {
     let (_, _, _, drainage) = priority_tree();
-    let order = candidate_order(&drainage, &[true; 7], &[false; 7], 0.09);
+    let order = candidate_order(&drainage, &[true; 7], &[false; 7], &[false; 7], 0.09);
     let upstream = strongest_upstream(&order, &drainage.receivers);
     assert_eq!(upstream[1], Some(2));
     assert_eq!(upstream[2], Some(4));

@@ -67,7 +67,7 @@ pub(crate) struct SurfaceSample {
     pub point: Vec3,
     pub normal: Vec3,
     pub material: [f32; 4],
-    pub clearance: f64,
+    pub submerged: bool,
 }
 
 struct Node {
@@ -90,11 +90,7 @@ impl Ground {
         original: bool,
     ) -> Option<(Vec3, Vec3, [f32; 4])> {
         let sample = self.surface_sample(terrain, up, original)?;
-        (original || sample.clearance <= 1.0e-8).then_some((
-            sample.point,
-            sample.normal,
-            sample.material,
-        ))
+        (original || !sample.submerged).then_some((sample.point, sample.normal, sample.material))
     }
 
     pub(crate) fn surface_sample(
@@ -118,12 +114,8 @@ impl Ground {
         let weight_c = (second - anchor).cross(delta).dot(normal) / area;
         #[allow(clippy::cast_possible_truncation)]
         let weights = [1.0 - weight_b - weight_c, weight_b, weight_c].map(|x| x as f32);
-        let clearance = (0..3)
-            .map(|i| {
-                (terrain.water_elevations[ids[i]] - terrain.elevations[ids[i]])
-                    * f64::from(weights[i])
-            })
-            .sum();
+        let submerged =
+            inland_water_hit(terrain, face, origin, -up).is_some_and(|hit| hit <= distance);
         let materials = ids.map(|i| surface::terrain_material(terrain, i, original));
         let material =
             std::array::from_fn(|channel| (0..3).map(|i| materials[i][channel] * weights[i]).sum());
@@ -131,7 +123,7 @@ impl Ground {
             point,
             normal: surface::vector(normal.normalize()),
             material,
-            clearance,
+            submerged,
         })
     }
 
@@ -326,7 +318,7 @@ impl Ground {
         .map(|point| point.dot(direction))
     }
 
-    /// Final terrain and clipped river radii, excluding decorative rocks.
+    /// Final terrain and clipped inland water radii, excluding decorative rocks.
     pub fn water_support(
         &self,
         terrain: &PlanetTerrain,
@@ -335,16 +327,7 @@ impl Ground {
         let origin = direction * self.outer_radius;
         let ray = -direction;
         let (distance, face) = self.intersect(terrain, 0, origin, ray, self.outer_radius)?;
-        let surface = &terrain.river_surface;
-        // Water triangles are emitted in supporting terrain-face order.
-        let start = surface.terrain_faces.partition_point(|&id| id < face);
-        let end = surface.terrain_faces.partition_point(|&id| id <= face);
-        let water = surface.triangles[start..end]
-            .iter()
-            .filter_map(|triangle| {
-                triangle_hit(triangle.map(|i| surface.positions[i as usize]), origin, ray)
-            })
-            .min_by(f32::total_cmp)
+        let water = inland_water_hit(terrain, face, origin, ray)
             .map(|distance| (origin + ray * distance).dot(direction));
         Some(((origin + ray * distance).dot(direction), water))
     }
@@ -388,6 +371,19 @@ impl Ground {
             }
         }
     }
+}
+
+fn inland_water_hit(terrain: &PlanetTerrain, face: usize, origin: Vec3, ray: Vec3) -> Option<f32> {
+    let surface = &terrain.river_surface;
+    // Water triangles are emitted in supporting terrain-face order.
+    let start = surface.terrain_faces.partition_point(|&id| id < face);
+    let end = surface.terrain_faces.partition_point(|&id| id <= face);
+    surface.triangles[start..end]
+        .iter()
+        .filter_map(|triangle| {
+            triangle_hit(triangle.map(|i| surface.positions[i as usize]), origin, ray)
+        })
+        .min_by(f32::total_cmp)
 }
 
 fn bounds_hit(min: Vec3, max: Vec3, origin: Vec3, direction: Vec3, mut far: f32) -> bool {
@@ -472,20 +468,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vegetation_rejects_thin_river_water_even_without_a_deep_bed_colour() {
+    fn vegetation_checks_clipped_water_even_on_a_partially_covered_face() {
         let mut scene = test_scene();
         let terrain = std::sync::Arc::get_mut(&mut scene.terrain).unwrap();
-        for (water, &height) in terrain.water_elevations.iter_mut().zip(&terrain.elevations) {
-            *water = height - 0.00001;
-        }
-        let up = surface::vector(terrain.topology.directions[0]);
-        let ground = Ground::new(&scene);
-        assert!(ground.forest_sample(&scene.terrain, up, false).is_some());
-        let terrain = std::sync::Arc::get_mut(&mut scene.terrain).unwrap();
+        let points = terrain.topology.triangles[0]
+            .map(|i| surface::displayed_position(terrain, i as usize, false));
+        let centre = (points[0] + points[1] + points[2]) / 3.0;
+        let wet = surface::vector(centre.normalize());
+        let dry = surface::vector(centre.lerp(points[0], 0.8).normalize());
+        // The interpolated field alone would reject the entire triangle.
         for (water, &height) in terrain.water_elevations.iter_mut().zip(&terrain.elevations) {
             *water = height + 0.00003;
         }
-        assert!(ground.forest_sample(&scene.terrain, up, false).is_none());
+        terrain.river_surface.positions = points.map(|p| centre.lerp(p, 0.2) * 1.00003).into();
+        terrain.river_surface.triangles = vec![[0, 1, 2]];
+        terrain.river_surface.terrain_faces = vec![0];
+        terrain.river_surface.standing_faces = vec![true];
+        let ground = Ground::new(&scene);
+        assert!(ground.forest_sample(&scene.terrain, dry, false).is_some());
+        assert!(ground.forest_sample(&scene.terrain, wet, false).is_none());
+        assert!(ground.forest_sample(&scene.terrain, wet, true).is_some());
     }
 
     #[test]

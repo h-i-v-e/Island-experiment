@@ -1,6 +1,6 @@
 //! Spherical port of Island's `form_river_profile` / `form_stepped_profile`
 //! (`island-rs/src/rivers/carving.rs`) and local `WaterfallPatch` face planes.
-use super::{Drainage, RiverSegment, TerrainOptions, graph::arc};
+use super::{Drainage, RiverSegment, TerrainOptions, graph::arc, lakes::Lakes};
 use crate::{DVec3, PlanetMesh};
 use std::collections::BTreeMap;
 
@@ -101,7 +101,7 @@ impl Waterfall {
     /// Use one straight centreline and width across the drop. The face may
     /// slope downstream; its crest and foot must share the same lateral span.
     /// Fade into the natural channel on the existing repair/landing shoulders.
-    pub(super) fn corridor_at(self, point: DVec3, distance: f64, width: f64) -> (f64, f64) {
+    pub(super) fn corridor_at(self, point: DVec3, distance: f64, width: f64) -> (f64, f64, f64) {
         let along = (point - self.lip).dot(self.direction);
         let lateral = point
             .dot(self.lip.cross(self.direction))
@@ -121,6 +121,7 @@ impl Waterfall {
         (
             distance + (lateral - distance) * weight,
             width + (self.half_width - width) * weight,
+            weight,
         )
     }
 
@@ -192,6 +193,7 @@ pub(super) fn build(
     with_widths(mesh, heights, drainage, rivers, settings, &widths)
 }
 
+#[cfg(test)]
 pub(super) fn with_widths(
     mesh: &PlanetMesh,
     heights: &[f64],
@@ -199,6 +201,26 @@ pub(super) fn with_widths(
     rivers: &[RiverSegment],
     settings: &TerrainOptions,
     widths: &[f64],
+) -> Profile {
+    with_lakes(
+        mesh,
+        heights,
+        drainage,
+        rivers,
+        settings,
+        widths,
+        &Lakes::default(),
+    )
+}
+
+pub(super) fn with_lakes(
+    mesh: &PlanetMesh,
+    heights: &[f64],
+    drainage: &Drainage,
+    rivers: &[RiverSegment],
+    settings: &TerrainOptions,
+    widths: &[f64],
+    lakes: &Lakes,
 ) -> Profile {
     let mut active = vec![false; heights.len()];
     let mut main_upstream = vec![None; heights.len()];
@@ -225,16 +247,29 @@ pub(super) fn with_widths(
     let width = |i: usize| widths[i];
     let junctions: Vec<_> = incoming
         .into_iter()
-        .filter(|&(_, count)| count > 1)
+        .filter(|&(vertex, count)| count > 1 || lakes.level(vertex).is_some())
         .map(|(vertex, _)| Junction {
             point: mesh.directions[vertex],
             half_width: width(vertex),
         })
+        .chain(
+            rivers
+                .iter()
+                .filter(|river| lakes.level(river.from).is_some())
+                .map(|river| Junction {
+                    point: mesh.directions[river.from],
+                    half_width: width(river.from),
+                }),
+        )
         .collect();
     let mut levels: Vec<_> = heights
         .iter()
         .enumerate()
-        .map(|(i, h)| (h - depth(i) * 0.35).max(0.0))
+        .map(|(i, h)| {
+            lakes
+                .level(i)
+                .unwrap_or_else(|| (h - depth(i) * 0.35).max(0.0))
+        })
         .collect();
     let mut assigned = vec![false; heights.len()];
     let mut path = Vec::new();
@@ -273,6 +308,11 @@ pub(super) fn with_widths(
             &mut waterfalls,
             &junctions,
         );
+    }
+    for (i, level) in levels.iter_mut().enumerate() {
+        if let Some(spill) = lakes.level(i) {
+            *level = spill;
+        }
     }
     Profile { levels, waterfalls }
 }

@@ -572,39 +572,55 @@ fn initial_orbit(view: View, terrain: &PlanetTerrain) -> Orbit {
             orbit.maximum = 0.5;
         }
     }
-    if view == View::Grass {
-        let light = planet_rs::DVec3::new(-3.0, 4.0, 5.0).normalize();
-        let candidate = (0..terrain.elevations.len())
-            .filter(|&i| {
-                let up = terrain.topology.directions[i];
-                terrain.elevations[i] * terrain.topology.radius > 2.0
-                    && terrain.elevations[i] * terrain.topology.radius < 75.0
-                    && terrain.normals[i].dot(up) > 0.97
-                    && terrain.channel_depths[i] < 0.02 / terrain.topology.radius
-            })
-            .max_by(|&a, &b| {
-                let score = |i: usize| {
-                    terrain.soil_depth[i].min(0.006)
-                        * (1.2 + terrain.topology.directions[i].dot(light))
-                };
-                score(a).total_cmp(&score(b))
-            });
-        if let Some(i) = candidate {
-            let up = surface::vector(terrain.topology.directions[i]);
-            orbit.focus = surface::vector(terrain.normalized_position(i))
-                + up * (0.07 / terrain.topology.radius as f32);
-            orbit.frame = Quat::from_rotation_arc(Vec3::Y, up);
-            let local_light = orbit.frame.inverse() * surface::vector(light);
-            orbit.yaw = local_light.x.atan2(local_light.z);
-            orbit.pitch = 0.28;
-            orbit.distance = 5.0 / terrain.topology.radius as f32;
-            orbit.minimum = 0.5 / terrain.topology.radius as f32;
-            orbit.maximum = 0.5;
-        }
+    if view == View::Grass
+        && let Some(grass) = grass_orbit(terrain)
+    {
+        orbit = grass;
     }
     environment_orbit(view, terrain, &environment::EnvironmentSettings::default())
         .or_else(|| ocean::inspection_orbit(view, terrain))
         .unwrap_or(orbit)
+}
+
+#[allow(clippy::cast_possible_truncation)] // Rendering uses normalized f32 positions.
+fn grass_orbit(terrain: &PlanetTerrain) -> Option<Orbit> {
+    let light = planet_rs::DVec3::new(-3.0, 4.0, 5.0).normalize();
+    let radius = terrain.topology.radius;
+    let mut water_support = vec![false; terrain.elevations.len()];
+    for &face in &terrain.river_surface.terrain_faces {
+        for i in terrain.topology.triangles[face] {
+            water_support[i as usize] = true;
+        }
+    }
+    let candidate = (0..terrain.elevations.len())
+        .filter(|&i| {
+            let up = terrain.topology.directions[i];
+            let elevation = terrain.elevations[i] * radius;
+            !water_support[i]
+                && elevation > 2.0
+                && elevation < 75.0
+                && terrain.normals[i].dot(up) > 0.97
+                && terrain.channel_depths[i] < 0.02 / radius
+        })
+        .max_by(|&a, &b| {
+            let score = |i: usize| {
+                terrain.soil_depth[i].min(0.006) * (1.2 + terrain.topology.directions[i].dot(light))
+            };
+            score(a).total_cmp(&score(b))
+        })?;
+    let up = surface::vector(terrain.topology.directions[candidate]);
+    let frame = Quat::from_rotation_arc(Vec3::Y, up);
+    let local_light = frame.inverse() * surface::vector(light);
+    Some(Orbit {
+        focus: surface::vector(terrain.normalized_position(candidate))
+            + up * (0.07 / radius as f32),
+        frame,
+        yaw: local_light.x.atan2(local_light.z),
+        pitch: 0.28,
+        distance: 5.0 / radius as f32,
+        minimum: 0.5 / radius as f32,
+        maximum: 0.5,
+    })
 }
 
 #[allow(clippy::cast_possible_truncation)] // Physical metre heights become normalized GPU positions.

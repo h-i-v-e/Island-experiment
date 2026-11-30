@@ -298,6 +298,7 @@ pub(super) fn generate_terrain(
             order: Vec::new(),
         },
         rivers: Vec::new(),
+        lakes: Vec::new(),
         incised_material: 0.0,
         channel_depths: vec![0.0; count],
         bank_lifts: vec![0.0; count],

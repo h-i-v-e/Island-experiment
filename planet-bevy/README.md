@@ -7,10 +7,16 @@ system. Day/night speed remains independently adjustable.
 - [Solar system, gravity-linked orbits and space-flight controls](ORBITS.md)
 - [Dense radial forests, cold-climate conifers and rendering budgets](FORESTS.md)
 
-Inland seas are filled before final river excavation. River beds newly carved
-below zero retain their above-sea water profile; existing ocean openings stay
-clear. The moving ocean is flattened at actual river contact edges and blends
-back to waves beyond each outlet.
+Isolated inland seas are filled before final river excavation when the setting
+is enabled. River beds newly carved below zero retain their above-sea water
+profile, and existing ocean openings stay clear. The moving ocean is flattened
+at actual river contact edges and blends back to waves beyond each outlet.
+
+Deep enough depressions on qualifying river routes form lakes at their lowest
+sea-connected spill. Feeders meet the lake level and water continues from the
+outlet down a new reach. Lake and river surfaces share a clipped shoreline mesh.
+The original lake banks are held close to the waterline and blend into the
+surrounding terrain, with an opening for the channel.
 
 Successful river sources persist through terrain refinement and final bank
 finishing. Their unit-sphere directions are matched locally to the current mesh,
@@ -1063,10 +1069,11 @@ alter finished waterfalls. A single sea and all-dry worlds need no filling.
 settings flag remains compatible. Console output and `PlanetTerrain::ocean_passes`
 report each stage's sea count, filled components, raised sites and added material.
 
-Every vertex below R remains a valid river drainage root. A sea-seeded minimax flood finds spill routes, prefers downhill
-neighbours where possible, and incises intervening saddles so the final land
-routes decrease strictly in radial height. Rivers stop at the first submerged
-vertex and merge through shared receivers. Material removed in final channel
+Submerged ocean vertices are drainage roots. A sea-seeded minimax flood finds
+spill routes and prefers downhill neighbours where possible. Lake basins retain
+their original radial floor and route rainfall through the spill. River reaches
+can discharge into a lake or the sea, and merge through shared receivers on land.
+Material removed in final channel
 incision is recorded as sediment exported into the water system; deposition of
 that final exported material is not simulated. Net material added by bank and
 waterfall support is recorded separately in `bank_added_material`; the per-vertex

@@ -1,4 +1,4 @@
-//! River-only root rows follow clipped banks on every hemisphere. Island's
+//! Inland water plant rows follow clipped banks on every hemisphere. Island's
 //! preserved pre-carve sea mask excludes natural ocean shores while retaining
 //! sea-level channels created later by river excavation.
 #![allow(
@@ -54,7 +54,7 @@ fn edges(scene: &Scene) -> Vec<Edge> {
             })
         })
         .collect();
-    for face in &terrain.topology.triangles {
+    for (face_id, face) in terrain.topology.triangles.iter().enumerate() {
         let ids = face.map(|i| i as usize);
         let h = ids.map(|i| terrain.elevations[i]);
         if !h.iter().any(|&h| h < 0.0) || !h.iter().any(|&h| h > 0.0) {
@@ -71,10 +71,7 @@ fn edges(scene: &Scene) -> Vec<Edge> {
             || !ids
                 .iter()
                 .any(|&i| terrain.elevations[i] < 0.0 && terrain.channel_depths[i] > 1e-10)
-            || ids.iter().any(|&i| {
-                terrain.water_elevations[i] > 0.0
-                    && terrain.water_elevations[i] > terrain.elevations[i] + 1e-8
-            })
+            || water.terrain_faces.binary_search(&face_id).is_ok()
         {
             continue;
         }
@@ -206,7 +203,7 @@ pub(super) fn build(scene: &Scene, ground: &Ground, settings: Settings) -> Vec<P
                 let rush = row == 1;
                 if sample.normal.dot(up) < 0.85
                     || sample.material[1] < 0.12
-                    || sample.clearance > 1e-8
+                    || sample.submerged
                     || difference < -0.04
                     || difference > if rush { 0.85 } else { 0.45 }
                     || mean_temperature(up, height, scene.seed) < 1.0
@@ -326,7 +323,7 @@ mod tests {
             let sample = ground
                 .surface_sample(&scene.terrain, a.root.normalize(), false)
                 .unwrap();
-            assert!(sample.clearance <= 1e-8);
+            assert!(!sample.submerged);
             assert!(!near_fall(&scene, a.root.normalize()));
             assert!(sample.normal.dot(a.root.normalize()) > 0.84);
             assert!((a.transform.rotation * Vec3::Z).dot(a.root.normalize()) > 0.999);

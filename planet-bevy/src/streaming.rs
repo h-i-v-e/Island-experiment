@@ -310,7 +310,13 @@ fn upload(
             .mesh
             .vertices
             .iter()
-            .map(|v| flow.uv(v.position))
+            .map(|v| {
+                if v.colour[3] < 0.5 {
+                    [0.0; 2]
+                } else {
+                    flow.uv(v.position)
+                }
+            })
             .collect::<Vec<_>>()
     });
     let mesh = meshes.add(render_mesh(
@@ -373,15 +379,26 @@ fn terrain_source(terrain: &PlanetTerrain, generation: GenerationMode, bed: BedV
             }
         }
     }
-    ChunkMesh {
+    let mut mesh = ChunkMesh {
         vertices,
         triangles: terrain.topology.triangles.clone(),
+    };
+    let supports = &terrain.river_surface.terrain_faces;
+    if !uncarved && generation == GenerationMode::Terrain && !supports.is_empty() {
+        let mut wet = vec![false; mesh.triangles.len()];
+        for &face in supports {
+            wet[face] = true;
+        }
+        // Preserve coastal material in [0, 1] while reserving [2, 3] for
+        // terrain faces that support clipped water, even at a partial bank.
+        mark_faces(&mut mesh, &wet, |vertex| vertex.colour[3] += 2.0);
     }
+    mesh
 }
 
 fn river_source(terrain: &PlanetTerrain) -> ChunkMesh {
     let water = &terrain.river_surface;
-    ChunkMesh {
+    let mut mesh = ChunkMesh {
         vertices: water
             .positions
             .iter()
@@ -393,15 +410,60 @@ fn river_source(terrain: &PlanetTerrain) -> ChunkMesh {
                 protected: true,
             })
             .collect(),
-        triangles: water
-            .triangles
-            .iter()
-            .copied()
-            .filter(|face| {
-                let [a, b, c] = face.map(|i| water.positions[i as usize]);
-                (b - a).cross(c - a).length_squared() > 0.0
-            })
-            .collect(),
+        triangles: water.triangles.clone(),
+    };
+    if water.standing_faces.contains(&true) {
+        mark_faces(&mut mesh, &water.standing_faces, |vertex| {
+            vertex.colour[3] = 0.0;
+        });
+    }
+    mesh.triangles.retain(|face| {
+        let [a, b, c] = face.map(|i| mesh.vertices[i as usize].position);
+        (b - a).cross(c - a).length_squared() > 0.0
+    });
+    mesh
+}
+
+/// Partitioning interpolates vertex attributes when cutting a triangle.
+/// Give each face a single class, duplicating only vertices shared across
+/// the boundary so clipping preserves the same class at every new corner.
+fn mark_faces(mesh: &mut ChunkMesh, marked: &[bool], mark: impl Fn(&mut ChunkVertex)) {
+    debug_assert_eq!(mesh.triangles.len(), marked.len());
+    let mut use_classes = vec![[false; 2]; mesh.vertices.len()];
+    for (face, &marked) in mesh.triangles.iter().zip(marked) {
+        for &i in face {
+            use_classes[i as usize][usize::from(marked)] = true;
+        }
+    }
+    let duplicates = use_classes
+        .iter()
+        .filter(|&&classes| classes == [true; 2])
+        .count();
+    let mut first_index = vec![0; mesh.vertices.len()];
+    let mut destination = mesh.vertices.len() + duplicates;
+    mesh.vertices.resize(destination, mesh.vertices[0]);
+    // Expand back to front, placing each duplicate immediately after its
+    // original. Canonical edge order, and thus the exact partition cuts,
+    // remain identical on either side of the new attribute boundary.
+    for (source, &[unmarked, marked]) in use_classes.iter().enumerate().rev() {
+        let mut vertex = mesh.vertices[source];
+        if marked && unmarked {
+            let mut duplicate = vertex;
+            mark(&mut duplicate);
+            destination -= 1;
+            mesh.vertices[destination] = duplicate;
+        } else if marked {
+            mark(&mut vertex);
+        }
+        destination -= 1;
+        mesh.vertices[destination] = vertex;
+        first_index[source] = u32::try_from(destination).expect("bounded mesh");
+    }
+    for (face, &marked) in mesh.triangles.iter_mut().zip(marked) {
+        for i in face {
+            let index = *i as usize;
+            *i = first_index[index] + u32::from(marked && use_classes[index][0]);
+        }
     }
 }
 
@@ -1431,6 +1493,89 @@ fn resident_lod<T>(handles: &[Option<T>; LEVELS], desired: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clipped_water_support_marks_entire_terrain_faces_without_marking_their_neighbours() {
+        let mut terrain = Arc::try_unwrap(crate::collision::test_scene().terrain).unwrap();
+        terrain.river_surface.terrain_faces = vec![0, 0];
+        let source = terrain_source(&terrain, GenerationMode::Terrain, BedView::Carved);
+        for (face, (&actual, &original)) in source
+            .triangles
+            .iter()
+            .zip(&terrain.topology.triangles)
+            .enumerate()
+        {
+            for (vertex, original) in actual.into_iter().zip(original) {
+                let vertex = &source.vertices[vertex as usize];
+                let expected = surface::terrain_material(&terrain, original as usize, false);
+                let alpha = expected[3] + if face == 0 { 2.0 } else { 0.0 };
+                assert_eq!(
+                    vertex.colour.map(f32::to_bits),
+                    [expected[0], expected[1], expected[2], alpha,].map(f32::to_bits)
+                );
+                assert_eq!(
+                    vertex.position,
+                    surface::displayed_position(&terrain, original as usize, false)
+                );
+            }
+        }
+        let original = terrain_source(&terrain, GenerationMode::Terrain, BedView::Original);
+        assert!(
+            original
+                .vertices
+                .iter()
+                .all(|vertex| vertex.colour[3] <= 1.0)
+        );
+    }
+
+    #[test]
+    fn standing_and_flowing_water_keep_their_face_classes_and_shared_cut_positions() {
+        let mut terrain = Arc::try_unwrap(crate::collision::test_scene().terrain).unwrap();
+        let first = terrain.topology.triangles[0];
+        let second = terrain
+            .topology
+            .triangles
+            .iter()
+            .copied()
+            .find(|face| face.iter().filter(|id| first.contains(id)).count() == 2)
+            .unwrap();
+        terrain.river_surface.positions = terrain
+            .topology
+            .directions
+            .iter()
+            .map(|dir| dir * 1.01)
+            .collect();
+        terrain.river_surface.normals = terrain.topology.directions.clone();
+        terrain.river_surface.triangles = vec![first, second];
+        let flowing = river_source(&terrain);
+        terrain.river_surface.standing_faces = vec![true, false];
+        let mixed = river_source(&terrain);
+        assert_eq!(mixed.vertices.len(), flowing.vertices.len() + 2);
+        let flowing = partition(&flowing, 2).unwrap();
+        let mixed = partition(&mixed, 2).unwrap();
+        assert_eq!(mixed.len(), flowing.len());
+        let mut standing_faces = 0;
+        let mut flowing_faces = 0;
+        for (mixed, flowing) in mixed.iter().zip(&flowing) {
+            assert_eq!(mixed.id, flowing.id);
+            assert_eq!(mixed.mesh.triangles.len(), flowing.mesh.triangles.len());
+            for (&actual, &expected) in mixed.mesh.triangles.iter().zip(&flowing.mesh.triangles) {
+                let actual = actual.map(|i| mixed.mesh.vertices[i as usize]);
+                assert_eq!(
+                    actual.map(|v| v.position),
+                    expected.map(|i| flowing.mesh.vertices[i as usize].position)
+                );
+                let standing = actual.map(|v| v.colour[3] < 0.5);
+                assert_eq!(standing, [standing[0]; 3]);
+                if standing[0] {
+                    standing_faces += 1;
+                } else {
+                    flowing_faces += 1;
+                }
+            }
+        }
+        assert!(standing_faces > 0 && flowing_faces > 0);
+    }
 
     #[test]
     fn offscreen_terrain_keeps_casting_but_horizon_culling_and_toggles_still_apply() {

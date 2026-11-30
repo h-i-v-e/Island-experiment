@@ -1,8 +1,11 @@
 //! Cover sea-connected qualifying catchments without a source cap or invented rainfall.
 use super::{Drainage, RiverSegment, SurfaceGraph, TerrainOptions};
-use crate::{DVec3, terrain::feature_index::FeatureIndex};
+use crate::{
+    DVec3,
+    terrain::{feature_index::FeatureIndex, lakes::Lakes},
+};
 
-pub(super) fn select(
+pub(in crate::terrain) fn select(
     directions: &[DVec3],
     graph: &SurfaceGraph,
     heights: &[f64],
@@ -10,13 +13,44 @@ pub(super) fn select(
     options: &TerrainOptions,
     inherited_sources: &[DVec3],
 ) -> Vec<RiverSegment> {
-    let valid = outlet_paths(graph, heights, drainage);
+    select_with_lakes(
+        directions,
+        graph,
+        heights,
+        drainage,
+        options,
+        inherited_sources,
+        &Lakes::default(),
+    )
+}
+
+pub(super) fn select_with_lakes(
+    directions: &[DVec3],
+    graph: &SurfaceGraph,
+    heights: &[f64],
+    drainage: &Drainage,
+    options: &TerrainOptions,
+    inherited_sources: &[DVec3],
+    lakes: &Lakes,
+) -> Vec<RiverSegment> {
+    let mut valid = outlet_paths(graph, heights, drainage);
+    for (valid, basin) in valid.iter_mut().zip(&lakes.vertex_lake) {
+        *valid &= basin.is_none();
+    }
     let threshold = options.river_catchment * 4.0 * std::f64::consts::PI;
     let mut inherited = vec![false; heights.len()];
     for source in remap(directions, graph, inherited_sources) {
         inherited[source] = true;
     }
-    let candidates = candidate_order(drainage, &valid, &inherited, threshold);
+    let mut outlets = if lakes.lakes.is_empty() {
+        Vec::new()
+    } else {
+        vec![false; heights.len()]
+    };
+    for lake in &lakes.lakes {
+        outlets[lake.outlet] = true;
+    }
+    let candidates = candidate_order(drainage, &valid, &inherited, &outlets, threshold);
     let upstream = strongest_upstream(&candidates, &drainage.receivers);
     let mut selected = vec![false; heights.len()];
     for candidate in candidates {
@@ -28,7 +62,7 @@ pub(super) fn select(
             source = next;
         }
         let mut current = source;
-        while !selected[current] {
+        while !selected[current] && lakes.basin(current).is_none() {
             let Some(next) = drainage.receivers[current] else {
                 break;
             };
@@ -56,6 +90,7 @@ fn candidate_order(
     drainage: &Drainage,
     valid: &[bool],
     inherited: &[bool],
+    outlets: &[bool],
     threshold: f64,
 ) -> Vec<usize> {
     let mut candidates: Vec<_> = drainage
@@ -63,8 +98,10 @@ fn candidate_order(
         .iter()
         .enumerate()
         .filter_map(|(vertex, &catchment)| {
-            (valid[vertex] && catchment >= threshold && drainage.receivers[vertex].is_some())
-                .then_some(vertex)
+            (valid[vertex]
+                && (outlets.get(vertex).copied().unwrap_or(false) || catchment >= threshold)
+                && drainage.receivers[vertex].is_some())
+            .then_some(vertex)
         })
         .collect();
     candidates.sort_unstable_by(|&a, &b| {

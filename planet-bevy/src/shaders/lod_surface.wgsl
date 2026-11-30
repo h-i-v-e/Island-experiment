@@ -94,8 +94,10 @@ fn fragment(in: VertexOutput, @builtin(front_facing) is_front: bool) -> Fragment
         let material_channels = vec4<f32>(0.5, 1.0, 0.0, 0.0);
 #endif
         let local_normal = normalize(transpose(world_linear) * normal);
+        let mesh_normal = normalize(transpose(world_linear) * in.world_normal);
+        let local_up = clamp(dot(mesh_normal, normalize(local_position)), 0.0, 1.0);
         let local_view = normalize(transpose(normal_to_world) * pbr_input.V);
-        let ground_surface = shade_ground(metres, local_normal, local_view, material_channels,
+        let ground_surface = shade_ground(metres, local_normal, local_up, local_view, material_channels,
             footprint, length(in.world_position.xyz - view.world_position) * ground.radius);
         pbr_input.material.base_color = vec4<f32>(ground_surface.colour, 1.0);
         pbr_input.N = normalize(normal_to_world * ground_surface.normal);

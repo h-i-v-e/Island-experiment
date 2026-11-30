@@ -39,8 +39,14 @@ fn river_flat_weight(normal: DVec3, up: DVec3, flow: DVec3) -> f64 {
     // A steep cross-channel bank must keep the planned water level rather than
     // acquiring a film of water up its side. For a longitudinal ramp this is
     // exactly the original inclination blend, including its gentle flat toe.
-    let along = normal.dot(tangent).clamp(-1.0, 1.0);
-    let flat = (1.0 - along * along).max(0.0).sqrt();
+    let along = normal.dot(tangent);
+    let radial = normal.dot(up);
+    let projected = along.hypot(radial);
+    let flat = if projected <= f64::EPSILON {
+        1.0
+    } else {
+        (radial / projected).clamp(0.0, 1.0)
+    };
     flat * flat * (3.0 - 2.0 * flat)
 }
 
@@ -776,6 +782,19 @@ mod tests {
                 assert!((raised_face - height - FALL_CLEARANCE).abs() < 1e-12);
                 pins.support[0] = false;
             }
+        }
+    }
+
+    #[test]
+    fn steep_side_slope_does_not_mask_inclination_in_the_flow_plane() {
+        for up in [DVec3::X, -DVec3::Y, DVec3::Z, -DVec3::Z] {
+            let flow = up.any_orthonormal_vector();
+            let cross = up.cross(flow);
+            let projected = (up + flow).normalize();
+            let steep_side = (projected + cross * 15.0).normalize();
+            let expected = flat_weight(projected, up);
+            assert!((river_flat_weight(steep_side, up, flow) - expected).abs() < 1.0e-12);
+            assert!((river_flat_weight(steep_side, up, -flow) - expected).abs() < 1.0e-12);
         }
     }
 

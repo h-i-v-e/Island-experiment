@@ -23,7 +23,7 @@ pub mod terrain;
 pub mod weather;
 
 pub use terrain::{
-    ImpactCrater, ImpactOptions, NoiseKind, NoiseLayer, OceanPass, OceanStage, PlanetTerrain,
+    ImpactCrater, ImpactOptions, Lake, NoiseKind, NoiseLayer, OceanPass, OceanStage, PlanetTerrain,
     RiverSegment, TectonicOptions, TerrainOptions, TerrainSource, TerrainStats, Volcano, Waterfall,
     generate_terrain,
 };

@@ -495,9 +495,7 @@ fn fit_placement(
                     scene.bed == crate::command::BedView::Original,
                 )
                 .ok_or("Terrain is unavailable under the complete building footprint.")?;
-            if sample.clearance > 1.0e-8
-                || (sample.point.length() <= 1.0 && !scene.terrain.is_moon())
-            {
+            if sample.submerged || (sample.point.length() <= 1.0 && !scene.terrain.is_moon()) {
                 return Err(String::from(
                     "Building footprint or entrance overlaps water.",
                 ));

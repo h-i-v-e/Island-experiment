@@ -1,5 +1,6 @@
 //! Planetary terrain in radial coordinates: the base radius is sea level,
 //! positive elevations point outwards and gravity is the negative unit direction.
+mod bank_apron;
 mod banks;
 mod channels;
 mod contact_banks;
@@ -9,6 +10,8 @@ mod feature_index;
 mod graph;
 mod impacts;
 mod initial_noise;
+mod lake_shore;
+mod lakes;
 pub mod moon;
 mod ocean;
 mod random;
@@ -26,6 +29,9 @@ pub use drainage::Drainage;
 use graph::SurfaceGraph;
 pub use impacts::{ImpactCrater, ImpactOptions};
 pub use initial_noise::{NoiseKind, NoiseLayer};
+use lake_shore::LakeShore;
+pub use lakes::Lake;
+use lakes::Lakes;
 pub use ocean::{OceanPass, OceanStage};
 pub use river_profile::Waterfall;
 pub use tectonics::{TectonicOptions, TerrainSource, Volcano};
@@ -172,6 +178,8 @@ pub struct PlanetTerrain {
     pub soil_depth: Vec<f64>,
     pub drainage: Drainage,
     pub rivers: Vec<RiverSegment>,
+    /// Lakes filled with water up to their lowest usable spill outlet.
+    pub lakes: Vec<Lake>,
     /// Area-weighted relative material removed by drainage/channel incision.
     /// This is treated as sediment exported into the water system.
     pub incised_material: f64,
@@ -352,6 +360,7 @@ impl PlanetTerrain {
             soil_depth,
             drainage: channels.drainage,
             rivers: channels.rivers,
+            lakes: channels.lakes,
             incised_material: channels.incised_material + formation.river_exported,
             channel_depths: channels.channel_depths,
             bank_lifts: channels.bank_lifts,
@@ -523,6 +532,7 @@ impl PlanetTerrain {
 struct FinishedChannels {
     drainage: Drainage,
     rivers: Vec<RiverSegment>,
+    lakes: Vec<Lake>,
     channel_depths: Vec<f64>,
     bank_lifts: Vec<f64>,
     bank_added_material: f64,
@@ -538,6 +548,7 @@ impl FinishedChannels {
         Self {
             drainage: drainage::route(&mesh.directions, graph, heights),
             rivers: Vec::new(),
+            lakes: Vec::new(),
             channel_depths: vec![0.0; heights.len()],
             bank_lifts: vec![0.0; heights.len()],
             bank_added_material: 0.0,
@@ -570,29 +581,44 @@ fn finish_channels(
         river_depth: 0.0,
         ..*settings
     };
-    let mut incised_material = 0.0;
     let support_before: f64 = soil_depth
         .iter()
         .zip(&graph.areas)
         .map(|(soil, area)| soil * area)
         .sum();
-    let (mut drainage, rivers, removed) = drainage::carve_with_sources(
+    let mut drainage = drainage::route(&topology.directions, &graph, elevations);
+    let natural_rivers = drainage::select_rivers(
+        &topology.directions,
+        &graph,
+        elevations,
+        &drainage,
+        settings,
+        inherited_sources,
+    );
+    let mut lakes = lakes::detect(topology, &graph, elevations, &drainage, &natural_rivers);
+    if !lakes.connect(&graph, elevations, &mut drainage) {
+        lakes = Lakes::default();
+    }
+    let (rivers, _) = drainage::repair_with_lakes(
         &topology.directions,
         &graph,
         elevations,
         soil_depth,
         &routing,
+        &mut drainage,
         inherited_sources,
+        &lakes,
     );
-    let rivers = if drainage::connect_contacts(
+    let rivers = if drainage::connect_contacts_with_lakes(
         &topology.directions,
         &graph,
         elevations,
         settings,
         &mut drainage,
         &rivers,
+        &lakes,
     ) {
-        drainage::repair_with_sources(
+        drainage::repair_with_lakes(
             &topology.directions,
             &graph,
             elevations,
@@ -600,6 +626,7 @@ fn finish_channels(
             &routing,
             &mut drainage,
             inherited_sources,
+            &lakes,
         )
         .0
     } else {
@@ -613,20 +640,21 @@ fn finish_channels(
         - support_before;
     let mut sources = Vec::new();
     drainage::retain_sources(&mut sources, &topology.directions, &rivers);
-    incised_material += removed;
     let widths = river_widths::build(topology, &drainage, &rivers, settings);
     if river_banks::narrow(topology, &graph, elevations, &rivers, &widths, settings) > 0 {
         graph = SurfaceGraph::new(topology);
     }
-    let profile =
-        river_profile::with_widths(topology, elevations, &drainage, &rivers, settings, &widths);
-    let footprints = channels::Footprints::with_widths(
+    let profile = river_profile::with_lakes(
+        topology, elevations, &drainage, &rivers, settings, &widths, &lakes,
+    );
+    let footprints = channels::Footprints::with_lakes(
         topology,
         &rivers,
         &profile.levels,
         settings,
         0.0,
         &widths,
+        &lakes,
     )
     .with_waterfalls(&profile.waterfalls);
     drop(widths);
@@ -636,12 +664,14 @@ fn finish_channels(
     drop(rivers);
     for _ in 0..settings.river_refinement_passes {
         let mut selected = footprints.refinement_faces(topology, &graph, elevations);
+        refine_lake_edges(topology, &lakes, &mut selected);
         refine::retain_surface_faces(topology, elevations, &mut selected);
         if !selected.iter().any(|&selected| selected) {
             break;
         }
         refine::subdivide(topology, elevations, hardness, soil_depth, &selected, None)?;
         graph = SurfaceGraph::new(topology);
+        lakes.update_membership(&graph, elevations);
         refinement_vertices.push(topology.directions.len());
     }
     if settings.river_refinement_passes > 0 {
@@ -653,13 +683,23 @@ fn finish_channels(
             }
             refine::subdivide(topology, elevations, hardness, soil_depth, &selected, None)?;
             graph = SurfaceGraph::new(topology);
+            lakes.update_membership(&graph, elevations);
             refinement_vertices.push(topology.directions.len());
         }
     }
     // Snapshot radial heights for the original sea mask and the B comparison.
     let mut original = elevations.clone();
+    let shore = (!lakes.lakes.is_empty())
+        .then(|| {
+            let levels: Vec<_> = (0..original.len()).map(|i| lakes.lake_level(i)).collect();
+            LakeShore::new(topology, &original, &levels, |point| {
+                footprints.shore_pin_weight(point)
+            })
+        })
+        .flatten();
     let mut pre_carve_sea_proximity = sea_proximity::build(topology, &graph, &original);
     footprints.carve(topology, elevations, soil_depth);
+    respect_lake_shores(&lakes, shore.as_ref(), &original, elevations, soil_depth);
     let bank_supports = footprints.bank_supports(topology, &graph);
     let mut pins = footprints.bank_pins(topology, &graph, elevations);
     if settings.connect_seas {
@@ -670,25 +710,40 @@ fn finish_channels(
     }
     pins.lift(topology, &graph, &original, elevations, soil_depth);
     footprints.relax_bed(topology, &graph, elevations, soil_depth, &pins);
-    let protected = footprints.hydraulic_protection(topology);
+    respect_lake_shores(&lakes, shore.as_ref(), &original, elevations, soil_depth);
+    let mut protected = footprints.hydraulic_protection(topology);
+    for (i, protected) in protected.iter_mut().enumerate() {
+        *protected |=
+            lakes.lake_level(i).is_some() || shore.as_ref().is_some_and(|s| s.is_protected(i));
+    }
     pins.smooth_outline(topology, &protected);
     graph = SurfaceGraph::new(topology);
     pins.smooth_waterfall_approach(&graph, elevations, soil_depth);
+    respect_lake_shores(&lakes, shore.as_ref(), &original, elevations, soil_depth);
     // Outline smoothing and bank lifting alter geometry/saddles. Route rainfall
     // on that final terrain, then bind water to the repaired banks.
-    let (mut drainage, mut rivers, _) = drainage::carve_with_sources(
+    let mut drainage = drainage::route(&topology.directions, &graph, elevations);
+    if !lakes.connect(&graph, elevations, &mut drainage) {
+        return Err(PlanetError::InvalidTopology(
+            "refined lake spill cannot reach the sea",
+        ));
+    }
+    let (mut rivers, _) = drainage::repair_with_lakes(
         &topology.directions,
         &graph,
         elevations,
         soil_depth,
         &routing,
+        &mut drainage,
         &sources,
+        &lakes,
     );
     drainage::retain_sources(&mut sources, &topology.directions, &rivers);
     // Keep the extra face tessellation local, but smooth the complete river
     // and bank apron so no smoothing boundary remains at a waterfall lip/foot.
     // Hydraulic bounds and upstream lifts preserve the existing downhill paths.
     pins.relax_river_support(&graph, &drainage, elevations, soil_depth);
+    respect_lake_shores(&lakes, shore.as_ref(), &original, elevations, soil_depth);
     // Keep the hydraulic river order stable while the final wet outline and
     // bank grading settle. Waterfall shaping retains its original face run.
     let bank_stations = footprints.bank_stations(topology);
@@ -702,14 +757,19 @@ fn finish_channels(
     let mut bank_edges = Vec::new();
     loop {
         let previous = bank_edges.len();
-        bank_edges.extend(channels::Footprints::upstream_banks(
+        let edges = channels::Footprints::upstream_banks(
             topology,
             &pins,
             &original,
             elevations,
             &bank_stations,
             &bank_apron,
-        ));
+        );
+        bank_edges.extend(edges.into_iter().filter(|&(down, up)| {
+            [down, up].into_iter().all(|i| {
+                lakes.lake_level(i).is_none() && !shore.as_ref().is_some_and(|s| s.is_protected(i))
+            })
+        }));
         bank_edges.sort_unstable();
         bank_edges.dedup();
         if bank_edges.len() == previous {
@@ -723,7 +783,7 @@ fn finish_channels(
             }
             break;
         }
-        (drainage, rivers) = drainage::lift_banks_with_sources(
+        (drainage, rivers) = drainage::lift_banks_with_lakes(
             &topology.directions,
             &graph,
             elevations,
@@ -731,7 +791,9 @@ fn finish_channels(
             &bank_edges,
             &routing,
             &sources,
+            &lakes,
         )?;
+        respect_lake_shores(&lakes, shore.as_ref(), &original, elevations, soil_depth);
         drainage::retain_sources(&mut sources, &topology.directions, &rivers);
     }
     if pins
@@ -746,7 +808,7 @@ fn finish_channels(
     }
     let mut water_elevations = pins.into_water(topology, elevations);
     let previous_vertices = topology.directions.len();
-    let contacts = contact_banks::finish(
+    let contacts = contact_banks::finish_with_lakes(
         topology,
         contact_banks::Fields {
             heights: elevations,
@@ -762,6 +824,8 @@ fn finish_channels(
         drainage,
         rivers,
         &routing,
+        &mut lakes,
+        shore.as_ref(),
     )?;
     if topology.directions.len() != previous_vertices {
         refinement_vertices.push(topology.directions.len());
@@ -776,6 +840,38 @@ fn finish_channels(
     }
     drainage = contacts.drainage;
     rivers = contacts.rivers;
+    let shore_height = |i, target| {
+        shore
+            .as_ref()
+            .map_or(target, |shore| shore.clamp(i, target))
+    };
+    bank_apron::soften(
+        topology,
+        elevations,
+        soil_depth,
+        &contacts.surface,
+        bank_apron::Limits {
+            water: &mut water_elevations,
+            receivers: &drainage.receivers,
+            upstream_banks: &bank_edges,
+            shore_height: &shore_height,
+        },
+        |i| footprints.waterfall_protected(i),
+    );
+    if !lakes.lakes.is_empty() {
+        for lake in &lakes.lakes {
+            water_elevations[lake.outlet] = lake.level;
+        }
+        grade_submerged_lake_reaches(
+            &lakes,
+            shore.as_ref(),
+            &drainage,
+            &rivers,
+            &water_elevations,
+            elevations,
+            soil_depth,
+        );
+    }
     graph = SurfaceGraph::new(topology);
     let channel_depths: Vec<_> = original
         .iter()
@@ -787,7 +883,7 @@ fn finish_channels(
         .zip(elevations.iter())
         .map(|(before, after)| (after - before).max(0.0))
         .collect();
-    incised_material += channel_depths
+    let incised_material = channel_depths
         .iter()
         .zip(&graph.areas)
         .map(|(depth, area)| depth * area)
@@ -798,10 +894,16 @@ fn finish_channels(
             .zip(&graph.areas)
             .map(|(lift, area)| lift * area)
             .sum::<f64>();
-    let river_surface = contacts.surface;
+    let (river_surface, water_elevations) = if lakes.lakes.is_empty() {
+        (contacts.surface, water_elevations)
+    } else {
+        let lake_levels: Vec<_> = (0..elevations.len()).map(|i| lakes.lake_level(i)).collect();
+        water_mesh::build_with_lakes(topology, elevations, &water_elevations, &lake_levels)
+    };
     Ok(FinishedChannels {
         drainage,
         rivers,
+        lakes: lakes.lakes,
         channel_depths,
         bank_lifts,
         bank_added_material,
@@ -811,6 +913,93 @@ fn finish_channels(
         waterfalls: profile.waterfalls,
         incised_material,
     })
+}
+
+fn refine_lake_edges(mesh: &PlanetMesh, lakes: &Lakes, selected: &mut [bool]) {
+    if lakes.lakes.is_empty() {
+        return;
+    }
+    for (face, refine) in mesh.triangles.iter().zip(selected) {
+        let wet = face.map(|i| lakes.lake_level(i as usize).is_some());
+        *refine |= wet.iter().any(|&member| member) && wet.iter().any(|&member| !member);
+    }
+}
+
+fn grade_submerged_lake_reaches(
+    lakes: &Lakes,
+    shore: Option<&LakeShore>,
+    drainage: &Drainage,
+    rivers: &[RiverSegment],
+    water: &[f64],
+    heights: &mut [f64],
+    soil: &mut [f64],
+) {
+    let mut channel = vec![false; heights.len()];
+    let mut graded = vec![false; heights.len()];
+    for river in rivers {
+        channel[river.from] = true;
+    }
+    for &from in &drainage.order {
+        if !channel[from] {
+            continue;
+        }
+        let Some(to) = drainage.receivers[from] else {
+            continue;
+        };
+        if !(graded[to] || lakes.level(from).is_some() || lakes.lake_level(to).is_some())
+            || heights[from] > heights[to]
+        {
+            continue;
+        }
+        let downstream = lakes.lake_level(to).unwrap_or(water[to]);
+        let target = heights[to].next_up();
+        let pinned = shore.map_or(target, |shore| shore.clamp(from, target));
+        // A shallow spill can run over a submerged rise where it meets an
+        // existing lower lake. Leave a descending bed without raising dry
+        // banks or moving the final water surface.
+        if pinned >= target
+            && downstream > heights[to]
+            && water[from] + 1.0e-9 >= downstream
+            && target < water[from]
+        {
+            soil[from] += target - heights[from];
+            heights[from] = target;
+            graded[from] = true;
+        }
+    }
+}
+
+fn respect_lake_shores(
+    lakes: &Lakes,
+    shore: Option<&LakeShore>,
+    original: &[f64],
+    heights: &mut [f64],
+    soil: &mut [f64],
+) {
+    if lakes.lakes.is_empty() {
+        return;
+    }
+    for (i, height) in heights.iter_mut().enumerate() {
+        let target = if lakes.lake_level(i).is_some() {
+            original[i]
+        } else {
+            shore.map_or(*height, |shore| shore.clamp(i, *height))
+        };
+        if target.to_bits() != height.to_bits() {
+            soil[i] = (soil[i] + (target - *height)).max(0.0);
+            *height = target;
+        }
+    }
+    // A shallow inland spill can be deeper than its height above sea. Keep
+    // its incised bed inland so routing cannot turn it into an ocean root.
+    for lake in &lakes.lakes {
+        let height = &mut heights[lake.outlet];
+        let floor = 0.0_f64.next_up();
+        if *height < floor {
+            soil[lake.outlet] += floor - *height;
+            *height = floor;
+        }
+    }
 }
 
 fn normals(mesh: &PlanetMesh, elevations: &[f64]) -> Vec<DVec3> {

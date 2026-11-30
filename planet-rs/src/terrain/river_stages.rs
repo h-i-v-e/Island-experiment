@@ -6,7 +6,7 @@ use super::{
     channels::Footprints,
     drainage, erosion,
     graph::{SurfaceGraph, arc},
-    river_widths,
+    lakes, river_widths,
 };
 use crate::{DVec3, PlanetMesh};
 
@@ -69,6 +69,18 @@ pub(super) fn carve_with_sources(
         return Budget::default();
     }
     let mut drainage = drainage::route(&mesh.directions, graph, heights);
+    let natural_rivers = drainage::select_rivers(
+        &mesh.directions,
+        graph,
+        heights,
+        &drainage,
+        settings,
+        sources,
+    );
+    let mut lakes = lakes::detect(mesh, graph, heights, &drainage, &natural_rivers);
+    if !lakes.connect(graph, heights, &mut drainage) {
+        lakes = lakes::Lakes::default();
+    }
     let ceilings: Vec<_> = heights
         .iter()
         .enumerate()
@@ -82,7 +94,7 @@ pub(super) fn carve_with_sources(
         .collect();
     // Basin support is imported fill, like final banks, never sediment created
     // by cutting every downstream saddle down to the lowest tributary.
-    let (rivers, mut conditioned) = drainage::repair_with_sources(
+    let (rivers, mut conditioned) = drainage::repair_with_lakes(
         &mesh.directions,
         graph,
         heights,
@@ -90,22 +102,31 @@ pub(super) fn carve_with_sources(
         settings,
         &mut drainage,
         sources,
+        &lakes,
     );
     drainage::retain_sources(sources, &mesh.directions, &rivers);
     let mut sediment = vec![0.0; heights.len()];
-    let mut protected = vec![false; heights.len()];
+    let mut protected: Vec<_> = (0..heights.len())
+        .map(|i| lakes.lake_level(i).is_some())
+        .collect();
     let widths = river_widths::build(mesh, &drainage, &rivers, settings);
     let threshold = settings.river_catchment * std::f64::consts::TAU * 2.0;
     let levels: Vec<_> = heights
         .iter()
         .zip(&drainage.catchment)
-        .map(|(&h, &q)| {
+        .enumerate()
+        .map(|(i, (&h, &q))| {
             let depth = settings.river_depth * (q / threshold).sqrt().clamp(1.0, 3.0).sqrt();
-            (h - depth * 0.35).max(0.0)
+            lakes
+                .level(i)
+                .unwrap_or_else(|| (h - depth * 0.35).max(0.0))
         })
         .collect();
-    let footprints = Footprints::with_widths(mesh, &rivers, &levels, settings, 0.0, &widths);
+    let footprints = Footprints::with_lakes(mesh, &rivers, &levels, settings, 0.0, &widths, &lakes);
     for (i, height) in heights.iter_mut().enumerate() {
+        if protected[i] {
+            continue;
+        }
         let (target, core) = footprints.bed_target(mesh.directions[i], *height);
         let fill = (target - *height).max(0.0);
         *height += fill;
@@ -121,7 +142,7 @@ pub(super) fn carve_with_sources(
     }
     drop(footprints);
     drop(widths);
-    let (rivers, added) = drainage::repair_with_sources(
+    let (rivers, added) = drainage::repair_with_lakes(
         &mesh.directions,
         graph,
         heights,
@@ -129,6 +150,7 @@ pub(super) fn carve_with_sources(
         settings,
         &mut drainage,
         sources,
+        &lakes,
     );
     drainage::retain_sources(sources, &mesh.directions, &rivers);
     conditioned += added;

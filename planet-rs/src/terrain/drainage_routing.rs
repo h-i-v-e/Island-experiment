@@ -147,6 +147,10 @@ fn connect_basins(
 /// Derive accumulation order from the final receiver forest, rather than from
 /// flood settlement: reversed spill chains can have a different terrain order.
 pub(super) fn parent_order(receivers: &[Option<usize>]) -> Vec<usize> {
+    try_parent_order(receivers).expect("basin outlets must form a forest")
+}
+
+pub(in crate::terrain) fn try_parent_order(receivers: &[Option<usize>]) -> Option<Vec<usize>> {
     let mut incoming = vec![0_usize; receivers.len()];
     for &target in receivers.iter().flatten() {
         incoming[target] += 1;
@@ -167,13 +171,11 @@ pub(super) fn parent_order(receivers: &[Option<usize>]) -> Vec<usize> {
             }
         }
     }
-    debug_assert_eq!(
-        order.len(),
-        receivers.len(),
-        "basin outlets must form a forest"
-    );
+    if order.len() != receivers.len() {
+        return None;
+    }
     order.reverse();
-    order
+    Some(order)
 }
 
 #[cfg(test)]

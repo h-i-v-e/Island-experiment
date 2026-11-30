@@ -1,6 +1,6 @@
 //! Join touching channel cores through safe existing surface edges before
 //! profiles freeze. Spatial proximity alone never paints a cross-bank ramp.
-use super::{Drainage, RiverSegment, SurfaceGraph, TerrainOptions, arc};
+use super::{Drainage, Lakes, RiverSegment, SurfaceGraph, TerrainOptions, arc};
 use crate::{
     DVec3,
     terrain::{feature_index::FeatureIndex, river_widths},
@@ -83,6 +83,7 @@ struct Planner<'a> {
     heights: &'a [f64],
     receivers: &'a mut [Option<usize>],
     plan: &'a mut ContactPlan,
+    lakes: &'a Lakes,
     grades: Vec<f64>,
     widths: Vec<f64>,
     offsets: Vec<f64>,
@@ -94,6 +95,7 @@ struct Planner<'a> {
     registered: Vec<Option<usize>>,
 }
 
+#[cfg(test)]
 pub(super) fn join(
     directions: &[DVec3],
     graph: &SurfaceGraph,
@@ -102,6 +104,29 @@ pub(super) fn join(
     drainage: &mut Drainage,
     rivers: &[RiverSegment],
     plan: &mut ContactPlan,
+) -> usize {
+    join_with_lakes(
+        directions,
+        graph,
+        heights,
+        options,
+        drainage,
+        rivers,
+        plan,
+        &Lakes::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn join_with_lakes(
+    directions: &[DVec3],
+    graph: &SurfaceGraph,
+    heights: &[f64],
+    options: &TerrainOptions,
+    drainage: &mut Drainage,
+    rivers: &[RiverSegment],
+    plan: &mut ContactPlan,
+    lakes: &Lakes,
 ) -> usize {
     if rivers.is_empty() {
         return 0;
@@ -118,10 +143,17 @@ pub(super) fn join(
     let mut grades: Vec<_> = heights
         .iter()
         .zip(&offsets)
-        .map(|(&h, &offset)| (h - offset).max(0.0))
+        .enumerate()
+        .map(|(vertex, (&height, &offset))| {
+            lakes
+                .level(vertex)
+                .unwrap_or_else(|| (height - offset).max(0.0))
+        })
         .collect();
     for &i in &drainage.order {
-        if let Some(to) = drainage.receivers[i] {
+        if lakes.level(i).is_none()
+            && let Some(to) = drainage.receivers[i]
+        {
             grades[i] = grades[i].max(grades[to]);
         }
     }
@@ -151,6 +183,7 @@ pub(super) fn join(
         heights,
         receivers: &mut drainage.receivers,
         plan,
+        lakes,
         grades,
         widths,
         offsets,
@@ -187,7 +220,7 @@ impl Planner<'_> {
         let mut current = source;
         let mut joined = false;
         while self.owner[current] == UNOWNED {
-            if self.receivers[current].is_none() {
+            if self.receivers[current].is_none() || self.lakes.basin(current).is_some() {
                 break;
             }
             self.owner[current] = branch;
@@ -222,6 +255,7 @@ impl Planner<'_> {
     fn set_receiver(&mut self, from: usize, to: usize) {
         if self.receivers[from] != Some(to) {
             debug_assert!(self.plan.allows(from, to));
+            debug_assert!(self.dry_contact(from, to));
             self.receivers[from] = Some(to);
             self.plan.accepted[from] = Some(to);
         }
@@ -231,7 +265,7 @@ impl Planner<'_> {
         let Some(to) = self.receivers[from] else {
             return;
         };
-        if self.registered[from] == Some(to) {
+        if self.registered[from] == Some(to) || !self.dry_contact(from, to) {
             return;
         }
         if self.grades[from] <= 0.0 || self.grades[to] <= 0.0 {
@@ -287,6 +321,9 @@ impl Planner<'_> {
             let q = core[cursor];
             cursor += 1;
             for p in std::iter::once(q).chain(self.graph.neighbours[q].iter().copied()) {
+                if self.lakes.level(p).is_some() {
+                    continue;
+                }
                 for &id in self.index.at(self.directions[p]) {
                     let segment = self.segments[id];
                     if self.valid_segment(segment, branch) {
@@ -305,6 +342,7 @@ impl Planner<'_> {
             for &next in &self.graph.neighbours[q] {
                 if self.search.stamp[next] != serial
                     && self.receivers[next].is_some()
+                    && self.lakes.level(next).is_none()
                     && arc(point, self.directions[next]) <= self.widths[current]
                 {
                     self.search.stamp[next] = serial;
@@ -318,7 +356,9 @@ impl Planner<'_> {
     }
 
     fn contact(&mut self, current: usize, branch: usize) -> Option<Contact> {
-        if self.grades[current] <= 0.0 {
+        if self.grades[current] <= 0.0
+            || self.receivers[current].is_none_or(|next| !self.dry_contact(current, next))
+        {
             return None;
         }
         let point = self.directions[current];
@@ -402,11 +442,17 @@ impl Planner<'_> {
     }
 
     fn route_cost(&self, start: usize) -> (f64, f64) {
-        let mut head = self.heights[start].max(0.0);
+        let level = |vertex: usize| {
+            self.lakes
+                .level(vertex)
+                .unwrap_or(0.0)
+                .max(self.heights[vertex])
+        };
+        let mut head = level(start);
         let mut distance = 0.0;
         let mut current = start;
         while let Some(next) = self.receivers[current] {
-            head = head.max(self.heights[next]);
+            head = head.max(level(next));
             distance += arc(self.directions[current], self.directions[next]);
             current = next;
         }
@@ -431,7 +477,9 @@ impl Planner<'_> {
 
     fn grade_path(&mut self, path: &[usize]) {
         for &vertex in path.iter().rev() {
-            if let Some(next) = self.receivers[vertex] {
+            if self.lakes.level(vertex).is_none()
+                && let Some(next) = self.receivers[vertex]
+            {
                 self.grades[vertex] =
                     (self.heights[vertex] - self.offsets[vertex]).max(self.grades[next]);
             }
@@ -446,13 +494,16 @@ impl Planner<'_> {
         self.search.serial += 1;
         let serial = self.search.serial;
         while let Some(vertex) = current {
+            if self.lakes.basin(vertex).is_some() {
+                break;
+            }
             self.search.stamp[vertex] = serial;
             suffix.push(vertex);
             current = self.receivers[vertex];
         }
         let mut abandoned = self.receivers[donor];
         while let Some(vertex) = abandoned {
-            if self.search.stamp[vertex] == serial {
+            if self.search.stamp[vertex] == serial || self.lakes.basin(vertex).is_some() {
                 break;
             }
             if self.owner[vertex] == priority {
@@ -473,6 +524,10 @@ impl Planner<'_> {
         }
     }
 
+    fn dry_contact(&self, from: usize, to: usize) -> bool {
+        self.lakes.level(from).is_none() && self.lakes.level(to).is_none()
+    }
+
     fn edge_is_land(&self, from: usize, to: usize) -> bool {
         let a = self.directions[from] * (1.0 + self.heights[from]);
         let b = self.directions[to] * (1.0 + self.heights[to]);
@@ -488,6 +543,9 @@ impl Planner<'_> {
         branch: usize,
         limit: f64,
     ) -> Option<Vec<usize>> {
+        if self.receivers[from].is_none_or(|next| !self.dry_contact(from, next)) {
+            return None;
+        }
         let search = &mut self.search;
         search.serial += 1;
         search.queue.clear();
@@ -515,10 +573,13 @@ impl Planner<'_> {
                 return Some(path);
             }
             for &j in &self.graph.neighbours[i] {
-                if !self.plan.allows(i, j) {
+                if !self.plan.allows(i, j) || !self.dry_contact(i, j) {
                     continue;
                 }
-                if j != target && (self.owner[j] != UNOWNED || self.receivers[j].is_none()) {
+                if j != target
+                    && (self.owner[j] != UNOWNED
+                        || self.receivers[j].is_none_or(|next| !self.dry_contact(j, next)))
+                {
                     continue;
                 }
                 if (j != target && self.owner[j] == branch)

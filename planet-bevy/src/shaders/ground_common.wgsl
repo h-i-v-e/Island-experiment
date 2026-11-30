@@ -46,7 +46,7 @@ const SNOW = vec3<f32>(0.638283, 0.673860, 0.620916);
 struct GroundNoise { broad: vec3<f32>, large: vec3<f32>, grain: vec3<f32>, detail: vec3<f32> }
 struct Coverage {
     noise: GroundNoise, rock: f32, river: f32, beach: f32,
-    forest: f32, stones: f32, grass: f32, snow: f32, coastal: f32,
+    forest: f32, stones: f32, grass: f32, snow: f32, coastal: f32, top_projection: f32,
 }
 struct GroundSurface { colour: vec3<f32>, normal: vec3<f32>, occlusion: f32, wet: f32 }
 struct Projection {
@@ -76,19 +76,27 @@ fn coherent_mask(source: f32, noise: f32, strength: f32, width: f32) -> f32 {
 fn build_coverage(p: vec3<f32>, up_dot: f32, elevation: f32, material: vec4<f32>) -> Coverage {
     var c: Coverage;
     c.noise = ground_noise(p);
+    let water_face = material.a > 1.5;
+    let coastal_material = material.a - select(0.0, 2.0, water_face);
     let slope = 1.0 - clamp(up_dot, 0.0, 1.0);
     let hardness = clamp(material.r, 0.0, 1.0);
     let cover = clamp(material.g, 0.0, 1.0);
-    let cliff_variation = clamp(c.noise.broad.r * 0.65 + c.noise.large.g * 0.35, -1.0, 1.0);
-    var cliff = antialiased_mask(0.55 - (up_dot - cliff_variation * 0.30));
+    let dirt_patch = dot(c.noise.grain.rg, vec2<f32>(0.65, 0.35));
+    let coherent_noise = mix(c.noise.broad.r, c.noise.large.r, 0.25);
+    let cutoff_noise = clamp(0.5 + 0.5 * coherent_noise + (dirt_patch - 0.5) * 0.30, 0.0, 1.0);
+    // Vary the dirt-to-stone midpoint between 30 and 45 degrees.
+    let slope_distance = up_dot - mix(0.8660, 0.7071, cutoff_noise);
+    let slope_width = max(0.035, 0.5 * fwidth(slope_distance));
+    let slope_dirt = smoothstep(-slope_width, slope_width, slope_distance);
+    c.top_projection = smoothstep(0.0, 0.30, slope_dirt);
     let forced_noise = clamp((c.noise.grain.b * 2.0 - 1.0) * 0.35 + c.noise.detail.r * 0.65, -1.0, 1.0);
     let forced = smoothstep(clamp(0.8 + forced_noise * 0.15, 0.0, 1.0), 1.0, hardness);
     let geology = clamp(slope * mix(1.3, 3.0, hardness), 0.0, 1.0);
-    let geology_distance = dot(c.noise.grain.rg, vec2<f32>(0.65, 0.35)) - (1.0 - geology);
+    let geology_distance = dirt_patch - (1.0 - geology);
     let geology_width = max(0.20, fwidth(geology_distance));
     let geology_rock = smoothstep(-geology_width, geology_width, geology_distance) * smoothstep(0.0, 0.20, geology);
     c.river = coherent_mask(material.b, clamp(dot(c.noise.broad, vec3<f32>(0.577, -0.577, 0.577)), -1.0, 1.0), 0.20, 0.20);
-    let sand_richness = cover * material.a * (1.0 - smoothstep(2.0, 4.0, elevation)) * (1.0 - c.river);
+    let sand_richness = cover * coastal_material * (1.0 - smoothstep(2.0, 4.0, elevation)) * (1.0 - c.river);
     // A 3D periodic field wraps the same patch rules around every hemisphere.
     let patches = volume_noise(p / 32.0);
     let sand_patch = dot(patches.rg, vec2<f32>(0.40, 0.60));
@@ -96,10 +104,10 @@ fn build_coverage(p: vec3<f32>, up_dot: f32, elevation: f32, material: vec4<f32>
     let beach_distance = sand_patch - (1.0 - sand_richness) + beach_noise * 0.18;
     let beach_width = max(0.18, fwidth(beach_distance));
     c.beach = smoothstep(-beach_width, beach_width, beach_distance) * step(0.0001, sand_richness);
-    c.beach = max(c.beach, step(elevation, 0.0) * material.a * (1.0 - c.river));
+    c.beach = max(c.beach, step(elevation, 0.0) * coastal_material * (1.0 - c.river));
     let boundary = clamp(c.noise.broad.b * 0.55 + c.noise.large.b * 0.45, -1.0, 1.0);
     c.rock = max(max(geology_rock, forced) * (1.0 - cover),
-        max(cliff, c.beach * antialiased_mask(slope - (0.10 + boundary * 0.18 * 0.25))));
+        max(1.0 - slope_dirt, c.beach * antialiased_mask(slope - (0.10 + boundary * 0.18 * 0.25))));
     let direction=normalize(p);
     let forest_uv=vec2<f32>(atan2(direction.z,direction.x)/6.2831853+0.5,
         clamp(asin(clamp(direction.y,-1.0,1.0))/3.14159265+0.5,0.0009765625,0.9990234375));
@@ -113,18 +121,14 @@ fn build_coverage(p: vec3<f32>, up_dot: f32, elevation: f32, material: vec4<f32>
     let bare_threshold = 0.41 * (1.0 - smoothstep(0.0, 0.35, cover));
     let grass_distance = dot(patches.rg, vec2<f32>(0.65, 0.35)) - bare_threshold;
     let grass_width = max(0.05, fwidth(grass_distance));
-    c.grass = smoothstep(-grass_width, grass_width, grass_distance) * step(0.0, elevation);
+    c.grass = smoothstep(-grass_width, grass_width, grass_distance) * step(0.0, elevation)
+        * slope_dirt * select(1.0, 0.0, water_face);
     let snow_line = weather_snow_line(p, ground.snow_line);
-    c.snow = antialiased_mask(elevation - (snow_line + c.noise.large.r * 18.0 + c.noise.broad.g * 2.5)) * (1.0 - cliff) * step(0.0, elevation);
+    c.snow = antialiased_mask(elevation - (snow_line + c.noise.large.r * 18.0 + c.noise.broad.g * 2.5)) * c.top_projection * step(0.0, elevation);
     c.forest*=1.0-c.snow;
     c.coastal = clamp(c.noise.detail.g * 0.65 + (c.noise.grain.r * 2.0 - 1.0) * 0.35, -1.0, 1.0);
-    // Unity's 37–45 degree shoulder converges to exclusive procedural stone.
-    let progress = 1.0 - smoothstep(cos(radians(45.0)), cos(radians(37.0)), clamp(up_dot, 0.0, 1.0));
-    let steep = smoothstep(0.0, 1.0, clamp(progress + cliff_variation * 0.30 * 4.0 * progress * (1.0 - progress), 0.0, 1.0));
-    c.rock = max(c.rock, steep);
-    c.river *= 1.0 - steep; c.beach *= 1.0 - steep;
-    c.forest *= 1.0 - steep; c.stones *= 1.0 - steep;
-    c.grass *= 1.0 - steep; c.snow *= 1.0 - steep;
+    c.river *= c.top_projection; c.beach *= c.top_projection;
+    c.forest *= c.top_projection; c.stones *= c.top_projection;
     return c;
 }
 
@@ -146,10 +150,9 @@ fn layer_gradient(p: vec3<f32>, layer: i32, projection: Projection) -> vec3<f32>
     let detail = textureSampleLevel(ground_normal, ground_sampler, mapping.uv / size, layer, lod).xyz * 2.0 - 1.0;
     return (mapping.du * detail.x + mapping.dv * detail.y) / max(detail.z, 0.2);
 }
-fn top_texture_weight(up: f32, noise: f32) -> f32 {
-    let gate = smoothstep(cos(radians(45.0)), cos(radians(37.0)), up);
+fn top_texture_weight(top_projection: f32, up: f32, noise: f32) -> f32 {
     let preference = smoothstep(cos(radians(37.0)), 1.0, up);
-    return min(gate, smoothstep(-0.22, 0.22, noise + mix(-0.10, 0.25, preference)));
+    return min(top_projection, smoothstep(-0.22, 0.22, noise + mix(-0.10, 0.25, preference)));
 }
 fn height_weights(candidates: array<f32, 6>, heights: array<f32, 6>) -> array<f32, 6> {
     var scores: array<f32, 6>; var peak = -1.0;
@@ -207,10 +210,9 @@ fn perturb(normal: vec3<f32>, detail: vec3<f32>, strength: f32) -> vec3<f32> {
     return normalize(normal + (detail - normal * dot(detail, normal)) * strength);
 }
 
-fn shade_ground(p: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, material: vec4<f32>, footprint: f32, distance: f32) -> GroundSurface {
+fn shade_ground(p: vec3<f32>, normal: vec3<f32>, up_dot: f32, view: vec3<f32>, material: vec4<f32>, footprint: f32, distance: f32) -> GroundSurface {
     let up = normalize(p);
     let elevation = length(p) - ground.radius;
-    let up_dot = clamp(dot(normal, up), 0.0, 1.0);
     let c = build_coverage(p, up_dot, elevation, material);
     let n = c.noise;
     let projection = ground_projection(p, footprint);
@@ -226,7 +228,7 @@ fn shade_ground(p: vec3<f32>, normal: vec3<f32>, view: vec3<f32>, material: vec4
         n.large.b * 0.20 + n.broad.r * 0.25 + (n.grain.b * 2.0 - 1.0) * 0.55);
     var gates: array<f32, 6>; var heights: array<f32, 6>;
     for (var i = 0; i < 6; i += 1) {
-        gates[i] = top_texture_weight(up_dot, clamp(patch_noise[i], -1.0, 1.0));
+        gates[i] = top_texture_weight(c.top_projection, up_dot, clamp(patch_noise[i], -1.0, 1.0));
         if i != 3 && i != 5 { gates[i] *= overlay; }
         heights[i] = 0.5;
         if candidates[i] > 0.001 {

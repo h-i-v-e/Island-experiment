@@ -1,7 +1,7 @@
 use super::*;
 use crate::terrain::{
-    drainage::{connect_contacts, repair_with_sources, route},
-    river_profile,
+    drainage::{connect_contacts, connect_contacts_with_lakes, repair_with_sources, route},
+    lakes, river_profile,
 };
 
 fn parallel() -> (Vec<DVec3>, SurfaceGraph, Vec<f64>, TerrainOptions) {
@@ -245,6 +245,61 @@ fn higher_main_captures_the_lower_touching_channel_without_lowering_its_upstream
 }
 
 #[test]
+fn dry_contacts_remain_enabled_around_a_lake_and_preserve_its_inlet_and_spill() {
+    let (mut directions, mut graph, mut heights, settings, mut drainage) = supplied_parallel();
+    directions.extend(
+        [(0.07, 0.0), (0.09, 0.0), (0.11, 0.0), (0.09, 0.024)]
+            .map(|(x, y)| DVec3::new(x, y, 1.0).normalize()),
+    );
+    graph.neighbours[0].push(7);
+    graph
+        .neighbours
+        .extend([vec![0, 8, 10], vec![7, 9, 10], vec![8, 10], vec![7, 8, 9]]);
+    graph.areas.extend([0.08; 4]);
+    heights.extend([0.04, 0.01, 0.02, 0.065]);
+    drainage
+        .receivers
+        .extend([Some(0), Some(7), Some(8), Some(9)]);
+    drainage.order.extend(7..11);
+    drainage.catchment.resize(11, 0.0);
+    drainage.accumulate(&graph, &heights);
+    let natural = selected(&directions, &graph, &heights, &drainage, &settings);
+    let mesh = crate::PlanetMesh {
+        directions,
+        triangles: vec![[7, 8, 10], [8, 9, 10]],
+        radius: 2000.0,
+    };
+    let lakes = lakes::detect(&mesh, &graph, &heights, &drainage, &natural);
+    assert_eq!(lakes.lakes.len(), 1);
+    assert!(lakes.connect(&graph, &heights, &mut drainage));
+    let rivers = super::super::river_sources::select_with_lakes(
+        &mesh.directions,
+        &graph,
+        &heights,
+        &drainage,
+        &settings,
+        &[],
+        &lakes,
+    );
+
+    assert!(connect_contacts_with_lakes(
+        &mesh.directions,
+        &graph,
+        &heights,
+        &settings,
+        &mut drainage,
+        &rivers,
+        &lakes,
+    ));
+    assert_eq!(drainage.receivers[2], Some(5));
+    assert_eq!(
+        drainage.receivers[7..],
+        [Some(0), Some(7), Some(8), Some(9)]
+    );
+    assert_sea_forest(&drainage, &graph, &heights);
+}
+
+#[test]
 fn a_true_three_edge_contact_uses_each_land_connector_and_conserves_flow() {
     let (mut directions, mut graph, mut heights, settings, mut drainage) = supplied_parallel();
     graph.neighbours[2].retain(|&v| v != 5);
@@ -385,6 +440,10 @@ fn planner<'a>(
     receivers: &'a mut [Option<usize>],
     plan: &'a mut ContactPlan,
 ) -> Planner<'a> {
+    static NO_LAKES: Lakes = Lakes {
+        lakes: Vec::new(),
+        vertex_lake: Vec::new(),
+    };
     let count = directions.len();
     Planner {
         directions,
@@ -392,6 +451,7 @@ fn planner<'a>(
         heights,
         receivers,
         plan,
+        lakes: &NO_LAKES,
         grades: heights.to_vec(),
         widths: vec![0.001; count],
         offsets: vec![0.; count],

@@ -4,6 +4,7 @@
 use super::{
     RiverSegment, TerrainOptions,
     graph::{SurfaceGraph, arc},
+    lakes::Lakes,
 };
 use crate::{DVec3, PlanetError};
 use std::{
@@ -54,7 +55,9 @@ impl PartialOrd for State {
 
 #[path = "drainage_routing.rs"]
 mod routing;
+pub(super) use river_sources::select as select_rivers;
 pub(super) use routing::route;
+pub(super) use routing::try_parent_order;
 
 fn prefer_downhill(
     directions: &[DVec3],
@@ -63,19 +66,25 @@ fn prefer_downhill(
     ranks: &[usize],
     order: &[usize],
     receivers: &mut [Option<usize>],
+    lakes: &Lakes,
 ) {
     // Prefer the steepest already-connected downhill neighbour where there is
     // one. The flood parent supplies a deterministic route out of a dry pit.
     for &i in order {
-        if heights[i] < 0.0 {
+        if heights[i] < 0.0 || lakes.basin(i).is_some() {
             continue;
         }
         let natural = graph.neighbours[i]
             .iter()
             .copied()
-            .filter(|&j| ranks[j] < ranks[i] && heights[j] < heights[i])
+            .filter(|&j| {
+                ranks[j] < ranks[i] && lakes.lake_level(j).unwrap_or(heights[j]) < heights[i]
+            })
             .max_by(|&a, &b| {
-                let slope = |j| (heights[i] - heights[j]) / arc(directions[i], directions[j]);
+                let slope = |j| {
+                    (heights[i] - lakes.lake_level(j).unwrap_or(heights[j]))
+                        / arc(directions[i], directions[j])
+                };
                 slope(a).total_cmp(&slope(b)).then_with(|| b.cmp(&a))
             });
         if natural.is_some() {
@@ -85,6 +94,18 @@ fn prefer_downhill(
 }
 
 impl Drainage {
+    pub(super) fn replace_receivers(
+        &mut self,
+        receivers: Vec<Option<usize>>,
+        order: Vec<usize>,
+        graph: &SurfaceGraph,
+        heights: &[f64],
+    ) {
+        self.receivers = receivers;
+        self.order = order;
+        self.accumulate(graph, heights);
+    }
+
     fn accumulate(&mut self, graph: &SurfaceGraph, heights: &[f64]) {
         for (i, catchment) in self.catchment.iter_mut().enumerate() {
             *catchment = if self.receivers[i].is_some() || heights[i] >= 0.0 {
@@ -125,6 +146,7 @@ pub(super) fn lift_banks(
     )
 }
 
+#[cfg(test)]
 pub(super) fn lift_banks_with_sources(
     directions: &[DVec3],
     graph: &SurfaceGraph,
@@ -134,10 +156,36 @@ pub(super) fn lift_banks_with_sources(
     options: &TerrainOptions,
     inherited_sources: &[DVec3],
 ) -> Result<(Drainage, Vec<RiverSegment>), PlanetError> {
+    lift_banks_with_lakes(
+        directions,
+        graph,
+        heights,
+        soil,
+        upstream_banks,
+        options,
+        inherited_sources,
+        &Lakes::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub(super) fn lift_banks_with_lakes(
+    directions: &[DVec3],
+    graph: &SurfaceGraph,
+    heights: &mut [f64],
+    soil: &mut [f64],
+    upstream_banks: &[(usize, usize)],
+    options: &TerrainOptions,
+    inherited_sources: &[DVec3],
+    lakes: &Lakes,
+) -> Result<(Drainage, Vec<RiverSegment>), PlanetError> {
     let count = heights.len();
     let mut upstream = HashMap::<usize, Vec<usize>>::new();
     let mut pending = vec![0_usize; count];
     for &(down, up) in upstream_banks {
+        if lakes.lake_level(down).is_some() || lakes.level(up).is_some() {
+            continue;
+        }
         upstream.entry(down).or_default().push(up);
         pending[up] += 1;
     }
@@ -149,7 +197,7 @@ pub(super) fn lift_banks_with_sources(
     let mut order = Vec::with_capacity(count);
     let mut queue = BinaryHeap::new();
     for (vertex, &height) in heights.iter().enumerate() {
-        if height < 0.0 {
+        if height < 0.0 && lakes.level(vertex).is_none() {
             queue.push(State {
                 spill: height,
                 distance: 0.0,
@@ -164,13 +212,30 @@ pub(super) fn lift_banks_with_sources(
         }
         ranks[i] = order.len();
         order.push(i);
-        soil[i] += state.spill - heights[i];
-        heights[i] = state.spill;
+        let fixed = lakes.level(i);
+        let height = fixed.unwrap_or(state.spill);
+        if height < state.spill {
+            return Err(PlanetError::InvalidTopology(
+                "river bank grading raised a lake spill",
+            ));
+        }
+        if fixed.is_none() {
+            soil[i] += height - heights[i];
+            heights[i] = height;
+        }
         for &j in &graph.neighbours[i] {
-            if ranks[j] != usize::MAX || heights[j] < 0.0 {
+            let target_fixed = lakes.level(j);
+            if ranks[j] != usize::MAX
+                || (heights[j] < 0.0 && target_fixed.is_none())
+                || !lakes.permits_receiver(j, i)
+            {
                 continue;
             }
-            let floor = heights[i].next_up();
+            let floor = if target_fixed.is_some() {
+                height
+            } else {
+                height.next_up()
+            };
             let distance = state.distance + arc(directions[i], directions[j]);
             if floor < candidates[j]
                 || (floor.total_cmp(&candidates[j]).is_eq() && distance < distances[j])
@@ -180,7 +245,7 @@ pub(super) fn lift_banks_with_sources(
                 receivers[j] = Some(i);
                 if pending[j] == 0 {
                     queue.push(State {
-                        spill: heights[j].max(floors[j]).max(floor),
+                        spill: target_fixed.unwrap_or(heights[j]).max(floors[j]).max(floor),
                         distance,
                         vertex: j,
                     });
@@ -188,7 +253,7 @@ pub(super) fn lift_banks_with_sources(
             }
         }
         for &j in upstream.get(&i).into_iter().flatten() {
-            floors[j] = floors[j].max(heights[i]);
+            floors[j] = floors[j].max(height);
             pending[j] -= 1;
             if pending[j] == 0 && candidates[j].is_finite() {
                 queue.push(State {
@@ -204,20 +269,34 @@ pub(super) fn lift_banks_with_sources(
             "river bank order cannot reach sea",
         ));
     }
-    prefer_downhill(directions, graph, heights, &ranks, &order, &mut receivers);
+    prefer_downhill(
+        directions,
+        graph,
+        heights,
+        &ranks,
+        &order,
+        &mut receivers,
+        lakes,
+    );
     let mut drainage = Drainage {
         receivers,
         catchment: vec![0.0; count],
         order,
     };
+    if !lakes.connect(graph, heights, &mut drainage) {
+        return Err(PlanetError::InvalidTopology(
+            "finished lake spill cannot reach the sea",
+        ));
+    }
     drainage.accumulate(graph, heights);
-    let rivers = river_sources::select(
+    let rivers = river_sources::select_with_lakes(
         directions,
         graph,
         heights,
         &drainage,
         options,
         inherited_sources,
+        lakes,
     );
     Ok((drainage, rivers))
 }
@@ -233,6 +312,7 @@ pub(super) fn carve(
     carve_with_sources(directions, graph, heights, soil, options, &[])
 }
 
+#[cfg(test)]
 pub(super) fn carve_with_sources(
     directions: &[DVec3],
     graph: &SurfaceGraph,
@@ -287,6 +367,7 @@ pub(super) fn repair(
 /// real catchments and tapered widths; it never adds painted branch rainfall.
 /// An established donor must improve its immutable downstream spill head, or
 /// shorten a route at equal head. Incidental connector runoff is recomputed.
+#[cfg(test)]
 pub(super) fn connect_contacts(
     directions: &[DVec3],
     graph: &SurfaceGraph,
@@ -295,17 +376,81 @@ pub(super) fn connect_contacts(
     drainage: &mut Drainage,
     rivers: &[RiverSegment],
 ) -> bool {
+    connect_contacts_with_lakes(
+        directions,
+        graph,
+        heights,
+        options,
+        drainage,
+        rivers,
+        &Lakes::default(),
+    )
+}
+
+pub(super) fn connect_contacts_with_lakes(
+    directions: &[DVec3],
+    graph: &SurfaceGraph,
+    heights: &[f64],
+    options: &TerrainOptions,
+    drainage: &mut Drainage,
+    rivers: &[RiverSegment],
+    lakes: &Lakes,
+) -> bool {
+    if lakes.lakes.is_empty() {
+        return resolve_contacts(directions, graph, heights, options, drainage, rivers, lakes);
+    }
+    // A dry capture can reroute the tail after a spill. Stage all contacts
+    // until the complete lake receiver forest has been recertified.
+    let mut staged = Drainage {
+        receivers: drainage.receivers.clone(),
+        catchment: drainage.catchment.clone(),
+        order: drainage.order.clone(),
+    };
+    if !resolve_contacts(
+        directions,
+        graph,
+        heights,
+        options,
+        &mut staged,
+        rivers,
+        lakes,
+    ) || !lakes.connect(graph, heights, &mut staged)
+        || staged.receivers == drainage.receivers
+    {
+        return false;
+    }
+    *drainage = staged;
+    true
+}
+
+fn resolve_contacts(
+    directions: &[DVec3],
+    graph: &SurfaceGraph,
+    heights: &[f64],
+    options: &TerrainOptions,
+    drainage: &mut Drainage,
+    rivers: &[RiverSegment],
+    lakes: &Lakes,
+) -> bool {
     let mut plan = river_contacts::ContactPlan::new(heights.len());
     let mut selected = rivers.to_vec();
     let mut changed = false;
-    while river_contacts::join(
-        directions, graph, heights, options, drainage, &selected, &mut plan,
+    while river_contacts::join_with_lakes(
+        directions, graph, heights, options, drainage, &selected, &mut plan, lakes,
     ) > 0
     {
         changed = true;
         drainage.order = routing::parent_order(&drainage.receivers);
         drainage.accumulate(graph, heights);
-        selected = river_sources::select(directions, graph, heights, drainage, options, &[]);
+        selected = river_sources::select_with_lakes(
+            directions,
+            graph,
+            heights,
+            drainage,
+            options,
+            &[],
+            lakes,
+        );
     }
     changed
 }
@@ -313,6 +458,7 @@ pub(super) fn connect_contacts(
 /// Fill only accepted channel dips up to their downstream spill grade. The
 /// returned material is imported hydrological fill, like final bank support;
 /// it is accounted separately from sediment excavated and exported downstream.
+#[cfg(test)]
 pub(super) fn repair_with_sources(
     directions: &[DVec3],
     graph: &SurfaceGraph,
@@ -322,29 +468,57 @@ pub(super) fn repair_with_sources(
     drainage: &mut Drainage,
     inherited_sources: &[DVec3],
 ) -> (Vec<RiverSegment>, f64) {
+    repair_with_lakes(
+        directions,
+        graph,
+        heights,
+        soil,
+        options,
+        drainage,
+        inherited_sources,
+        &Lakes::default(),
+    )
+}
+
+/// Repair dry reaches on drainage already routed through the accepted lakes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn repair_with_lakes(
+    directions: &[DVec3],
+    graph: &SurfaceGraph,
+    heights: &mut [f64],
+    soil: &mut [f64],
+    options: &TerrainOptions,
+    drainage: &mut Drainage,
+    inherited_sources: &[DVec3],
+    lakes: &Lakes,
+) -> (Vec<RiverSegment>, f64) {
     // Receiver roots belong to the ocean captured when routing began. A bed
     // cut below zero is still a channel, and must not erase its downstream path.
     drainage.accumulate(graph, heights);
-    let mut rivers = river_sources::select(
+    let mut rivers = river_sources::select_with_lakes(
         directions,
         graph,
         heights,
         drainage,
         options,
         inherited_sources,
+        lakes,
     );
     // Zero-depth callers are finishing a frozen profile. Physical joins belong
     // to the explicit pre-profile pass with its actual channel settings.
     if options.river_depth > 0.0
-        && connect_contacts(directions, graph, heights, options, drainage, &rivers)
+        && connect_contacts_with_lakes(
+            directions, graph, heights, options, drainage, &rivers, lakes,
+        )
     {
-        rivers = river_sources::select(
+        rivers = river_sources::select_with_lakes(
             directions,
             graph,
             heights,
             drainage,
             options,
             inherited_sources,
+            lakes,
         );
     }
     let mut active = vec![false; heights.len()];
@@ -353,14 +527,15 @@ pub(super) fn repair_with_sources(
     }
     let mut added = 0.0;
     for &i in &drainage.order {
-        if !active[i] {
+        if !active[i] || lakes.level(i).is_some() {
             continue;
         }
         let Some(target) = drainage.receivers[i] else {
             continue;
         };
-        let floor = (heights[target] + 1.0e-6 * arc(directions[i], directions[target]))
-            .max(0.0_f64.next_up());
+        let downstream = lakes.level(target).unwrap_or(heights[target]);
+        let floor =
+            (downstream + 1.0e-6 * arc(directions[i], directions[target])).max(0.0_f64.next_up());
         let fill = (floor - heights[i]).max(0.0);
         heights[i] += fill;
         soil[i] += fill;
