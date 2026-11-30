@@ -7,7 +7,7 @@ mod tests;
 use super::{Island, town::DecorationClearance};
 pub(crate) use crate::bridges::BridgeKind as Crossing;
 use crate::bridges::{BridgeChannel, BridgeRequest, BridgeSurface};
-use crate::{Mesh, Vec2, Vec3};
+use crate::{ISLAND_WORLD_METRES, Mesh, Vec2, Vec3};
 use search::{Entrance, Graph, Route};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -34,6 +34,41 @@ impl CartTrackExit {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+pub(crate) struct CartTrackPier {
+    pub(crate) start: Vec3,
+    pub(crate) end: Vec3,
+    pub(crate) clearance: CartTrackBlocker,
+}
+
+impl CartTrackPier {
+    pub(crate) fn validate(&self) -> Result<(), String> {
+        if ![self.start, self.end].into_iter().all(|point| {
+            point.is_finite()
+                && point.truncate().min_element() >= 0.
+                && point.truncate().max_element() <= ISLAND_WORLD_METRES
+        }) || self.inland().is_none()
+        {
+            return Err("invalid cart-track pier landing".into());
+        }
+        self.clearance.validate()
+    }
+
+    fn inland(&self) -> Option<Vec2> {
+        (self.start - self.end).truncate().try_normalize()
+    }
+
+    pub(super) fn exit(&self, settlement_index: usize) -> Option<CartTrackExit> {
+        Some(CartTrackExit {
+            settlement_index,
+            position: self.start.to_array(),
+            direction: self.inland()?.to_array(),
+            half_width: HALF_WIDTH,
+            curb: false,
+        })
+    }
+}
+
 #[derive(Debug, Default, Serialize)]
 pub(crate) struct CartTrackPlan {
     #[serde(skip)]
@@ -41,6 +76,7 @@ pub(crate) struct CartTrackPlan {
     pub(crate) bridges: Vec<CartTrackBridge>,
     pub(crate) links: Vec<CartTrackLink>,
     pub(crate) diagnostics: Vec<CartTrackDiagnostic>,
+    pub(crate) pier_connected: bool,
     #[serde(skip)]
     bridge_footprints: Vec<BridgeFootprint>,
 }
@@ -136,6 +172,22 @@ impl<'a> CartTrackPlanner<'a> {
         }
     }
 
+    pub(super) fn block_pier_ramp(&mut self, pier: CartTrackPier) {
+        let axis = Vec2::from_angle(pier.clearance.yaw);
+        let centre = Vec2::from_array(pier.clearance.centre);
+        let half_length = pier.clearance.half_extents[0];
+        // Keep the ramp reserved but leave the landing open to a full-width track.
+        let from = (pier.start.truncate() - centre).dot(axis) + HALF_WIDTH + 0.05;
+        let remaining = (half_length - from) * 0.5;
+        if remaining > 0. {
+            self.surface.add_blocker(&CartTrackBlocker {
+                centre: (centre + axis * (from + remaining)).to_array(),
+                half_extents: [remaining, pier.clearance.half_extents[1]],
+                yaw: pier.clearance.yaw,
+            });
+        }
+    }
+
     pub(crate) fn portal_approach(&self, boundary: Vec2, inward: Vec2) -> Option<Vec<[f32; 3]>> {
         let end = boundary + inward.try_normalize()? * 8.;
         self.surface.dry_cost(boundary, end)?;
@@ -152,11 +204,16 @@ impl<'a> CartTrackPlanner<'a> {
         capital: Option<usize>,
         centres: &[Option<Vec2>],
         first_portal: usize,
+        pier_villages: Option<&[usize]>,
     ) -> CartTrackPlan {
+        let network_end = exits
+            .len()
+            .saturating_sub(usize::from(pier_villages.is_some()));
+        let network_exits = &exits[..network_end];
         let graph = Graph::new(self.mesh, &self.surface);
         let entrances: Vec<_> = exits.iter().map(|exit| graph.entrance(exit)).collect();
         let mut sites = BTreeMap::<usize, Site>::new();
-        for (index, exit) in exits.iter().enumerate() {
+        for (index, exit) in network_exits.iter().enumerate() {
             sites
                 .entry(exit.settlement_index)
                 .or_default()
@@ -169,6 +226,10 @@ impl<'a> CartTrackPlanner<'a> {
             });
         }
 
+        let origin = capital
+            .and_then(|id| sites.get(&id).map(|site| site.centre))
+            .or_else(|| network_exits.get(first_portal).map(CartTrackExit::xy))
+            .unwrap_or_default();
         let mut network = Network {
             planner: self,
             exits,
@@ -176,10 +237,6 @@ impl<'a> CartTrackPlanner<'a> {
             sites: &sites,
             graph,
             result: CartTrackPlan::default(),
-            origin: capital
-                .and_then(|id| sites.get(&id).map(|site| site.centre))
-                .or_else(|| exits.get(first_portal).map(CartTrackExit::xy))
-                .unwrap_or_default(),
         };
         let (mut villages, portals): (Vec<_>, Vec<_>) = sites
             .keys()
@@ -195,7 +252,7 @@ impl<'a> CartTrackPlanner<'a> {
             loop {
                 let before = villages.len();
                 villages.retain(|&village| {
-                    if network.join(village, &connected) {
+                    if network.join(&sites[&village].exits, &connected, Some(origin)) {
                         connected.push(village);
                         false
                     } else {
@@ -214,7 +271,9 @@ impl<'a> CartTrackPlanner<'a> {
         // Append seam routes after the settlement tree. A portal can never
         // become the starting point for a new village branch.
         for portal in portals {
-            if !connected.contains(&portal) && network.join(portal, &connected) {
+            if !connected.contains(&portal)
+                && network.join(&sites[&portal].exits, &connected, Some(origin))
+            {
                 connected.push(portal);
             }
         }
@@ -230,6 +289,11 @@ impl<'a> CartTrackPlanner<'a> {
                 settlement_index: id,
                 reason,
             });
+        }
+        if let Some((pier, villages)) = exits.get(network_end).zip(pier_villages)
+            && entrances[network_end].usable()
+        {
+            network.result.pier_connected = network.join_pier(network_end, pier.xy(), villages);
         }
         network.result
     }
@@ -381,7 +445,6 @@ struct Network<'a, 'b> {
     sites: &'a BTreeMap<usize, Site>,
     graph: Graph<'a>,
     result: CartTrackPlan,
-    origin: Vec2,
 }
 
 impl Network<'_, '_> {
@@ -395,12 +458,27 @@ impl Network<'_, '_> {
         });
     }
 
-    fn join(&mut self, site: usize, connected: &[usize]) -> bool {
-        if !self.sites[&site]
-            .exits
+    fn join_pier(&mut self, exit: usize, landing: Vec2, villages: &[usize]) -> bool {
+        let mut nearest: Vec<_> = villages
             .iter()
-            .any(|&i| self.entrances[i].usable())
-        {
+            .copied()
+            .filter(|village| self.sites.contains_key(village))
+            .collect();
+        self.order_by_distance(&mut nearest, landing);
+        // Start from a village's own road so an unrelated seam or town track
+        // cannot be mistaken for access to the selected village.
+        nearest
+            .into_iter()
+            .any(|village| self.join(&[exit], &[village], None))
+    }
+
+    fn join(
+        &mut self,
+        targets: &[usize],
+        connected: &[usize],
+        network_origin: Option<Vec2>,
+    ) -> bool {
+        if !targets.iter().any(|&i| self.entrances[i].usable()) {
             return false;
         }
         let sources: Vec<_> = connected
@@ -413,11 +491,11 @@ impl Network<'_, '_> {
         let (route, mut runs, mut bridges, mut footprints) = 'search: loop {
             let Some(route) = self.graph.route(
                 &sources,
-                &self.sites[&site].exits,
+                targets,
                 self.exits,
                 self.entrances,
                 &rejected,
-                self.origin,
+                network_origin,
             ) else {
                 return false;
             };
@@ -456,6 +534,9 @@ impl Network<'_, '_> {
                 }
             }
             runs.retain(|run| run.points.len() >= 2);
+            if runs.is_empty() {
+                return false;
+            }
             break (route, runs, bridges, footprints);
         };
         if route.parent_run.is_some()
@@ -463,13 +544,15 @@ impl Network<'_, '_> {
         {
             first.joins_track = true;
         }
-        for (i, run) in runs.iter().enumerate() {
-            self.graph
-                .register_track(run, route.target, self.result.runs.len() + i);
+        if network_origin.is_some() {
+            for (i, run) in runs.iter().enumerate() {
+                self.graph
+                    .register_track(run, route.target, self.result.runs.len() + i);
+            }
         }
         self.result.links.push(CartTrackLink {
             from_settlement: self.exits[route.source].settlement_index,
-            to_settlement: site,
+            to_settlement: self.exits[route.target].settlement_index,
             from_exit: route.source,
             to_exit: route.target,
             from_track: route.parent_run.is_some(),

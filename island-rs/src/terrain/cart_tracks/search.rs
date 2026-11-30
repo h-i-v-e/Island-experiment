@@ -410,10 +410,12 @@ impl Graph<'_> {
         exits: &[CartTrackExit],
         entrances: &[Entrance],
         rejected_crossings: &BTreeSet<(usize, usize)>,
-        capital: Vec2,
+        network_origin: Option<Vec2>,
     ) -> Option<Route> {
         let ends = target_anchors(targets, entrances);
-        if ends.is_empty() || (sources.is_empty() && self.track_anchors.is_empty()) {
+        let has_sources =
+            !sources.is_empty() || network_origin.is_some() && !self.track_anchors.is_empty();
+        if ends.is_empty() || !has_sources {
             return None;
         }
         let goals: Vec<_> = targets
@@ -422,7 +424,7 @@ impl Graph<'_> {
             .collect();
         let mut queue = BinaryHeap::new();
         let mut visited = HashMap::new();
-        for (state, cost) in self.source_arrivals(sources, exits, entrances, capital) {
+        for (state, cost) in self.source_arrivals(sources, exits, entrances, network_origin) {
             visited.insert(
                 state,
                 Arrival {
@@ -528,13 +530,15 @@ impl Graph<'_> {
         sources: &'a [usize],
         exits: &'a [CartTrackExit],
         entrances: &'a [Entrance],
-        capital: Vec2,
+        network_origin: Option<Vec2>,
     ) -> impl Iterator<Item = (State, f32)> + 'a {
         // Charge a small travel allowance for using the existing network to
         // reach the departure. All other cost represents the new link.
         const TRACK_TRAVEL_FACTOR: f32 = 0.18;
         let from_exit = sources.iter().flat_map(move |&exit| {
-            let approach = capital.distance(exits[exit].xy()) * PAVED_TRAVEL_FACTOR;
+            let approach = network_origin.map_or(0., |origin| {
+                origin.distance(exits[exit].xy()) * PAVED_TRAVEL_FACTOR
+            });
             entrances[exit].anchors.iter().map(move |anchor| {
                 (
                     State {
@@ -545,19 +549,20 @@ impl Graph<'_> {
                 )
             })
         });
-        let from_track = self
-            .track_anchors
-            .iter()
-            .enumerate()
-            .map(move |(index, track)| {
-                (
-                    State {
-                        previous: Predecessor::Track(index),
-                        node: track.attachment.node,
-                    },
-                    capital.distance(track.point) * TRACK_TRAVEL_FACTOR + track.attachment.cost,
-                )
-            });
+        let from_track = network_origin.into_iter().flat_map(move |origin| {
+            self.track_anchors
+                .iter()
+                .enumerate()
+                .map(move |(index, track)| {
+                    (
+                        State {
+                            previous: Predecessor::Track(index),
+                            node: track.attachment.node,
+                        },
+                        origin.distance(track.point) * TRACK_TRAVEL_FACTOR + track.attachment.cost,
+                    )
+                })
+        });
         from_exit.chain(from_track)
     }
 
@@ -688,7 +693,7 @@ mod tests {
                     &exits,
                     &entrances,
                     &BTreeSet::new(),
-                    Vec2::new(150., y),
+                    Some(Vec2::new(150., y)),
                 )
                 .unwrap();
             assert_eq!(route.source, 1);

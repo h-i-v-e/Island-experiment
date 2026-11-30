@@ -129,7 +129,7 @@ namespace Motu.Towns
         }
 
         [Serializable]
-        private sealed class CartTrackRequest
+        private class CartTrackRequest
         {
             public TownRoadExit[] exits;
             public TownTrackBlocker[] blockers;
@@ -138,6 +138,19 @@ namespace Motu.Towns
             public TownSettlement[] settlements;
             public string name_seed, name_corpus;
             public uint section_count;
+        }
+
+        [Serializable]
+        private sealed class PierCartTrackRequest : CartTrackRequest
+        {
+            public PierTrackLanding pier;
+        }
+
+        [Serializable]
+        private sealed class PierTrackLanding
+        {
+            public float[] start, end;
+            public TownTrackBlocker clearance;
         }
 
         private static TownCartTrackPlan PrepareCartTracks(IntPtr island, TownPreparedData town, bool coastSeams,
@@ -151,22 +164,33 @@ namespace Motu.Towns
                 settlementNameCorpus = lastLine >= 0 ? settlementNameCorpus.Substring(0, lastLine) : null;
             }
             var blockers = town.routing_blockers ?? Array.Empty<TownTrackBlocker>();
-            if (town.pier?.clearance != null && string.IsNullOrEmpty(town.pier_layout_json))
+            var settlements = town.settlements ?? Array.Empty<TownSettlement>();
+            CartTrackRequest request = new CartTrackRequest();
+            var pier = town.pier;
+            if (pier?.clearance != null && string.IsNullOrEmpty(town.pier_layout_json))
             {
-                Array.Resize(ref blockers, blockers.Length + 1);
-                blockers[blockers.Length - 1] = town.pier.clearance;
+                if (!pier.access_connected && pier.start?.Length == 3 && pier.end?.Length == 3
+                    && Array.Exists(settlements, site => site?.kind == "village" && site.building_count > 0))
+                {
+                    request = new PierCartTrackRequest
+                    {
+                        pier = new PierTrackLanding { start = pier.start, end = pier.end, clearance = pier.clearance },
+                    };
+                }
+                else
+                {
+                    Array.Resize(ref blockers, blockers.Length + 1);
+                    blockers[blockers.Length - 1] = pier.clearance;
+                }
             }
-            var request = new CartTrackRequest
-            {
-                exits = town.road_exits ?? Array.Empty<TownRoadExit>(),
-                blockers = blockers,
-                coast_seams = coastSeams,
-                settlement_count = town.settlements?.Length ?? 0,
-                settlements = town.settlements ?? Array.Empty<TownSettlement>(),
-                name_seed = tileSeed.ToString(CultureInfo.InvariantCulture),
-                name_corpus = settlementNameCorpus,
-                section_count = coastalSectionCount,
-            };
+            request.exits = town.road_exits ?? Array.Empty<TownRoadExit>();
+            request.blockers = blockers;
+            request.coast_seams = coastSeams;
+            request.settlement_count = settlements.Length;
+            request.settlements = settlements;
+            request.name_seed = tileSeed.ToString(CultureInfo.InvariantCulture);
+            request.name_corpus = settlementNameCorpus;
+            request.section_count = coastalSectionCount;
             var report = PrepareCoastalCartTracks(island, JsonUtility.ToJson(request));
             if (report == IntPtr.Zero)
             {
@@ -176,6 +200,11 @@ namespace Motu.Towns
             try
             {
                 var plan = JsonUtility.FromJson<TownCartTrackPlan>(Marshal.PtrToStringUTF8(report));
+                if (pier != null && plan.pier_connected)
+                {
+                    pier.access_connected = true;
+                    town.pierDiagnostic = null;
+                }
                 NameCartTrackDestinations(request.settlements, plan);
                 var diagnostics = new List<TownCartTrackDiagnostic>(
                     plan.diagnostics ?? Array.Empty<TownCartTrackDiagnostic>());

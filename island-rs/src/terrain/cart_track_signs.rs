@@ -136,6 +136,10 @@ impl TrackGraph {
 
         let mut first_run = 0;
         for (link_index, link) in plan.links.iter().enumerate() {
+            // Only named settlements and seam portals participate in directions.
+            if link.to_exit >= exits.len() {
+                break;
+            }
             let run_count = plan.runs[first_run..]
                 .iter()
                 .take_while(|run| run.link_index == link_index)

@@ -89,6 +89,7 @@ namespace Motu.Towns
     [Serializable] internal sealed class TownCartTrackPlan
     {
         public int run_count;
+        public bool pier_connected;
         public TownCartTrackLink[] links;
         public TownCartTrackBridge[] bridges;
         public TownCartTrackDiagnostic[] diagnostics;

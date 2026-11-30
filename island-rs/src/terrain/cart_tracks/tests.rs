@@ -64,6 +64,65 @@ fn exit(site: usize, x: f32, y: f32, dx: f32) -> CartTrackExit {
 }
 
 #[test]
+fn pier_track_prefers_the_nearest_village_with_a_safe_exit() {
+    let exits = [
+        exit(0, 149., 121., 1.),
+        exit(1, 170., 140., -1.),
+        exit(2, 190., 152., -1.),
+    ];
+    let centres = [
+        Some(Vec2::new(145., 121.)),
+        Some(Vec2::new(175., 140.)),
+        Some(Vec2::new(195., 152.)),
+    ];
+    let pier = CartTrackPier {
+        start: Vec3::new(135., 140., 10.),
+        end: Vec3::new(105., 140., 10.),
+        clearance: CartTrackBlocker {
+            centre: [130., 140.],
+            half_extents: [7., 2.],
+            yaw: std::f32::consts::PI,
+        },
+    };
+    let shut_exit = CartTrackBlocker {
+        centre: [167., 140.],
+        half_extents: [3., 3.],
+        yaw: 0.,
+    };
+    for (blockers, expected) in [(&[][..], 1), (&[shut_exit][..], 2)] {
+        let mut island = fixture(|_| 10.);
+        let report = island
+            .prepare_cart_tracks(
+                &exits,
+                blockers,
+                false,
+                None,
+                &centres,
+                Some((pier, &[2, 1])),
+            )
+            .unwrap();
+        let report = serde_json::to_value(report).unwrap();
+        assert_eq!(report["pier_connected"], true);
+        assert_eq!(report["links"].as_array().unwrap().len(), 1);
+        assert_eq!(report["links"][0]["from_settlement"], expected);
+        assert_eq!(report["portals"], serde_json::json!([]));
+        assert_eq!(report["departures"], serde_json::json!([]));
+        let run = island.terrain().cart_track_runs().last().unwrap();
+        assert_eq!(run.points.last(), Some(&pier.start.to_array()));
+        let landing = pier.start.truncate();
+        let previous = Vec3::from_array(run.points[run.points.len() - 2]).truncate();
+        let rut =
+            landing.midpoint(previous) + (previous - landing).normalize().perp() * WHEEL_OFFSET;
+        assert!(
+            island
+                .terrain()
+                .cart_track_coverage(rut / ISLAND_WORLD_METRES)
+                > 0.
+        );
+    }
+}
+
+#[test]
 fn routing_around_a_blocked_shortcut_stays_deterministic() {
     let island = fixture(|p| 6. + p.y * 0.04);
     let exits = [exit(0, 154., 140., 1.), exit(2, 208., 140., -1.)];
@@ -73,13 +132,13 @@ fn routing_around_a_blocked_shortcut_stays_deterministic() {
         yaw: 0.35,
     };
     let planner = CartTrackPlanner::new(&island, std::slice::from_ref(&blocker));
-    let plan = planner.plan(&exits, Some(0), &[], exits.len());
+    let plan = planner.plan(&exits, Some(0), &[], exits.len(), None);
     assert_eq!(plan.links[0].to_settlement, 2);
     assert!(plan.diagnostics.is_empty());
     assert!(plan.bridges.is_empty());
     assert_eq!(
         serde_json::to_string(&plan).unwrap(),
-        serde_json::to_string(&planner.plan(&exits, Some(0), &[], exits.len())).unwrap()
+        serde_json::to_string(&planner.plan(&exits, Some(0), &[], exits.len(), None)).unwrap()
     );
     for run in &plan.runs {
         for p in &run.points {
@@ -117,7 +176,7 @@ fn villages_join_the_capital_tree_in_distance_order() {
         None,
         Some(Vec2::new(153., 140.)),
     ];
-    let plan = CartTrackPlanner::new(&island, &[]).plan(&exits, Some(4), &centres, 9);
+    let plan = CartTrackPlanner::new(&island, &[]).plan(&exits, Some(4), &centres, 9, None);
     let branches: Vec<_> = plan
         .links
         .iter()
@@ -155,12 +214,12 @@ fn a_farther_cross_street_wins_when_the_nearest_usable_one_needs_a_detour() {
                 &exits,
                 &entrances,
                 &BTreeSet::new(),
-                exits[1].xy()
+                Some(exits[1].xy()),
             )
             .is_some()
     );
 
-    let plan = planner.plan(&exits, Some(0), &[], exits.len());
+    let plan = planner.plan(&exits, Some(0), &[], exits.len(), None);
     assert_eq!(plan.links[0].from_exit, 2);
     assert_eq!(plan.links[0].to_exit, 3);
     assert_eq!(&plan.runs[0].points[0][..2], &exits[2].position[..2]);
@@ -189,7 +248,7 @@ fn a_villages_outer_ring_exit_can_beat_a_closer_cross_street() {
         Some(Vec2::new(170., 152.)),
         Some(Vec2::new(209., 141.)),
     ];
-    let plan = planner.plan(&exits, Some(0), &centres, exits.len());
+    let plan = planner.plan(&exits, Some(0), &centres, exits.len(), None);
     let branches: Vec<_> = plan
         .links
         .iter()
@@ -203,7 +262,7 @@ fn a_villages_outer_ring_exit_can_beat_a_closer_cross_street() {
 fn villages_without_access_to_the_capital_do_not_start_a_separate_network() {
     let island = fixture(|_| 10.);
     let exits = [exit(1, 125., 140., 1.), exit(2, 190., 140., -1.)];
-    let plan = CartTrackPlanner::new(&island, &[]).plan(&exits, Some(0), &[], exits.len());
+    let plan = CartTrackPlanner::new(&island, &[]).plan(&exits, Some(0), &[], exits.len(), None);
     assert!(plan.links.is_empty());
     assert_eq!(plan.diagnostics.len(), 2);
 }
@@ -214,7 +273,7 @@ fn later_village_branches_from_the_existing_track_without_redrawing_it() {
     let mut north = exit(2, 155., 172., 0.);
     north.direction = [0., -1.];
     let exits = [exit(0, 110., 120., 1.), exit(1, 175., 120., -1.), north];
-    let plan = CartTrackPlanner::new(&island, &[]).plan(&exits, Some(0), &[], exits.len());
+    let plan = CartTrackPlanner::new(&island, &[]).plan(&exits, Some(0), &[], exits.len(), None);
     assert_eq!(plan.links.len(), 2);
     assert_eq!(plan.links[0].to_settlement, 1);
     let branch = &plan.links[1];
@@ -250,7 +309,14 @@ fn report_places_departures_at_both_ends_and_each_real_branch_terminal() {
         yaw: 0.,
     };
     let report = island
-        .prepare_cart_tracks(&exits, &[blocker, closed_exit], false, 3, Some(0), &[])
+        .prepare_cart_tracks(
+            &exits,
+            &[blocker, closed_exit],
+            false,
+            Some(0),
+            &[None; 3],
+            None,
+        )
         .unwrap();
     let report = serde_json::to_value(report).unwrap();
     assert!(
@@ -346,6 +412,7 @@ fn bridge_reports_banks_and_splits_every_dry_run() {
         Some(0),
         &[],
         2,
+        None,
     );
     assert_eq!(plan.bridges.len(), 1, "{plan:?}");
     let bridge = &plan.bridges[0];
@@ -439,6 +506,7 @@ fn a_channel_above_the_banks_cannot_connect_settlements() {
         Some(0),
         &[],
         2,
+        None,
     );
     assert!(plan.bridges.is_empty());
     assert!(plan.links.is_empty());
@@ -462,6 +530,7 @@ fn dry_ravine_accepts_a_span_and_sea_disconnects_the_route() {
             Some(0),
             &[],
             2,
+            None,
         );
         assert_eq!(plan.bridges.first().map(|b| b.kind), expected, "{plan:?}");
         assert_eq!(plan.links.len(), usize::from(expected.is_some()));

@@ -242,7 +242,7 @@ impl<'a> Surface<'a> {
         surface
     }
 
-    fn add_blocker(&mut self, blocker: &CartTrackBlocker) {
+    pub(super) fn add_blocker(&mut self, blocker: &CartTrackBlocker) {
         let footprint = Footprint::from_area(blocker);
         let bounds = footprint.extent() + HALF_WIDTH;
         self.buildings.insert(

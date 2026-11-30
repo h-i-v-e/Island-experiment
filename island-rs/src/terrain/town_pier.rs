@@ -57,7 +57,8 @@ impl Island {
     ) -> Result<CapitalPier, String> {
         let clearance = layout.land_clearance();
         self.clear_settlement_ground(&[clearance])?;
-        let access_connected = access.is_some();
+        let access_connected =
+            access.is_some() || has_paved_landing(self.terrain(), layout.start.truncate());
         if let Some(access) = access {
             self.install_pier_access(access);
         }

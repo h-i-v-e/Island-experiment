@@ -8,7 +8,10 @@ use super::{
     Island, Terrain,
     cart_track_signs::{CartTrackDeparture, cart_track_departures},
     cart_track_surface::CartTrackSurface,
-    cart_tracks::{CartTrackBlocker, CartTrackExit, CartTrackPlan, CartTrackPlanner, CartTrackRun},
+    cart_tracks::{
+        CartTrackBlocker, CartTrackExit, CartTrackPier, CartTrackPlan, CartTrackPlanner,
+        CartTrackRun,
+    },
     town::DecorationClearance,
 };
 use crate::{Mesh, Vec2};
@@ -108,9 +111,9 @@ impl Island {
         exits: &[CartTrackExit],
         blockers: &[CartTrackBlocker],
         connect_coastal_seams: bool,
-        settlement_count: usize,
         capital: Option<usize>,
         centres: &[Option<Vec2>],
+        pier: Option<(CartTrackPier, &[usize])>,
     ) -> Result<CartTrackReport, String> {
         if self.terrain.has_cart_tracks() {
             return Err("cart tracks have already been prepared on this island".into());
@@ -118,14 +121,17 @@ impl Island {
         let mut inputs = exits.to_vec();
         let mut approaches = Vec::new();
         let mut portal_sides = Vec::new();
-        let planner = CartTrackPlanner::new(self, blockers);
+        let mut planner = CartTrackPlanner::new(self, blockers);
+        if let Some((pier, _)) = pier {
+            planner.block_pier_ramp(pier);
+        }
+        let next_settlement = exits
+            .iter()
+            .map(|exit| exit.settlement_index + 1)
+            .max()
+            .unwrap_or(0)
+            .max(centres.len());
         if connect_coastal_seams {
-            let next_settlement = exits
-                .iter()
-                .map(|exit| exit.settlement_index + 1)
-                .max()
-                .unwrap_or(0)
-                .max(settlement_count);
             for (side, boundary) in self.coastal_track_portals().into_iter().enumerate() {
                 let inward = if side == 0 { Vec2::X } else { Vec2::NEG_X };
                 let Some(points) =
@@ -147,40 +153,28 @@ impl Island {
                 portal_sides.push(i32::from(side != 0));
             }
         }
-        let mut plan = if !inputs.is_empty() {
-            planner.plan(&inputs, capital, centres, exits.len())
-        } else {
+        let portal_end = inputs.len();
+        // The pier is a terminal only. It must not seed the settlement tree or
+        // take a position in the published coastal portals.
+        let pier_villages = pier.and_then(|(pier, villages)| {
+            inputs.push(pier.exit(next_settlement + 2)?);
+            Some(villages)
+        });
+        let mut plan = if inputs.is_empty() {
             CartTrackPlan::default()
+        } else {
+            planner.plan(&inputs, capital, centres, exits.len(), pier_villages)
         };
-        for (link_index, link) in plan.links.iter().enumerate() {
-            let mut runs = plan
-                .runs
-                .iter_mut()
-                .filter(|run| run.link_index == link_index);
-            let Some(first) = runs.next() else { continue };
-            if !link.from_track
-                && let Some(approach) = link
-                    .from_exit
-                    .checked_sub(exits.len())
-                    .and_then(|i| approaches.get(i))
-            {
-                first
-                    .points
-                    .splice(..0, approach[..approach.len() - 1].iter().copied());
-            }
-            if let Some(approach) = link
-                .to_exit
-                .checked_sub(exits.len())
-                .and_then(|i| approaches.get(i))
-            {
-                let last = runs.last().unwrap_or(first);
-                last.points
-                    .extend(approach[..approach.len() - 1].iter().rev().copied());
-            }
-        }
+        extend_portal_approaches(&mut plan, exits.len(), &approaches);
         let surface = CartTrackSurface::new(&plan.runs, &plan.bridges);
-        let departures =
-            cart_track_departures(self, &planner, &plan, &surface, &inputs, &portal_sides);
+        let departures = cart_track_departures(
+            self,
+            &planner,
+            &plan,
+            &surface,
+            &inputs[..portal_end],
+            &portal_sides,
+        );
         let clearance = cart_track_clearance(&plan);
         let runs = Arc::from(std::mem::take(&mut plan.runs));
         if !surface.is_empty() {
@@ -202,9 +196,39 @@ impl Island {
             run_count: runs.len(),
             runs,
             plan,
-            portals: inputs.split_off(exits.len()),
+            portals: inputs.drain(exits.len()..portal_end).collect(),
             departures,
         })
+    }
+}
+
+fn extend_portal_approaches(
+    plan: &mut CartTrackPlan,
+    first_portal: usize,
+    approaches: &[Vec<[f32; 3]>],
+) {
+    let approach = |exit: usize| {
+        exit.checked_sub(first_portal)
+            .and_then(|i| approaches.get(i))
+    };
+    for (link_index, link) in plan.links.iter().enumerate() {
+        let mut runs = plan
+            .runs
+            .iter_mut()
+            .filter(|run| run.link_index == link_index);
+        let Some(first) = runs.next() else { continue };
+        if !link.from_track
+            && let Some(points) = approach(link.from_exit)
+        {
+            first
+                .points
+                .splice(..0, points[..points.len() - 1].iter().copied());
+        }
+        if let Some(points) = approach(link.to_exit) {
+            let last = runs.last().unwrap_or(first);
+            last.points
+                .extend(points[..points.len() - 1].iter().rev().copied());
+        }
     }
 }
 

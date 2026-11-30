@@ -346,6 +346,7 @@ struct CartTrackRequest {
     #[serde(default)]
     settlement_count: usize,
     settlements: Option<Vec<CartTrackSettlement>>,
+    pier: Option<crate::terrain::cart_tracks::CartTrackPier>,
     #[serde(flatten)]
     sign_names: sign_names::NameOptions,
 }
@@ -353,6 +354,8 @@ struct CartTrackRequest {
 #[derive(serde::Deserialize)]
 struct CartTrackSettlement {
     kind: String,
+    #[serde(default)]
+    building_count: usize,
     #[serde(default)]
     centre: Option<Vec<f32>>,
     #[serde(default)]
@@ -422,16 +425,32 @@ pub unsafe extern "C" fn PrepareCoastalCartTracks(
         error("cart-track exits or blockers exceed routing limits");
         return ptr::null_mut();
     }
+    if let Some(pier) = &request.pier
+        && let Err(reason) = pier.validate()
+    {
+        error(&reason);
+        return ptr::null_mut();
+    }
     let capital = match &request.settlements {
         Some(sites) => sites.iter().position(|site| site.kind == "capital"),
         None if request.settlement_count > 0 => Some(0),
         None => request.exits.iter().map(|exit| exit.settlement_index).min(),
     };
-    let centres: Vec<_> = request
+    let mut centres: Vec<_> = request
         .settlements
         .iter()
         .flatten()
         .map(CartTrackSettlement::centre)
+        .collect();
+    centres.resize(request.settlement_count, None);
+    let villages: Vec<_> = request
+        .pier
+        .iter()
+        .zip(request.settlements.iter())
+        .flat_map(|(_, sites)| sites.iter().enumerate())
+        .filter_map(|(index, site)| {
+            (site.kind == "village" && site.building_count > 0).then_some(index)
+        })
         .collect();
     let name_seed = island.seed();
     let report = island
@@ -439,9 +458,9 @@ pub unsafe extern "C" fn PrepareCoastalCartTracks(
             &request.exits,
             &request.blockers,
             request.coast_seams,
-            request.settlement_count,
             capital,
             &centres,
+            request.pier.map(|pier| (pier, villages.as_slice())),
         )
         .and_then(|report| sign_names::serialize_report(report, &request, name_seed))
         .and_then(|json| CString::new(json).map_err(|err| err.to_string()));
