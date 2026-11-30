@@ -1,4 +1,4 @@
-//! One connected, unfurnished cruciform church, shared by rendering and collision.
+//! One connected cruciform church, shared by rendering and collision.
 // Validated dimensions, atlas resolution and segment counts bound these mesh conversions.
 #![allow(
     clippy::many_single_char_names,
@@ -7,11 +7,13 @@
     clippy::cast_sign_loss
 )]
 mod atlas;
+mod belfry;
 mod buttress;
 mod details;
 mod doors;
 mod eaves;
 mod foundations;
+mod pews;
 mod plan;
 mod shell;
 mod tracery;
@@ -251,6 +253,7 @@ pub(crate) fn generate(
     let mut supports = Vec::new();
     shell::generate(&mut near, &plan, 0, &mut colliders, &mut supports);
     details::generate(&mut near, &plan, 0, &mut colliders);
+    pews::generate(&mut near, &plan, &mut colliders);
     let mut doors = doors::near(r);
     crate::validation::validate_door_swings(&doors, &colliders)?;
     let mut near = near.finish();

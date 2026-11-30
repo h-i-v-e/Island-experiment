@@ -12,6 +12,62 @@ fn contains(b: &island_building::collision::BoxCollider, p: [f32; 3]) -> bool {
 }
 
 #[test]
+fn church_and_cathedral_pews_keep_the_aisle_entrance_and_crossing_open() {
+    for (mut recipe, expected_rows) in [(church(), 11), (BuildingRecipe::parish_church(), 5)] {
+        recipe.atlas_size = 128;
+        let prototype = generate(&recipe).unwrap();
+        let layout = prototype.layout.church.as_ref().unwrap();
+        let tower_end = layout.towers[0].max[1];
+        let crossing = layout.transept.min[1];
+        let pews: Vec<_> = prototype
+            .colliders
+            .iter()
+            .filter(|bounds| (bounds.max[2] - 1.02).abs() < 0.001)
+            .collect();
+        assert_eq!(pews.len(), expected_rows * 2, "{}", recipe.name);
+        for (index, pair) in pews.chunks_exact(2).enumerate() {
+            let [left, right] = [pair[0], pair[1]];
+            assert!(left.max[0] <= -0.69 && right.min[0] >= 0.69);
+            assert!((left.min[1] - right.min[1]).abs() < 0.001);
+            assert!((left.min[0] + right.max[0]).abs() < 0.001);
+            assert!(left.min[1] - tower_end >= 1.);
+            assert!(crossing - left.max[1] >= 1.2);
+            assert!(left.min[0] >= layout.nave.min[0] + recipe.wall_thickness + 0.34);
+            if index > 0 {
+                assert!(left.min[1] - pews[index * 2 - 2].max[1] >= 0.65);
+            }
+            assert!(left.intersects_capsule(
+                [
+                    left.min[0].midpoint(left.max[0]),
+                    left.min[1].midpoint(left.max[1]),
+                    0.
+                ],
+                0.3,
+                1.75,
+            ));
+            assert!(pews.iter().all(|bounds| !bounds.intersects_capsule(
+                [0., left.min[1], 0.],
+                0.45,
+                1.75,
+            )));
+        }
+        let furniture = prototype.lods[0]
+            .parts
+            .iter()
+            .find(|part| part.material == MaterialSlot::Door)
+            .expect("the near mesh exports the pew timber");
+        assert!(furniture.mesh.triangle_count() >= pews.len() * 48);
+        assert!(prototype.lods[1..].iter().all(|lod| {
+            lod.parts
+                .iter()
+                .filter(|part| part.material == MaterialSlot::Door)
+                .flat_map(|part| &part.mesh.positions)
+                .all(|point| point[1] < tower_end)
+        }));
+    }
+}
+
+#[test]
 fn cruciform_floors_connect_the_nave_transepts_chancel_and_two_towers() {
     let r = church();
     let p = generate(&r).unwrap();

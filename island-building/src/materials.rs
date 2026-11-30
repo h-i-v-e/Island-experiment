@@ -390,6 +390,9 @@ pub(crate) fn prototype_hash(
     portable.materials.ceiling_recipe = None;
     let mut hash = Sha256::new();
     hash.update(b"island-building:geometry65:material22:bake25");
+    if recipe.church.is_some() {
+        hash.update(b":church-pews1:belfry2");
+    }
     hash.update(
         serde_json::to_vec(&portable).map_err(|e| BuildingError::new("hash", e.to_string()))?,
     );

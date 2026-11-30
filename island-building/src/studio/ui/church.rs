@@ -9,7 +9,7 @@ pub(super) fn show(ui: &mut egui::Ui, r: &mut BuildingRecipe, d: Dimensions) {
         ui.label("Seed");
         ui.add(egui::DragValue::new(&mut r.seed));
     });
-    ui.label(egui::RichText::new("Connected nave, crossing, transepts and chancel. Unfurnished interior, pointed windows and an openable south entrance.").small().color(DIM));
+    ui.label(egui::RichText::new("Pews flank the central aisle in the nave. The open crossing connects the transepts and chancel. Pointed windows and an openable south entrance.").small().color(DIM));
     d.length(ui, "Transept span", &mut r.width, 0);
     d.length(ui, "Church length", &mut r.depth, 0);
     d.length(ui, "Wall height", &mut r.wall_height, 1);

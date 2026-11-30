@@ -370,11 +370,11 @@ simplified version of the same tracery over opaque glazing, and LOD2 bakes the
 pattern. Upper tower windows fit their actual wall height without stretching the
 circle into an oval.
 
-Both recipes use a cruciform floor connected through the crossing, with no
-internal walls blocking the arms. LOD0 includes an unfurnished stone interior, solid pointed arches
-filled up to the sloping ceiling,
-recessed clear glazing, mullions/tracery, paired pointed timber doors, crenellated towers
-and pinnacles. Flying buttresses have open circular arches matching the windows,
+Both recipes use a cruciform floor connected through the crossing. LOD0 includes
+timber pews in the stone nave and a bronze bell hung from timber ceiling joists in
+each tower. Solid pointed arches fill up to the sloping ceiling. Other details
+include recessed clear glazing, mullions and tracery, paired pointed timber doors,
+crenellated towers and pinnacles. Flying buttresses have open circular arches matching the windows,
 with uniform stone thickness and slightly outboard supports. LOD1
 uses opaque windows and simpler exterior detail. LOD2 preserves the cross, towers
 and buttress silhouette with baked stone, roof and Gothic-window bay textures.

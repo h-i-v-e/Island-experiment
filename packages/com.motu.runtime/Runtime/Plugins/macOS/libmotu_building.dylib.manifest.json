@@ -1,6 +1,7 @@
 {
   "api_version": 2,
-  "sha256": "a2101af291c05c45552e117e80b0bfd5da9eaf1737edc39ec1d77786757b58c3",
-  "building_source_sha256": "1ec05d1ebc110422541e8a32408e0c3bda91c56367c11ac11909929333faf1c2",
-  "git_head": "1cf841820be60f17b4cd93b6aaa569f19247cef8"
+  "sha256": "7d98ec3cae9e85b24c19114055884a4a8795793c4de80422b620d919c3752bc4",
+  "building_source_sha256": "15447cee400a096314c287b06246a010bd52bd850dd2b027eb3a202b22e1a7bb",
+  "git_head": "7a201fd8c644078f3880c317573d3544cc81804a",
+  "build": "CARGO_PROFILE_RELEASE_STRIP=none cargo build --release --lib --locked --no-default-features"
 }

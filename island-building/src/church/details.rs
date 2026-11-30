@@ -1,5 +1,5 @@
 use super::{
-    atlas,
+    atlas, belfry,
     plan::{Plan, Rect, Wall},
     shell, windows,
 };
@@ -60,6 +60,9 @@ fn tower_mesh(
             wall_plan = rear_plan;
         }
         shell::bays(&mut upper, &wall_plan, wall, level, &mut obstacles);
+    }
+    if level == 0 {
+        belfry::generate(&mut upper, &upper_plan, rect);
     }
     b.append(upper.finish(), p.r.wall_height);
     if level == 0 {
