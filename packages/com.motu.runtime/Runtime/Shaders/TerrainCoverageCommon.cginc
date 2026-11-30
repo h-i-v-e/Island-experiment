@@ -136,6 +136,33 @@ half MotuTerrainLocalUp(half3 worldNormal, float4x4 worldToIsland)
     return normalize(mul((float3x3)worldToIsland, worldNormal)).y;
 }
 
+half MotuSlopeDirt(float3 localPosition, float localNormalUp, MotuTerrainNoise noise)
+{
+    const float cutoffUp = 0.7071068; // cos(45 degrees)
+
+    // Give the breakup room on coarse triangles even when the interpolated
+    // normal changes sharply. Convert screen derivatives to slope per metre.
+    float3 dx = ddx(localPosition);
+    float3 dy = ddy(localPosition);
+    float3 area = cross(dx, dy);
+    float3 slopeDelta = ddx(localNormalUp) * dy - ddy(localNormalUp) * dx;
+    float slopePerMetre = length(slopeDelta) * rsqrt(max(dot(area, area), 1.0e-12));
+    float slopeWidth = clamp(slopePerMetre * 6.0, 0.055, 0.22);
+    half slopeWeight = saturate(0.5 + (localNormalUp - cutoffUp) / (2.0 * slopeWidth));
+
+    // Break up partial dirt coverage in world space. Fade subpixel octaves
+    // independently so the wider mottling still reads on distant terrain.
+    float pixelMetres = sqrt(max(dot(dx, dx), dot(dy, dy)));
+    float patchCellMetres = max(_CliffNoisePeriod, 1.0) / (16.0 * max(_RockPatchNoiseDetailScale, 1.0));
+    float pixelCells = pixelMetres / patchCellMetres;
+    half patchWeight = saturate(1.5 - pixelCells);
+    half detailWeight = saturate(1.0 - 3.0 * pixelCells);
+    half edgeNoise = clamp(0.60h * noise.broad.g
+        + 0.85h * patchWeight * (noise.patch.r * 2.0h - 1.0h)
+        + 0.30h * detailWeight * noise.detail.b, -1.0h, 1.0h);
+    return MotuTerrainWeightPatch(slopeWeight, edgeNoise * (2.0h * _RockBoundaryNoiseStrength), 0.24h);
+}
+
 MotuTerrainCoverage MotuBuildTerrainCoverage(
     float3 localPosition,
     half localNormalUp,
@@ -148,15 +175,7 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
 
     // Use the normal of this tile for the slope, including when lighting
     // uses a different normal from the baked atlas.
-    half dirtPatch = dot(result.noise.patch.rg, half2(0.65h, 0.35h));
-    half coherentNoise = lerp(result.noise.broad.r, result.noise.macro.r, 0.25h);
-    half cutoffNoise = saturate(0.5h + 0.5h * coherentNoise
-        + (dirtPatch - 0.5h) * _RockBoundaryNoiseStrength);
-    // The midpoint of the dirt-to-stone blend varies from 30 to 45 degrees.
-    half cutoffUp = lerp(0.8660h, 0.7071h, cutoffNoise);
-    half slopeDistance = localNormalUp - cutoffUp;
-    half slopeBlend = max(0.035h, 0.5h * fwidth(slopeDistance));
-    half slopeDirt = smoothstep(-slopeBlend, slopeBlend, slopeDistance);
+    half slopeDirt = MotuSlopeDirt(localPosition, localNormalUp, result.noise);
     half forcedDirt = saturate(max(material.r, 1.0h - environment.w));
     result.dirt = lerp(slopeDirt, 1.0h, forcedDirt);
     result.rock = 1.0h - result.dirt;

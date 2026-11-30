@@ -11,9 +11,12 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
         _ProbeDirtProjection ("Probe dirt projection", Float) = 0
         _ProbeDirtOverride ("Dirt override", Float) = 0
         _ProbeNormalUp ("Surface normal up component", Float) = 1
+        _ProbeSlopeArea ("Slope width, depth and normal gradient", Vector) = (0,0,0,0)
         _ProbeEnvironment ("Terrain environment", Vector) = (0,0,0,1)
         _CliffNoisePeriod ("Noise period", Float) = 160
         _CliffNoiseDetailScale ("Cliff detail frequency", Float) = 16
+        _RockPatchNoiseDetailScale ("Rock mask detail frequency", Float) = 8
+        _RockBoundaryNoiseStrength ("Dirt and stone edge noise strength", Float) = 0
         _DirtNormalStrength ("Dirt normal strength", Float) = 0.12
         _SnowLine ("Snow Line", Float) = 1000
         [NoScaleOffset] _CliffNoise3D ("Noise", 3D) = "gray" {}
@@ -38,6 +41,7 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
             half _DirtNormalStrength;
             #include "Packages/com.motu.runtime/Runtime/Shaders/TerrainRockCommon.cginc"
             float4 _ProbeLocalPosition;
+            float4 _ProbeSlopeArea;
             float4 _ProbeEnvironment;
             float _ProbeBakedMap;
             float _ProbeRoadCoverage;
@@ -51,12 +55,15 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
                     return MotuTerrainBakedMapWeight(_ProbeLocalPosition.xyz).xxxx;
                 if (_ProbeDirtProjection > 0.5)
                 {
+                    float2 offset = (input.uv - 0.5) * _ProbeSlopeArea.xy;
+                    float3 localPosition = _ProbeLocalPosition.xyz + float3(offset.x, 0, offset.y);
+                    float normalUp = saturate(_ProbeNormalUp + offset.x * _ProbeSlopeArea.z);
                     MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
-                        _ProbeLocalPosition.xyz, _ProbeNormalUp,
+                        localPosition, normalUp,
                         half4(_ProbeDirtOverride, 0, 0, 0), _ProbeEnvironment);
-                    half projection = MotuDirtTextureProjection(coverage.topProjection, 0.25h, _ProbeNormalUp);
+                    half projection = MotuDirtTextureProjection(coverage.topProjection, 0.25h, normalUp);
                     half3 normal = MotuProceduralDirtNormal(half3(0, 1, 0),
-                        MotuTerrainFieldPosition(_ProbeLocalPosition.xyz), coverage.noise.broad, _DirtNormalStrength);
+                        MotuTerrainFieldPosition(localPosition), coverage.noise.broad, _DirtNormalStrength);
                     return float4(projection, coverage.dirt, coverage.rock, normal.x);
                 }
                 if (_ProbeWheatCoverage > 0.5 || _ProbeRoadCoverage > 0.5)

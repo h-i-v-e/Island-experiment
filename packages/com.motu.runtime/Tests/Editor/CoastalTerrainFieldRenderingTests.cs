@@ -1,5 +1,6 @@
 using System.Threading;
 using Motu.Islands;
+using Motu.Rendering;
 using Motu.Streaming;
 using NUnit.Framework;
 using UnityEditor;
@@ -156,9 +157,9 @@ namespace Motu.Tests
             }
         }
 
-        [TestCase(0f, 30f, 1f)]
-        [TestCase(1f, 45f, 0f)]
-        public void CoherentNoiseMovesAndSoftensTheStoneCutoff(float noiseValue, float cutoff, float rockAt37Degrees)
+        [TestCase(0f)]
+        [TestCase(1f)]
+        public void StoneSlopeCutoffStaysFixedAcrossNoiseValues(float noiseValue)
         {
             if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat))
                 Assert.Ignore("Terrain coverage comparison requires floating-point render targets.");
@@ -169,10 +170,12 @@ namespace Motu.Tests
             var previous = RenderTexture.active;
             try
             {
+                const float cutoff = 45f;
                 noise.SetPixels(new[] { new Color(noiseValue, noiseValue, noiseValue, 1f) });
                 noise.Apply();
                 material.SetTexture("_CliffNoise3D", noise);
                 material.SetFloat("_ProbeDirtProjection", 1f);
+                material.SetFloat("_RockBoundaryNoiseStrength", 0f);
 
                 float StoneAt(float degrees)
                 {
@@ -180,12 +183,67 @@ namespace Motu.Tests
                     return Sample(material, target, readback, 0, 0).z;
                 }
 
-                Assert.That(StoneAt(37f), Is.EqualTo(rockAt37Degrees).Within(.01f));
                 Assert.That(StoneAt(cutoff), Is.EqualTo(.5f).Within(.015f));
                 Assert.That(StoneAt(cutoff - 1.5f), Is.InRange(.02f, .45f));
                 Assert.That(StoneAt(cutoff + 1.5f), Is.InRange(.55f, .98f));
                 material.SetFloat("_ProbeDirtOverride", 1f);
                 Assert.That(StoneAt(cutoff + 10f), Is.EqualTo(0).Within(.005f));
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                Object.DestroyImmediate(noise);
+                Object.DestroyImmediate(readback);
+                Object.DestroyImmediate(target);
+                Object.DestroyImmediate(material);
+            }
+        }
+
+        [Test]
+        public void RockEdgeBreakupDisplacesTheContourOnACoarseSlope()
+        {
+            if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat))
+                Assert.Ignore("Terrain coverage comparison requires floating-point render targets.");
+            const int width = 128;
+            const int height = 96;
+            var material = new Material(Shader.Find("Hidden/Motu/Tests/Coastal Terrain Field"));
+            var target = new RenderTexture(width, height, 0, RenderTextureFormat.ARGBFloat);
+            var readback = new Texture2D(width, height, TextureFormat.RGBAFloat, false, true);
+            var noise = ProceduralNoiseTextures.CreateCliffNoiseTexture();
+            var previous = RenderTexture.active;
+            try
+            {
+                material.SetTexture("_CliffNoise3D", noise);
+                material.SetFloat("_ProbeDirtProjection", 1f);
+                material.SetVector("_ProbeLocalPosition", new Vector4(121f, 12f, 37f, 0f));
+                material.SetVector("_ProbeSlopeArea", new Vector4(32f, 24f, .018f, 0f));
+                material.SetFloat("_ProbeNormalUp", Mathf.Cos(45f * Mathf.Deg2Rad));
+
+                Color[] RenderCoverage(float strength)
+                {
+                    material.SetFloat("_RockBoundaryNoiseStrength", strength);
+                    Graphics.Blit(Texture2D.whiteTexture, target, material);
+                    RenderTexture.active = target;
+                    readback.ReadPixels(new Rect(0, 0, width, height), 0, 0);
+                    return readback.GetPixels();
+                }
+
+                var withoutBreakup = RenderCoverage(0f);
+                var withBreakup = RenderCoverage(.18f);
+                float edgeDisplacement = 0f;
+                for (var row = 0; row < height; row++)
+                {
+                    var start = row * width;
+                    Assert.That(withBreakup[start].b, Is.EqualTo(1f).Within(.005f));
+                    Assert.That(withBreakup[start + width - 1].b, Is.EqualTo(0f).Within(.005f));
+                    var originalEdge = System.Array.FindIndex(withoutBreakup, start, width, c => c.b < .5f);
+                    var brokenEdge = System.Array.FindIndex(withBreakup, start, width, c => c.b < .5f);
+                    Assert.That(originalEdge, Is.GreaterThan(start));
+                    Assert.That(brokenEdge, Is.GreaterThan(start));
+                    edgeDisplacement += Mathf.Abs(brokenEdge - originalEdge);
+                }
+                Assert.That(edgeDisplacement / height, Is.GreaterThan(2f),
+                    "Boundary strength should move the visible contour independently of the broad slope cutoff.");
             }
             finally
             {
