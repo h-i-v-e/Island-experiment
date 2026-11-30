@@ -189,7 +189,7 @@ namespace Motu.World
 
         public void BindReflectionCamera(Camera camera)
         {
-            hostState?.PrepareCamera(camera, ocean, environment: this);
+            hostState?.PrepareCamera(camera, ocean, environment: this, ensureReflection: true);
         }
 
         public static Vector3 SnapAnchor(

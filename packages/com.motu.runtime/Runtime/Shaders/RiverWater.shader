@@ -124,54 +124,47 @@ Shader "Motu/River Water"
 
             float4 Fragment(VertexOutput input) : SV_Target
             {
-                // The native lake chart encodes island X as -1 - X. Its planar
-                // coordinates keep ripples and refraction fixed over the basin.
+                // The native lake chart encodes island X as -1 - X.
                 bool standingWater = input.riverUv.x < -0.5;
-                float2 waterUv = input.riverUv;
-                waterUv.x = standingWater ? -1.0 - waterUv.x : waterUv.x;
-                float2 riverMetres = waterUv * _WorldSize;
-                float flowTime = standingWater ? 0.0 : _Time.y;
-                half flowWeight = standingWater ? 0.0h : 1.0h;
+                float2 riverMetres = input.riverUv * _WorldSize;
                 float3 viewDirection = normalize(
                     _WorldSpaceCameraPos.xyz - input.worldPosition);
-                float3 worldNormal = MotuFacingWaterNormal(
-                    input.worldNormal,
-                    viewDirection);
+                float3 baseNormal = normalize(input.worldNormal);
+                float3 detailNormal = normalize(UnityObjectToWorldNormal(float3(0, 1, 0)));
+                float roughness = .04;
+                float2 ripple = 0;
+                float2 refractionRipple = 0;
+                half whitewater = 0;
                 UNITY_LIGHT_ATTENUATION(
                     shadowAttenuation,
                     input,
                     input.worldPosition);
-                half verticalAlignment = abs(normalize(input.worldNormal).y);
-                half normalDeviation = 1.0h - verticalAlignment;
-                half fineSlopeWhitewater = smoothstep(
-                    _WhitewaterSlopeStart,
-                    max(_WhitewaterSlopeFull, _WhitewaterSlopeStart + 0.001h),
-                    normalDeviation) * flowWeight;
-                float roughness;
-                float3 detailNormal = MotuRiverDetailNormal(input.worldPosition, input.worldNormal,
-                    riverMetres, flowTime, fineSlopeWhitewater, roughness);
-                worldNormal = MotuFacingWaterNormal(detailNormal, viewDirection);
+                half verticalAlignment = abs(baseNormal.y);
+                if (!standingWater)
+                {
+                    half rapids = smoothstep(_WhitewaterSlopeStart,
+                        max(_WhitewaterSlopeFull, _WhitewaterSlopeStart + 0.001h),
+                        1.0h - verticalAlignment);
+                    detailNormal = MotuRiverDetailNormal(input.worldPosition, baseNormal,
+                        riverMetres, _Time.y, rapids, roughness);
+                    ripple = mul((float3x3)UNITY_MATRIX_V, detailNormal - baseNormal).xy;
+                    refractionRipple = ripple + MotuRiverDepthDistortion(riverMetres, _Time.y, rapids);
+                    whitewater = saturate(MotuRiverFoam(riverMetres, _Time.y, rapids) * _WhitewaterStrength);
+                    // Foam obscures the thin waterfall sheet from behind.
+                    half rearFacing = smoothstep(0.05h, 0.3h, -dot(baseNormal, viewDirection));
+                    whitewater = lerp(whitewater, 1.0h, saturate(_WaterfallBackFoam) * rapids * rearFacing);
+                }
+                float3 worldNormal = MotuFacingWaterNormal(detailNormal, viewDirection);
                 float waterDepth = MotuWaterDepth(
                     input.screenPosition,
                     input.surfaceEyeDepth);
                 float heightAboveSea = max(
                     input.islandLocalPosition.y - _SeaLevel,
                     0.0);
-                half estuaryWeight = flowWeight * (1.0h - smoothstep(
+                half estuaryWeight = standingWater ? 0.0h : 1.0h - smoothstep(
                     0.0,
                     max(_EstuaryBlendHeight, 0.001),
-                    heightAboveSea));
-
-                half whitewater = saturate(MotuRiverFoam(riverMetres, flowTime,
-                    fineSlopeWhitewater) * _WhitewaterStrength) * flowWeight;
-                // A foamy rear curtain disguises the thin sheet from behind.
-                // Keep its moving pattern and fade the veil out at grazing
-                // angles and along the flat river above/below the fall.
-                half rearFacing = smoothstep(0.05h, 0.3h,
-                    -dot(normalize(input.worldNormal), viewDirection));
-                half rearFoam = saturate(_WaterfallBackFoam)
-                    * fineSlopeWhitewater * rearFacing;
-                whitewater = lerp(whitewater, 1.0h, rearFoam);
+                    heightAboveSea);
 
                 half horizontalSurface = smoothstep(.65h, .96h, verticalAlignment);
 
@@ -188,20 +181,19 @@ Shader "Motu/River Water"
                     estuaryWeight)
                     * input.brightness
                     * waterIllumination;
-                float2 ripple = mul((float3x3)UNITY_MATRIX_V,
-                    detailNormal - normalize(input.worldNormal)).xy;
-                float2 refractionRipple = ripple + MotuRiverDepthDistortion(riverMetres,
-                    flowTime, fineSlopeWhitewater);
                 float pathLength;
                 float3 refracted = MotuWaterRefractDepthSafe(input.grabPosition, input.screenPosition,
                     input.surfaceEyeDepth, waterDepth, worldNormal, viewDirection, refractionRipple, pathLength);
-                // The shared reflection camera mirrors sea level, not uphill rivers
-                // or vertical waterfalls. Restrict it to the flat estuary surface.
-                float planarWeight = flowWeight * horizontalSurface
+                // Only the selected lake plane (or the sea at an estuary)
+                // can use the shared camera's reflection.
+                float planeDistance = abs(dot(_PlanarReflectionPlane, float4(input.worldPosition, 1)));
+                float lakeWeight = _PlanarReflectionLake * (1 - smoothstep(.01, .04, planeDistance));
+                float estuaryPlanar = (1 - _PlanarReflectionLake) * horizontalSurface
                     * (1 - smoothstep(0, .25, heightAboveSea));
                 float3 water = MotuWaterShadeOptics(waterBody, refracted, pathLength,
                     worldNormal, viewDirection, input.worldPosition, ripple, roughness,
-                    shadowAttenuation, cloud, planarWeight);
+                    shadowAttenuation, cloud, standingWater ? lakeWeight : estuaryPlanar,
+                    standingWater ? 1.0 : _ReflectionStrength);
                 fixed3 foamColour = MotuWaterIllumination(
                     worldNormal,
                     input.worldPosition,

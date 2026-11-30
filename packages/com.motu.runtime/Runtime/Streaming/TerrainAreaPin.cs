@@ -18,6 +18,7 @@ namespace Motu.Streaming
         private static int lastFrame = -1;
         private static float lastFixedTime = float.NegativeInfinity;
         internal static HashSet<TerrainAreaPin> Sources => sources;
+        internal static IReadOnlyList<TerrainTileStreamer> Residents => residents;
         internal bool RequiresNavigation => requireNavigation;
 
         public void Configure(Collider[] shapes, bool navigation = false, Behaviour owner = null)

@@ -60,6 +60,7 @@ namespace Motu.Streaming
             internal int[] batchIndices;
             internal int renderBatchIndex = -1;
             internal GameObject grassObject;
+            internal ReflectionLakeTile reflectionLake;
 
             internal Tile(GameObject gameObject, Mesh mesh, Mesh edgeMesh = null)
             {

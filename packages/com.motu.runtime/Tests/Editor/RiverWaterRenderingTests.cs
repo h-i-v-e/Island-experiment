@@ -1,6 +1,9 @@
 using System;
 using System.IO;
+using System.Reflection;
+using Motu.Islands;
 using Motu.Rendering;
+using Motu.Streaming;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEngine;
@@ -64,20 +67,137 @@ namespace Motu.Tests
         }
 
         [Test]
-        public void StandingWaterIgnoresRiverFlowAndFoam()
+        public void StandingWaterIgnoresRiverRipplesFlowAndFoam()
         {
             using var fixture = new Fixture();
             fixture.LookFrom(1, true);
             fixture.UseStandingWaterCoordinates();
+            fixture.Material.SetFloat("_AbsorptionStrength", 1f);
             fixture.Material.SetFloat("_WhitewaterStrength", 0);
+            fixture.Material.SetFloat("_RippleStrength", 0);
             var still = fixture.Capture();
             fixture.Material.SetFloat("_CoarseFlowSpeed", 20);
             fixture.Material.SetFloat("_FineFlowSpeed", 25);
+            fixture.Material.SetFloat("_RippleStrength", .5f);
+            fixture.Material.SetFloat("_SurfaceRoughness", .6f);
             fixture.Material.SetFloat("_WhitewaterStrength", 1);
             Assert.That(Difference(still, fixture.Capture()), Is.LessThan(.001f));
             fixture.Water.SetActive(false);
             Assert.That(Difference(still, fixture.Capture()), Is.GreaterThan(.01f),
                 "The lake surface must render while suppressing river flow and foam.");
+        }
+
+        [Test]
+        public void LakeSamplesThePlanarTextureOnlyOnTheSelectedLakePlane()
+        {
+            using var fixture = new Fixture();
+            fixture.LookFrom(1, true);
+            fixture.UseStandingWaterCoordinates();
+            fixture.Material.SetColor("_ReflectionColor", Color.black);
+            fixture.Material.SetColor("_ReflectionHorizonColor", Color.black);
+            Shader.SetGlobalFloat("_PlanarReflectionAvailable", 1);
+            Shader.SetGlobalFloat(PlanarWaterReflection.ReflectionLakeId, 1);
+            Shader.SetGlobalTexture(PlanarWaterReflection.TextureName, Texture2D.whiteTexture);
+            var projection = Matrix4x4.zero;
+            projection.SetColumn(3, new Vector4(.5f, .5f, 0, 1));
+            Shader.SetGlobalMatrix(PlanarWaterReflection.MatrixName, projection);
+            Shader.SetGlobalVector(PlanarWaterReflection.ReflectionPlaneId, new Vector4(0, 1, 0, -3.2f));
+            var mirrored = fixture.Capture("lake-mirrored");
+            Shader.SetGlobalVector(PlanarWaterReflection.ReflectionPlaneId, new Vector4(0, 1, 0, -9));
+            var fallback = fixture.Capture("lake-fallback");
+            Assert.That(Difference(mirrored, fallback), Is.GreaterThan(.002f));
+            Shader.SetGlobalFloat(PlanarWaterReflection.ReflectionLakeId, 0);
+            Shader.SetGlobalVector(PlanarWaterReflection.ReflectionPlaneId, new Vector4(0, 1, 0, -3.2f));
+            Assert.That(Difference(fallback, fixture.Capture()), Is.LessThan(.001f));
+        }
+
+        [Test]
+        public void ReflectionCameraReusesItsTextureWhenSwitchingFromLakeToSea()
+        {
+            using var fixture = new Fixture();
+            fixture.Water.SetActive(false);
+            var camera = fixture.Camera;
+            camera.orthographic = false;
+            camera.cullingMask = ~0;
+            camera.targetTexture = fixture.Target;
+            camera.farClipPlane = 300f;
+            var terrainObject = new GameObject("Reflection distance terrain fixture");
+            var sea = new GameObject("Test sea plane");
+            var terrain = terrainObject.AddComponent<TerrainTileStreamer>();
+            var riverRoot = new GameObject("Rivers");
+            riverRoot.transform.SetParent(terrainObject.transform, false);
+            var reflection = camera.gameObject.AddComponent<PlanarWaterReflection>();
+            using var settings = new SerializedObject(reflection);
+            settings.FindProperty("useSimplifiedShader").boolValue = false;
+            settings.ApplyModifiedPropertiesWithoutUndo();
+            reflection.Configure(sea.transform);
+            var group = BuildLakeGroup(terrain, riverRoot, fixture.Material);
+            try
+            {
+                camera.transform.position = new Vector3(0, 11, -18);
+                camera.transform.LookAt(new Vector3(0, 8, 0));
+                reflection.PrepareReflection();
+                var reflectionCamera = reflection.ReflectionCamera;
+                var target = reflectionCamera.targetTexture;
+                var lakeRender = reflection.ReflectionRenderCount;
+                Assert.That(Shader.GetGlobalFloat(PlanarWaterReflection.ReflectionLakeId), Is.EqualTo(1f));
+                Assert.That(reflectionCamera.transform.position.y, Is.EqualTo(5f).Within(.01f));
+
+                camera.transform.position = new Vector3(-50, 5, -12);
+                camera.transform.LookAt(new Vector3(0, 4, 0));
+                reflection.PrepareReflection();
+                Assert.That(reflection.ReflectionCamera, Is.SameAs(reflectionCamera));
+                Assert.That(reflectionCamera.targetTexture, Is.SameAs(target));
+                Assert.That(reflection.ReflectionRenderCount, Is.EqualTo(lakeRender + 1),
+                    "Switching targets must refresh immediately, even during the skipped frame.");
+                Assert.That(Shader.GetGlobalFloat(PlanarWaterReflection.ReflectionLakeId), Is.Zero);
+                Assert.That(reflectionCamera.transform.position.y, Is.EqualTo(-5f).Within(.01f));
+
+                Shader.SetGlobalTexture(PlanarWaterReflection.TextureName, Texture2D.blackTexture);
+                reflection.PrepareReflection();
+                Assert.That(reflection.ReflectionRenderCount, Is.EqualTo(lakeRender + 1));
+                Assert.That(Shader.GetGlobalTexture(PlanarWaterReflection.TextureName), Is.SameAs(target));
+            }
+            finally
+            {
+                Object.DestroyImmediate(reflection);
+                TerrainAreaPin.UnregisterResident(terrain);
+                TerrainTileStreamer.DestroyGroup(group);
+                Object.DestroyImmediate(terrainObject);
+                Object.DestroyImmediate(sea);
+            }
+        }
+
+        private static TerrainTileStreamer.TileGroup BuildLakeGroup(TerrainTileStreamer terrain,
+            GameObject riverRoot, Material material)
+        {
+            const int samplesPerTile = 3;
+            const int worldSize = 200;
+            const int dimension = TerrainTileStreamer.Lod1Resolution * (samplesPerTile - 1) + 1;
+            var heights = IslandPreparedColliderHeightMap.AllocateSamples(dimension * dimension);
+            for (var z = 0; z < dimension; z++)
+            for (var x = 0; x < dimension; x++)
+                heights[0][z * dimension + x] = x < 45 ? -.02f : .03f;
+            terrain.worldSize = worldSize;
+            terrain.colliderHeightMap = new IslandPreparedColliderHeightMap(
+                dimension, samplesPerTile, heights, worldSize);
+            const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(TerrainTileStreamer).GetField("riverRoot", fields).SetValue(terrain, riverRoot);
+            var tiles = new IslandPreparedMesh[TerrainTileStreamer.Lod1Resolution * TerrainTileStreamer.Lod1Resolution];
+            var vertices = new[]
+            {
+                new Vector3(-4, 8, -2), new Vector3(4, 8, -2),
+                new Vector3(4, 8, 4), new Vector3(-4, 8, 4),
+            };
+            var normals = new[] { Vector3.up, Vector3.up, Vector3.up, Vector3.up };
+            var uv = new[] { new Vector2(-1, 0), new Vector2(-2, 0), new Vector2(-2, 1), new Vector2(-1, 1) };
+            tiles[0] = new IslandPreparedMesh(vertices, normals, new[] { 0, 2, 1, 0, 3, 2 },
+                uv, Array.Empty<Color>(), Array.Empty<Vector2>());
+            var group = TerrainTileStreamer.CreatePreparedFeatureGroup(Vector2Int.zero, tiles,
+                riverRoot, material, "Lake fixture", trackLakes: true);
+            terrain.riverGroups.Add(Vector2Int.zero, group);
+            TerrainAreaPin.RegisterResident(terrain);
+            return group;
         }
 
         private static float Difference(Color[] first, Color[] second)
@@ -102,6 +222,10 @@ namespace Motu.Tests
             private readonly bool oldFog = RenderSettings.fog;
             private readonly float oldCloud = Shader.GetGlobalFloat("_MotuCloudEnabled");
             private readonly float oldReflection = Shader.GetGlobalFloat("_PlanarReflectionAvailable");
+            private readonly float oldReflectionLake = Shader.GetGlobalFloat(PlanarWaterReflection.ReflectionLakeId);
+            private readonly Vector4 oldReflectionPlane = Shader.GetGlobalVector(PlanarWaterReflection.ReflectionPlaneId);
+            private readonly Texture oldReflectionTexture = Shader.GetGlobalTexture(PlanarWaterReflection.TextureName);
+            private readonly Matrix4x4 oldReflectionMatrix = Shader.GetGlobalMatrix(PlanarWaterReflection.MatrixName);
             private readonly UniversalRendererData renderer = ScriptableObject.CreateInstance<UniversalRendererData>();
             private readonly UniversalRenderPipelineAsset pipeline;
             private readonly GameObject root = new GameObject("Waterfall rear render fixture");
@@ -114,6 +238,8 @@ namespace Motu.Tests
             private readonly GameObject backdrop;
             internal readonly GameObject Water;
             internal readonly Material Material = new Material(Shader.Find("Motu/River Water"));
+            internal Camera Camera => camera;
+            internal RenderTexture Target => target;
 
             internal Fixture()
             {
@@ -244,6 +370,15 @@ namespace Motu.Tests
                 for (var index = 0; index < uv.Length; index++)
                     uv[index].x = -1f - uv[index].x;
                 mesh.uv = uv;
+                // Native lake quads are horizontal in the island's local
+                // frame, including when they share the river material.
+                var positions = mesh.vertices;
+                for (var index = 0; index < positions.Length; index++)
+                    positions[index] = Water.transform.localRotation * positions[index];
+                mesh.vertices = positions;
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                Water.transform.localRotation = Quaternion.identity;
             }
 
             internal void SetBackground(Color colour) => backdropMaterial.SetColor("_BaseColor", colour);
@@ -280,6 +415,10 @@ namespace Motu.Tests
                 RenderSettings.fog = oldFog;
                 Shader.SetGlobalFloat("_MotuCloudEnabled", oldCloud);
                 Shader.SetGlobalFloat("_PlanarReflectionAvailable", oldReflection);
+                Shader.SetGlobalFloat(PlanarWaterReflection.ReflectionLakeId, oldReflectionLake);
+                Shader.SetGlobalVector(PlanarWaterReflection.ReflectionPlaneId, oldReflectionPlane);
+                Shader.SetGlobalTexture(PlanarWaterReflection.TextureName, oldReflectionTexture);
+                Shader.SetGlobalMatrix(PlanarWaterReflection.MatrixName, oldReflectionMatrix);
                 foreach (var item in new Object[] { root, target, image, mesh, Material,
                     noise, backdropMaterial, pipeline, renderer }) Object.DestroyImmediate(item);
             }

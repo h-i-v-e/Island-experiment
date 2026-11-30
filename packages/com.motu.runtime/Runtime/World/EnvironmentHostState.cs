@@ -59,7 +59,7 @@ namespace Motu.World
         }
 
         internal void PrepareCamera(Camera camera, OceanSurfaceController ocean, Color? background = null,
-            WorldEnvironmentController environment = null)
+            WorldEnvironmentController environment = null, bool ensureReflection = false)
         {
             if (camera == null || PlanarWaterReflection.IsReflectionCamera(camera)) return;
             if (!cameras.TryGetValue(camera, out var state))
@@ -67,7 +67,7 @@ namespace Motu.World
                 state = new CameraState(camera);
                 cameras.Add(camera, state);
             }
-            state.Bind(camera, ocean, environment);
+            state.Bind(camera, ocean, environment, ensureReflection);
             if (background.HasValue)
             {
                 camera.depthTextureMode |= DepthTextureMode.Depth;
@@ -133,8 +133,10 @@ namespace Motu.World
         {
             private readonly Color background;
             private readonly DepthTextureMode depth;
-            private readonly PlanarWaterReflection reflection;
+            private PlanarWaterReflection reflection;
             private readonly Transform plane;
+            private bool reflectionRequested;
+            private bool addedReflection;
             private OceanUnderwaterView underwater;
             private OceanSurfaceController previousOcean;
             private bool addedUnderwater;
@@ -147,9 +149,17 @@ namespace Motu.World
                 reflection = camera.GetComponent<PlanarWaterReflection>();
                 plane = reflection != null ? reflection.ReflectionPlane : null;
             }
-            internal void Bind(Camera camera, OceanSurfaceController ocean, WorldEnvironmentController environment)
+            internal void Bind(Camera camera, OceanSurfaceController ocean, WorldEnvironmentController environment,
+                bool ensureReflection)
             {
+                reflectionRequested |= ensureReflection;
                 if (ocean == null || ocean.SurfaceTransform == null) return;
+                if (reflectionRequested && camera.cameraType == CameraType.Game
+                    && reflection == null && camera.GetComponent<PlanarWaterReflection>() == null)
+                {
+                    reflection = camera.gameObject.AddComponent<PlanarWaterReflection>();
+                    addedReflection = true;
+                }
                 reflection?.Configure(ocean.SurfaceTransform);
                 if (camera.cameraType != CameraType.Game) return;
                 BindWetness(camera, environment);
@@ -180,7 +190,16 @@ namespace Motu.World
             }
             internal void Restore(Camera camera)
             {
-                if (reflection != null) reflection.Configure(plane);
+                if (reflection != null)
+                {
+                    if (addedReflection)
+                    {
+                        reflection.enabled = false;
+                        reflection.Configure(null);
+                        UnityObjectLifetime.DestroyUnityObject(reflection);
+                    }
+                    else reflection.Configure(plane);
+                }
                 if (wetness != null)
                 {
                     if (addedWetness)

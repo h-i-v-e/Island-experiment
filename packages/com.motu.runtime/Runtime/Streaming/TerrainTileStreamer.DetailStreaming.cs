@@ -773,7 +773,8 @@ namespace Motu.Streaming
                 preparedRiverTiles,
                 riverRoot,
                 riverMaterial,
-                "River");
+                "River",
+                trackLakes: true);
         }
 
         internal TileGroup CreateRiverRockGroup(Vector2Int parent)
@@ -791,7 +792,8 @@ namespace Motu.Streaming
             IslandPreparedMesh[] preparedTiles,
             GameObject featureRoot,
             Material material,
-            string label)
+            string label,
+            bool trackLakes = false)
         {
             GameObject root = null;
             var tiles = new Tile[Divisions * Divisions];
@@ -813,15 +815,10 @@ namespace Motu.Streaming
                             continue;
                         }
 
-                        var mesh = IslandMeshInterop.CreateRiverMesh(preparedMesh);
-                        preparedTiles[preparedIndex] = null;
                         var tileIndex = localY * Divisions + localX;
-                        var tileObject = new GameObject($"{label} LOD 1 tile {globalX},{globalY}");
-                        tileObject.layer = featureRoot.layer;
-                        tileObject.transform.SetParent(root.transform, false);
-                        tileObject.AddComponent<MeshFilter>().sharedMesh = mesh;
-                        AddShadowedRenderer(tileObject, material);
-                        tiles[tileIndex] = new Tile(tileObject, mesh);
+                        tiles[tileIndex] = CreatePreparedFeatureTile(root, material, label,
+                            globalX, globalY, preparedMesh, trackLakes);
+                        preparedTiles[preparedIndex] = null;
                     }
                 }
                 return new TileGroup(root, tiles, 0);
@@ -858,13 +855,8 @@ namespace Motu.Streaming
                     var prepared = preparedTiles[preparedIndex];
                     if (prepared != null)
                     {
-                        var mesh = IslandMeshInterop.CreateRiverMesh(prepared);
-                        var tile = new GameObject($"{label} LOD 1 tile {globalX},{globalY}");
-                        tile.layer = featureRoot.layer;
-                        tile.transform.SetParent(root.transform, false);
-                        tile.AddComponent<MeshFilter>().sharedMesh = mesh;
-                        AddShadowedRenderer(tile, material);
-                        group.tiles[localY * Divisions + localX] = new Tile(tile, mesh);
+                        group.tiles[localY * Divisions + localX] = CreatePreparedFeatureTile(root,
+                            material, label, globalX, globalY, prepared, featureRoot == riverRoot);
                     }
                     if (timer.Elapsed.TotalMilliseconds >= uploadBudgetMilliseconds)
                     {
@@ -886,6 +878,21 @@ namespace Motu.Streaming
             {
                 if (group != null) DestroyGroup(group);
             }
+        }
+
+        private static Tile CreatePreparedFeatureTile(GameObject root, Material material,
+            string label, int x, int y, IslandPreparedMesh prepared, bool trackLakes)
+        {
+            var mesh = IslandMeshInterop.CreateRiverMesh(prepared);
+            var tileObject = new GameObject($"{label} LOD 1 tile {x},{y}");
+            tileObject.layer = root.layer;
+            tileObject.transform.SetParent(root.transform, false);
+            tileObject.AddComponent<MeshFilter>().sharedMesh = mesh;
+            var renderer = AddShadowedRenderer(tileObject, material);
+            return new Tile(tileObject, mesh)
+            {
+                reflectionLake = trackLakes ? ReflectionLakeTile.Create(prepared, renderer) : null,
+            };
         }
 
         private void SetRiverGroupActive(Vector2Int key, bool active)

@@ -296,7 +296,8 @@ Shader "Motu/Sea Water"
                 refractedScene = lerp(waterBody, refractedScene,
                     MotuOceanSeabedVisibility(refractedPosition.y, seaLevel));
                 float3 water = MotuWaterShadeOptics(waterBody, refractedScene, pathLength, worldNormal,
-                    viewDirection, input.worldPosition, reflectionRipple, roughness, shadowAttenuation, cloud, 1);
+                    viewDirection, input.worldPosition, reflectionRipple, roughness, shadowAttenuation,
+                    cloud, 1.0 - _PlanarReflectionLake);
                 water = lerp(water, _Color.rgb * waterIllumination,
                     MotuOceanCoastalTint(input.worldPosition.xz));
                 float3 litWhitecap = _WhitecapColour.rgb * waterIllumination;

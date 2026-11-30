@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using Motu.Streaming;
 using UnityEngine;
 using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
@@ -22,6 +23,9 @@ namespace Motu.Rendering
         private static readonly int ReflectionTextureId = Shader.PropertyToID(TextureName);
         private static readonly int ReflectionMatrixId = Shader.PropertyToID(MatrixName);
         private static readonly int ReflectionAvailableId = Shader.PropertyToID(AvailableName);
+        internal static readonly int ReflectionLakeId = Shader.PropertyToID("_PlanarReflectionLake");
+        internal static readonly int ReflectionPlaneId = Shader.PropertyToID("_PlanarReflectionPlane");
+        private static readonly int ReflectionMaxMipId = Shader.PropertyToID("_PlanarReflectionMaxMip");
         private static readonly int ReflectionViewerPositionId = Shader.PropertyToID(
             ViewerPositionName);
         private static readonly int ReflectionFogSettingsId = Shader.PropertyToID(FogSettingsName);
@@ -59,6 +63,10 @@ namespace Motu.Rendering
         private bool hasRenderedReflection;
         private int framesUntilRender;
         private int reflectionRenderCount;
+        private readonly Plane[] viewFrustum = new Plane[6];
+        private Plane renderedPlane;
+        private bool renderedLake;
+        private Matrix4x4 renderedMatrix;
 
         public Transform ReflectionPlane => reflectionPlane;
         public Camera ReflectionCamera => reflectionCamera;
@@ -130,17 +138,36 @@ namespace Motu.Rendering
             }
             EnsureSourceDepthTexture();
 
-            EnsureReflectionCamera();
-            EnsureReflectionTexture();
-            if (hasRenderedReflection && framesUntilRender > 0)
+            var seaPlane = new Plane(reflectionPlane.up, reflectionPlane.position);
+            var seaRenderer = reflectionPlane.GetComponent<Renderer>();
+            var seaVisible = reflectionPlane.gameObject.activeInHierarchy
+                && (seaRenderer == null || seaRenderer.enabled
+                    && (sourceCamera.cullingMask & (1 << seaRenderer.gameObject.layer)) != 0);
+            var useLake = TerrainTileStreamer.TrySelectReflectionLake(sourceCamera, seaPlane,
+                seaVisible, hasRenderedReflection && renderedLake ? renderedPlane : null,
+                viewFrustum, out var lakePlane);
+            if (!useLake && !seaVisible)
             {
-                framesUntilRender--;
-                Shader.SetGlobalFloat(ReflectionAvailableId, 1f);
+                hasRenderedReflection = false;
+                Shader.SetGlobalFloat(ReflectionAvailableId, 0f);
                 return;
             }
-            RenderReflection();
+            var plane = useLake ? lakePlane : seaPlane;
+            EnsureReflectionCamera();
+            EnsureReflectionTexture();
+            if (hasRenderedReflection && framesUntilRender > 0 && useLake == renderedLake
+                && TerrainTileStreamer.ReflectionPlanesMatch(plane, renderedPlane))
+            {
+                framesUntilRender--;
+                PublishReflection();
+                return;
+            }
+            RenderReflection(plane);
+            renderedPlane = plane;
+            renderedLake = useLake;
             hasRenderedReflection = true;
             framesUntilRender = Mathf.Max(frameInterval - 1, 0);
+            PublishReflection();
         }
 
         private void EnsureReflectionCamera()
@@ -199,7 +226,7 @@ namespace Motu.Rendering
             framesUntilRender = 0;
         }
 
-        private void RenderReflection()
+        private void RenderReflection(Plane surface)
         {
             reflectionCamera.CopyFrom(sourceCamera);
             reflectionCamera.enabled = false;
@@ -214,13 +241,13 @@ namespace Motu.Rendering
                 & reflectionLayers.value
                 & ~waterMask;
 
-            var planePosition = reflectionPlane.position;
-            var planeNormal = reflectionPlane.up.normalized;
+            var planeNormal = surface.normal;
+            var planePosition = -surface.distance * planeNormal;
             var plane = new Vector4(
                 planeNormal.x,
                 planeNormal.y,
                 planeNormal.z,
-                -Vector3.Dot(planeNormal, planePosition));
+                surface.distance);
             var reflectionMatrix = CalculateReflectionMatrix(plane);
 
             var reflectedPosition = reflectionMatrix.MultiplyPoint(sourceCamera.transform.position);
@@ -287,7 +314,6 @@ namespace Motu.Rendering
             }
 
             reflectionTexture.GenerateMips();
-            Shader.SetGlobalFloat("_PlanarReflectionMaxMip", reflectionTexture.mipmapCount - 1);
             var gpuProjection = GL.GetGPUProjectionMatrix(
                 reflectionCamera.projectionMatrix,
                 true);
@@ -301,12 +327,22 @@ namespace Motu.Rendering
             textureScaleAndOffset.m03 = 0.5f;
             textureScaleAndOffset.m13 = 0.5f;
             textureScaleAndOffset.m23 = 0.5f;
-            Shader.SetGlobalTexture(ReflectionTextureId, reflectionTexture);
-            Shader.SetGlobalMatrix(
-                ReflectionMatrixId,
-                textureScaleAndOffset * gpuProjection * reflectionCamera.worldToCameraMatrix);
-            Shader.SetGlobalFloat(ReflectionAvailableId, 1f);
+            renderedMatrix = textureScaleAndOffset * gpuProjection * reflectionCamera.worldToCameraMatrix;
             reflectionRenderCount++;
+        }
+
+        private void PublishReflection()
+        {
+            // Cached passes still need to publish this view's texture and
+            // plane when another viewer camera has rendered in between.
+            var normal = renderedPlane.normal;
+            Shader.SetGlobalTexture(ReflectionTextureId, reflectionTexture);
+            Shader.SetGlobalMatrix(ReflectionMatrixId, renderedMatrix);
+            Shader.SetGlobalFloat(ReflectionMaxMipId, reflectionTexture.mipmapCount - 1);
+            Shader.SetGlobalVector(ReflectionPlaneId,
+                new Vector4(normal.x, normal.y, normal.z, renderedPlane.distance));
+            Shader.SetGlobalFloat(ReflectionLakeId, renderedLake ? 1f : 0f);
+            Shader.SetGlobalFloat(ReflectionAvailableId, 1f);
         }
 
         private Vector4 CameraSpacePlane(
@@ -356,7 +392,8 @@ namespace Motu.Rendering
         private void ReleaseResources()
         {
             Shader.SetGlobalFloat(ReflectionAvailableId, 0f);
-            Shader.SetGlobalFloat("_PlanarReflectionMaxMip", 0);
+            Shader.SetGlobalFloat(ReflectionMaxMipId, 0);
+            Shader.SetGlobalFloat(ReflectionLakeId, 0);
             lastRenderUsedSimplifiedShader = false;
             hasRenderedReflection = false;
             framesUntilRender = 0;

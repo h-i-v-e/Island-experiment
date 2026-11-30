@@ -6,6 +6,8 @@ float _SurfaceRoughness;
 float4 _AbsorptionCoefficients;
 float _AbsorptionStrength;
 float _PlanarReflectionMaxMip;
+float _PlanarReflectionLake;
+float4 _PlanarReflectionPlane;
 
 float MotuWaterFresnel(float cosine)
 {
@@ -111,7 +113,8 @@ float3 MotuWaterRefractDepthSafe(float4 grabPosition, float4 screenPosition, flo
 }
 
 float3 MotuWaterShadeOptics(float3 body, float3 refracted, float pathLength, float3 normal,
-    float3 view, float3 worldPosition, float2 ripple, float roughness, float shadow, MotuCloudLighting cloud, float planarWeight)
+    float3 view, float3 worldPosition, float2 ripple, float roughness, float shadow,
+    MotuCloudLighting cloud, float planarWeight, float reflectionStrength)
 {
     float3 transmission = MotuWaterTransmission(pathLength);
     float3 volume = refracted * transmission + body * (1-transmission);
@@ -124,7 +127,7 @@ float3 MotuWaterShadeOptics(float3 body, float3 refracted, float pathLength, flo
     float3 planar = tex2Dlod(_PlanarReflectionTexture, float4(saturate(uv), 0, mip)).rgb * lerp(.08, 1, _WaterSkyExposure);
     float weight = saturate(_PlanarReflectionAvailable * _PlanarReflectionWeight * planarWeight * inBounds);
     float3 reflection = lerp(sky, planar, weight) * lerp(.3, 1, shadow * cloud.ambientTransmittance);
-    float fresnel = saturate(MotuWaterFresnel(dot(normal, view)) * _ReflectionStrength);
+    float fresnel = saturate(MotuWaterFresnel(dot(normal, view)) * reflectionStrength);
     float3 light = normalize(UnityWorldSpaceLightDir(worldPosition));
     float glint = MotuWaterSunSpecular(normal, view, light, roughness) * _SunGlintStrength
         * shadow * cloud.directTransmittance;
@@ -132,5 +135,13 @@ float3 MotuWaterShadeOptics(float3 body, float3 refracted, float pathLength, flo
     // reflected environment, not to moonlight or nearby lantern highlights.
     return volume * (1-fresnel) + reflection * fresnel + _LightColor0.rgb * glint
         + MotuWaterAdditionalSpecular(normal, view, worldPosition, roughness);
+}
+
+float3 MotuWaterShadeOptics(float3 body, float3 refracted, float pathLength, float3 normal,
+    float3 view, float3 worldPosition, float2 ripple, float roughness, float shadow,
+    MotuCloudLighting cloud, float planarWeight)
+{
+    return MotuWaterShadeOptics(body, refracted, pathLength, normal, view, worldPosition,
+        ripple, roughness, shadow, cloud, planarWeight, _ReflectionStrength);
 }
 #endif
