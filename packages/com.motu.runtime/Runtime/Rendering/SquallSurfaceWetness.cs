@@ -13,8 +13,8 @@ namespace Motu.Rendering
         private Camera view;
         internal bool PendingOwnerRemoval { get; set; }
         internal WorldEnvironmentController Environment => environment;
-        public float Wetness => state.Amount;
-        public float RainIntensity => state.Rain;
+        public float Wetness => WorldSquallRain.IsSheltered(view) ? 0f : state.Amount;
+        public float RainIntensity => WorldSquallRain.IsSheltered(view) ? 0f : state.Rain;
 
         public void Configure(WorldEnvironmentController owner)
         {
@@ -43,11 +43,13 @@ namespace Motu.Rendering
             var settings = environment != null ? environment.Weather.Squalls : SquallWeatherSettings.Default;
             var rain = environment != null && environment.IsInstalled && environment.isActiveAndEnabled
                 ? environment.SquallRainIntensityAt(transform.position) : 0;
+            // Keep the outdoor wetness history while the camera is under cover.
             state.Advance(rain, deltaTime, settings.WettingSeconds, settings.DryingSeconds);
         }
 
         internal bool NeedsRender => isActiveAndEnabled && state.Amount > .0001f
-            && environment != null && environment.Weather.Squalls.SurfaceWetness > 0;
+            && environment != null && environment.Weather.Squalls.SurfaceWetness > 0
+            && !WorldSquallRain.IsSheltered(view);
 
         internal Material PrepareMaterial()
         {

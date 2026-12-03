@@ -18,6 +18,7 @@ Shader "Motu/Squall Cloud"
             #include "../SquallVolume.cginc"
             float4 _MotuIslandHorizonColour;
             float4 _MotuSquallRenderSize;
+            float _MotuSquallRainSheltered;
             struct Input { float4 vertex : POSITION; };
             struct Varyings { float4 position : SV_POSITION; float3 world : TEXCOORD0; };
             Varyings Vertex(Input input)
@@ -71,7 +72,7 @@ Shader "Motu/Squall Cloud"
                     half cloud = MotuSquallCloudDensity(position);
                     float pixelFootprint = lerp(2 * travel / max(1, _MotuSquallRenderSize.y * abs(UNITY_MATRIX_P[1][1])),
                         2 * unity_OrthoParams.y / _MotuSquallRenderSize.y, unity_OrthoParams.w);
-                    half rain = MotuSquallRainDensity(position, max(stepLength, pixelFootprint));
+                    half rain = _MotuSquallRainSheltered > .5 ? 0 : MotuSquallRainDensity(position, max(stepLength, pixelFootprint));
                     float cloudExtinction = cloud * _SquallLayer.w / 280;
                     // Keep the storm-sized curtain readable behind nearby drops.
                     float rainExtinction = rain * .036;

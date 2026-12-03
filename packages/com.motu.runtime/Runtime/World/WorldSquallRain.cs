@@ -1,4 +1,5 @@
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace Motu.World
 {
@@ -9,6 +10,20 @@ namespace Motu.World
         internal const float FallSpeed = 38f;
         internal const float ParticleLifetime = 1.35f;
         internal static Vector2 Drift(Vector2 wind) => Vector2.ClampMagnitude(wind * .85f, 40f);
+
+        internal static bool IsSheltered(Camera camera)
+        {
+            if (camera == null || camera.cameraType != CameraType.Game) return false;
+            var scene = camera.gameObject.scene;
+            if (!scene.IsValid()) return false;
+
+            // Cast from the sky so one-sided deck and roof meshes count as cover.
+            const float roofReach = 32f;
+            var above = camera.transform.position + Vector3.up * roofReach;
+            return scene.GetPhysicsScene().Raycast(above, Vector3.down, out var hit, roofReach - .02f,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
+                && hit.collider is not CharacterController;
+        }
 
         internal static float IntensityAt(WorldSquallState state, SquallWeatherSettings settings,
             Vector3 viewer, Vector2 drift, float cloudBaseWorldY)

@@ -14,6 +14,7 @@ Shader "Motu/Squall Rain"
             #pragma target 3.5
             #include "../MotuUrp.hlsl"
             float _SquallFlash;
+            float _MotuSquallRainSheltered;
             struct Input { float4 vertex : POSITION; float2 uv : TEXCOORD0; half4 colour : COLOR; };
             struct Varyings { float4 position : SV_POSITION; float2 uv : TEXCOORD0; half4 colour : COLOR; };
             Varyings Vertex(Input input)
@@ -25,6 +26,7 @@ Shader "Motu/Squall Rain"
             }
             half4 Fragment(Varyings input) : SV_Target
             {
+                clip(.5 - _MotuSquallRainSheltered);
                 half width = 1 - smoothstep(.12, .5, abs(input.uv.x - .5));
                 half ends = smoothstep(0, .08, input.uv.y) * (1 - smoothstep(.65, 1, input.uv.y));
                 half daylight = lerp(1, .12, saturate(_MotuCloudNightStrength));

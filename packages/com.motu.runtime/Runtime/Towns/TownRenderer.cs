@@ -308,7 +308,16 @@ namespace Motu.Towns
                         if (renderers.Count == 0) shellBounds = mesh.bounds;
                         else shellBounds.Encapsulate(mesh.bounds);
                     }
-                    renderers.Add(AddMesh(root.transform, mesh, Resolve(part.material), mesh.name).GetComponent<Renderer>());
+                    var surface = AddMesh(root.transform, mesh, Resolve(part.material), mesh.name);
+                    // Church ceilings have no continuous collision surface. Use the simplified roof
+                    // for overhead weather queries, with physical contacts excluded.
+                    if (source.is_church && level == 1 && part.material == "roof")
+                    {
+                        var roof = surface.AddComponent<MeshCollider>();
+                        roof.sharedMesh = mesh;
+                        roof.excludeLayers = Physics.AllLayers;
+                    }
+                    renderers.Add(surface.GetComponent<Renderer>());
                 }
                 lods[level] = new LOD(level == 0 ? 0.3f : level == 1 ? 0.08f : 0f, renderers.ToArray());
             }
