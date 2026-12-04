@@ -89,6 +89,11 @@ namespace Motu.Islands
         private Matrix4x4 appliedWorldToLocal;
         private bool hasAppliedWorldToLocal;
 
+        private float loadingProgress;
+        internal float LoadingProgress => Volatile.Read(ref loadingProgress);
+
+        private void ReportLoadingProgress(float progress) => Volatile.Write(ref loadingProgress, progress);
+
         public bool IsGenerating => generationLifecycle.IsGenerating;
         public bool HasActiveRuntime => islandRuntime != null
             && islandRuntime.State == IslandRuntimeState.Active;
@@ -209,6 +214,7 @@ namespace Motu.Islands
             {
                 return false;
             }
+            ReportLoadingProgress(.03f);
             status = "Generating island on CPU in background...";
             IslandPreparedData prepared = null;
             var installationStarted = false;
@@ -224,7 +230,8 @@ namespace Motu.Islands
                 prepared = await IslandGenerationWorker.GenerateAsync(
                     request,
                     cancellation.Token,
-                    prepareNavigation: !managedByWorld);
+                    prepareNavigation: !managedByWorld,
+                    reportProgress: ReportLoadingProgress);
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (generationLifecycle.IsDestroyed || !isActiveAndEnabled)
                 {

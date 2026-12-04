@@ -100,6 +100,8 @@ namespace Motu.Rendering
                 Gizmos.matrix = transform.localToWorldMatrix;
                 Gizmos.color = Color.cyan;
                 Gizmos.DrawWireMesh(convexHull.Boundary);
+                if (convexHullExtension != null && convexHullExtension.IsValid)
+                    Gizmos.DrawWireMesh(convexHullExtension.Boundary);
                 Gizmos.matrix = previous;
                 return;
             }

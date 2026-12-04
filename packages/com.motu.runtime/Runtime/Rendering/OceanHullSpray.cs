@@ -32,6 +32,8 @@ namespace Motu.Rendering
         [Tooltip("Over-deck jet angle above the ship's deck plane. Gravity then brings the water onto the deck.")]
         [Range(-45, 45)] [SerializeField] private float inwardLaunchAngle = 10f;
         [Header("Emission")]
+        [Tooltip("Suppress particles aft of this ship-local Z. The full waterline is still sampled for hull audio.")]
+        [SerializeField] private float minimumEmissionZ = float.NegativeInfinity;
         [Tooltip("Particles per second, per metre of waterline, per metre of wave penetration.")]
         [Min(0)] [SerializeField] private float emissionDensity = 24f;
         [Min(1)] [SerializeField] private int maximumEmissionRate = 1500;
@@ -170,8 +172,12 @@ namespace Motu.Rendering
             for (var i = 0; i < worldPoints.Length; i++)
             {
                 var j = (i + 1) % worldPoints.Length;
-                segments[i] = valid[i] && valid[j]
-                    ? WetSegment.Between(depths[i], depths[j], Vector3.Distance(worldPoints[i], worldPoints[j])) : default;
+                segments[i] = GetEmissionSegment(i, j);
+                if (segments[i].Integral <= 0)
+                {
+                    fractions[i] = 0;
+                    continue;
+                }
                 var tangent = (worldPoints[j] - worldPoints[i]).normalized;
                 var outward = Vector3.Cross(up, tangent).normalized;
                 var shipVelocity = body != null ? body.GetPointVelocity((worldPoints[i] + worldPoints[j]) * .5f) : Vector3.zero;
@@ -179,7 +185,6 @@ namespace Motu.Rendering
                 strengthMultipliers[i] = StrengthMultiplier(shipVelocity, waveVelocity, outward, relativeVelocityInfluence)
                     * Mathf.Min(sampleConfidences[i], sampleConfidences[j]);
                 demand += segments[i].Integral * strengthMultipliers[i];
-                if (segments[i].Integral <= 0) fractions[i] = 0;
             }
             // Keep at most one short frame's credit, so neither GPU delays nor
             // particle limits accumulate a burst. The budget also bounds rounding.
@@ -255,6 +260,17 @@ namespace Motu.Rendering
             firstSegment = (firstSegment + 1) % worldPoints.Length;
         }
 
+        private WetSegment GetEmissionSegment(int i, int j)
+        {
+            if (!valid[i] || !valid[j]) return default;
+            float a = waterline[i].z, b = waterline[j].z;
+            if (a < minimumEmissionZ && b < minimumEmissionZ) return default;
+            float start = a < minimumEmissionZ ? (minimumEmissionZ - a) / (b - a) : 0;
+            float end = b < minimumEmissionZ ? (minimumEmissionZ - a) / (b - a) : 1;
+            float length = Vector3.Distance(worldPoints[i], worldPoints[j]);
+            return WetSegment.Between(depths[i], depths[j], length, start, end);
+        }
+
         internal static bool TryProjectEmissionOrigin(Vector3 point, Vector3 hullUp,
             float surfaceHeight, out Vector3 origin)
         {
@@ -304,12 +320,14 @@ namespace Motu.Rendering
             private WetSegment(float start, float end, float a, float b, float length)
             { Start = start; End = end; DepthStart = a; DepthEnd = b; Integral = length * (end - start) * (a + b) * .5f; }
 
-            internal static WetSegment Between(float a, float b, float length)
+            internal static WetSegment Between(float a, float b, float length, float start = 0, float end = 1)
             {
                 if (a <= 0 && b <= 0) return default;
-                var start = a < 0 ? a / (a - b) : 0;
-                var end = b < 0 ? a / (a - b) : 1;
-                return new WetSegment(start, end, Mathf.Max(0, a), Mathf.Max(0, b), length);
+                if (a < 0) start = Mathf.Max(start, a / (a - b));
+                if (b < 0) end = Mathf.Min(end, a / (a - b));
+                return end > start
+                    ? new WetSegment(start, end, Mathf.Max(0, Mathf.Lerp(a, b, start)), Mathf.Max(0, Mathf.Lerp(a, b, end)), length)
+                    : default;
             }
 
             internal float Sample(float uniform)

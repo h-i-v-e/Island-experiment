@@ -168,8 +168,10 @@ namespace Motu.World
         }
 
         private bool ShouldPreemptGeneration(IslandRuntimeEntry running, IslandRuntimeEntry incoming)
-            => NeedsGeneration(incoming) && (NeedsImmediateDetails(incoming) && !NeedsImmediateDetails(running)
-                || WantsDetailedIsland(incoming) && !WantsDetailedIsland(running));
+            => NeedsGeneration(incoming) && !IsCurrentPlayerCell(running)
+                && (IsCurrentPlayerCell(incoming)
+                    || NeedsImmediateDetails(incoming) && !NeedsImmediateDetails(running)
+                    || WantsDetailedIsland(incoming) && !WantsDetailedIsland(running));
 
         private bool IsInsideGenerationCorridor(
             IslandRuntimeEntry entry,

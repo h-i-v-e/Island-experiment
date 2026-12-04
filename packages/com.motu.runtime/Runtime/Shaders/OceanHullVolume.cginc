@@ -3,9 +3,10 @@
 
 // Render geometry only. OceanSurfaceQuery/buoyancy deliberately never include this.
 int _MotuHullCount;
-float4 _MotuHullPlanes[512];
-float4 _MotuHullMinimum[4]; // XYZ world AABB, W face count
-float4 _MotuHullMaximum[4]; // XYZ world AABB, W unused
+// Four ships with up to two volumes each, matching OceanDeckWaveClamp.
+float4 _MotuHullPlanes[1024];
+float4 _MotuHullMinimum[8]; // XYZ world AABB, W face count
+float4 _MotuHullMaximum[8]; // XYZ world AABB, W unused
 
 bool MotuHullVerticalInterval(float2 xz, int hull, out float bottom, out float top)
 {

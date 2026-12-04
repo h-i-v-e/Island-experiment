@@ -22,14 +22,15 @@ namespace Motu.Islands
         }
 
         internal static async Task<IslandPreparedData> GenerateAsync(
-            IslandGenerationRequest request, CancellationToken cancellationToken, bool prepareNavigation = true)
+            IslandGenerationRequest request, CancellationToken cancellationToken, bool prepareNavigation = true,
+            System.Action<float> reportProgress = null)
         {
             if (request == null) throw new System.ArgumentNullException(nameof(request));
             await PreparationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 return await Task.Run(() => IslandPreparationPipeline.PrepareIsland(
-                        request, cancellationToken, prepareNavigation),
+                        request, cancellationToken, prepareNavigation, reportProgress),
                     cancellationToken).ConfigureAwait(false);
             }
             finally { PreparationGate.Release(); }

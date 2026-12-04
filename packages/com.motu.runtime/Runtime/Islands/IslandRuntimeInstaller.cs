@@ -26,6 +26,7 @@ namespace Motu.Islands
                 CancellationToken cancellationToken,
                 UnityFrameBudget frameBudget)
             {
+                generator.ReportLoadingProgress(.78f);
                 var descriptor = request.Descriptor;
                 generator.ClearGeneratedContent();
                 generator.DestroyRuntimeMaterials();
@@ -62,6 +63,7 @@ namespace Motu.Islands
                 generator.islandRuntime.SetCaveStreamer(caves);
                 await caves.InitializeAsync(prepared.caves, generator.terrainMaterial, cancellationToken, frameBudget);
 
+                generator.ReportLoadingProgress(.85f);
                 var terrainRoot = new GameObject("Terrain Tiles");
                 terrainRoot.transform.SetParent(generator.runtimeRoot.transform, false);
                 generator.terrainStreamer = terrainRoot.AddComponent<TerrainTileStreamer>();
@@ -98,6 +100,7 @@ namespace Motu.Islands
                     frameBudget,
                     prepared.boulderColliders,
                     prepared.wheat);
+                generator.ReportLoadingProgress(.94f);
                 generator.terrainStreamer.InstallRoadDecorations(prepared.town?.roadDecorations,
                     request.RoadsideDecorationVariants);
                 generator.terrainStreamer.SetWaterfallFootDebug(

@@ -140,6 +140,7 @@ namespace Motu.World
         private float observedDetailPreparationSeconds;
         internal bool hasPreviousTargetPosition;
         internal float nextDiscoveryTime;
+        private Vector2Int? lastDiscoveryCell;
         private IIslandGenerationRequestFactory islandGenerationRequestFactory;
 
         public IslandGenerator FocusedIsland => focusedIsland;
@@ -314,8 +315,10 @@ namespace Motu.World
             UpdateTravelPrediction(target.position);
             lastQueryPosition = target.position;
             hasQueryPosition = true;
-            if (Time.unscaledTime >= nextDiscoveryTime)
+            var cell = WorldToCell(lastQueryPosition);
+            if (cell != lastDiscoveryCell || Time.unscaledTime >= nextDiscoveryTime)
             {
+                lastDiscoveryCell = cell;
                 nextDiscoveryTime = Time.unscaledTime + discoveryRefreshSeconds;
                 RefreshDiscovery(lastQueryPosition, projectedGenerationPosition);
             }
@@ -395,6 +398,21 @@ namespace Motu.World
                 && IslandGenerationRequestFactory is CoherentIslandFactory coherent
                     ? coherent.GetSunLatitudeDegrees(target.position.z)
                     : (float?)null;
+        }
+
+        /// <summary>Reports unfinished detailed terrain for the cell occupied by the streaming target.</summary>
+        public bool TryGetCurrentIslandLoading(out float progress)
+        {
+            progress = 0f;
+            if (!isActiveAndEnabled) return false;
+            var target = ResolveStreamingTarget();
+            if (target == null || !managedIslands.TryGetValue(WorldToCell(target.position), out var entry)) return false;
+
+            var generator = entry.Generator;
+            if (generator == null) return true;
+            if (!generator.IsGenerating) return !generator.HasActiveRuntime;
+            progress = generator.LoadingProgress;
+            return true;
         }
 
         /// <summary>Read-only terrain collider residency at a world position.</summary>
@@ -498,11 +516,11 @@ namespace Motu.World
         }
 
         private bool WantsDetailedIsland(IslandRuntimeEntry entry) =>
-            ViewerDistance(entry, lastQueryPosition) <= DetailPreloadRadius
+            IsCurrentPlayerCell(entry) || ViewerDistance(entry, lastQueryPosition) <= DetailPreloadRadius
             || ViewerDistance(entry, projectedGenerationPosition) <= DetailPreloadRadius;
 
         private bool KeepsDetailedIsland(IslandRuntimeEntry entry) =>
-            ViewerDistance(entry, lastQueryPosition) <= DetailUnloadRadius
+            IsCurrentPlayerCell(entry) || ViewerDistance(entry, lastQueryPosition) <= DetailUnloadRadius
             || ViewerDistance(entry, projectedGenerationPosition) <= DetailPreloadRadius;
 
         private bool NeedsGeneration(IslandRuntimeEntry entry) => entry.Horizon == null
@@ -659,7 +677,9 @@ namespace Motu.World
         {
             // Terrain needed now wins over predicted destinations; lookahead
             // must not displace the island beneath the viewer at the resident cap.
-            var comparison = NeedsImmediateDetails(second).CompareTo(NeedsImmediateDetails(first));
+            var comparison = IsCurrentPlayerCell(second).CompareTo(IsCurrentPlayerCell(first));
+            if (comparison != 0) return comparison;
+            comparison = NeedsImmediateDetails(second).CompareTo(NeedsImmediateDetails(first));
             if (comparison != 0) return comparison;
             comparison = WantsDetailedIsland(second).CompareTo(WantsDetailedIsland(first));
             if (comparison != 0) return comparison;
@@ -672,9 +692,11 @@ namespace Motu.World
                     second.Descriptor.IslandId);
         }
 
+        private bool IsCurrentPlayerCell(IslandRuntimeEntry entry) =>
+            hasQueryPosition && entry.Descriptor.WorldCell == WorldToCell(lastQueryPosition);
+
         private bool NeedsImmediateDetails(IslandRuntimeEntry entry) =>
-            entry.Descriptor.WorldCell == WorldToCell(lastQueryPosition)
-            || ViewerDistance(entry, lastQueryPosition) <= Lod3DistanceMetres;
+            IsCurrentPlayerCell(entry) || ViewerDistance(entry, lastQueryPosition) <= Lod3DistanceMetres;
 
         private bool ReserveResidentCapacity(
             IslandRuntimeEntry incoming,
