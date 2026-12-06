@@ -9,6 +9,8 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
         _ProbeRoadCoverage ("Probe road coverage", Float) = 0
         _ProbeWheatCoverage ("Probe wheat coverage", Float) = 0
         _ProbeDirtProjection ("Probe dirt projection", Float) = 0
+        _ProbeSoilDeficit ("Probe dry soil", Float) = 0
+        _ProbeDryGround ("Probe dry ground materials", Float) = 0
         _ProbeDirtOverride ("Dirt override", Float) = 0
         _ProbeNormalUp ("Surface normal up component", Float) = 1
         _ProbeSlopeArea ("Slope width, depth and normal gradient", Vector) = (0,0,0,0)
@@ -17,6 +19,10 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
         _CliffNoiseDetailScale ("Cliff detail frequency", Float) = 16
         _RockPatchNoiseDetailScale ("Rock mask detail frequency", Float) = 8
         _RockBoundaryNoiseStrength ("Dirt and stone edge noise strength", Float) = 0
+        _BeachEdgeNoiseStrength ("Sand edge noise strength", Float) = 0
+        _TerrainHeightInfluencesA ("Dirt and rock relief", Vector) = (1,1,1,1)
+        _TerrainHeightInfluencesB ("Sand relief", Vector) = (0.65,0.65,0,0)
+        _TerrainHeightBlendDepth ("Height blend depth", Float) = 0.18
         _DirtNormalStrength ("Dirt normal strength", Float) = 0.12
         _SnowLine ("Snow Line", Float) = 1000
         [NoScaleOffset] _CliffNoise3D ("Noise", 3D) = "gray" {}
@@ -47,12 +53,29 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
             float _ProbeRoadCoverage;
             float _ProbeWheatCoverage;
             float _ProbeDirtProjection;
+            float _ProbeDryGround;
+            float _ProbeSoilDeficit;
             half _ProbeDirtOverride;
             half _ProbeNormalUp;
             float4 frag(v2f_img input) : SV_Target
             {
                 if (_ProbeBakedMap > 0.5)
                     return MotuTerrainBakedMapWeight(_ProbeLocalPosition.xyz).xxxx;
+                if (_ProbeDryGround > 0.5)
+                {
+                    MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
+                        _ProbeLocalPosition.xyz, _ProbeNormalUp,
+                        half4(_ProbeDirtOverride, 1, 0, 0), _ProbeEnvironment, _ProbeSoilDeficit);
+                    half4 layers;
+                    half2 sandAndStones;
+                    MotuTerrainBaseCandidates(coverage, layers, sandAndStones);
+                    if (_ProbeDryGround > 1.5)
+                    {
+                        MotuBaseWeights weights = MotuDistantTerrainWeights(coverage, layers, sandAndStones);
+                        return float4(weights.b.x, weights.a.x, weights.a.z, coverage.grass);
+                    }
+                    return float4(sandAndStones.x, layers.x, layers.z, coverage.grass);
+                }
                 if (_ProbeDirtProjection > 0.5)
                 {
                     float2 offset = (input.uv - 0.5) * _ProbeSlopeArea.xy;

@@ -7,6 +7,7 @@ struct GrassVertexInput
 {
     float4 vertex : POSITION;
     float3 normal : NORMAL;
+    float3 uv : TEXCOORD0;
     float4 environment : TEXCOORD1;
     float4 material : COLOR;
 };
@@ -23,6 +24,7 @@ struct GrassVertexOutput
     float3 islandLocalSurfacePosition : TEXCOORD6;
     half3 windLighting : TEXCOORD7;
     half4 environment : TEXCOORD8;
+    half soilDeficit : TEXCOORD9;
 };
 
 half _GrassEnabled;
@@ -90,6 +92,7 @@ GrassVertexOutput GrassVertex(GrassVertexInput input)
     output.worldNormal = worldNormal;
     output.windLighting = tangentWind * (windSample.y * GRASS_SHELL_LAYER);
     output.environment = input.environment;
+    output.soilDeficit = input.uv.z;
     output.material = input.material;
     TRANSFER_SHADOW_WPOS(output, worldPosition);
     UNITY_TRANSFER_FOG(output, output.pos);
@@ -119,7 +122,8 @@ fixed4 GrassFragment(GrassVertexOutput input) : SV_Target
         localPosition,
         MotuTerrainLocalUp(normal, _IslandWorldToLocal),
         input.material,
-        input.environment);
+        input.environment,
+        input.soilDeficit);
     clip(coverage.grass - 1.0e-4h);
 
     float2 regularCoordinate = fieldPosition.xz * max(_GrassDensity, 0.1);

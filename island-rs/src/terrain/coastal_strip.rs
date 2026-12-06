@@ -1,9 +1,14 @@
 //! Independently generated square sections of one periodic coastal height field.
 use std::collections::{BTreeMap, HashMap};
 
+use super::desert::{DESERT_GRID_SEGMENTS, DesertField};
 use super::{GeologyField, IslandOptions, Mesh, Rng, SurfaceMaterial, Vec2, Vec3, geology};
 
 const PIN_BLEND_METRES: f32 = 30.0;
+pub(super) const REAR_BLEND_METRES: f32 = 125.0;
+const SOIL_FADE_METRES: f32 = 200.0;
+const REAR_SUPPORT_ROWS: usize = 2;
+const REAR_SUPPORT_Y: f32 = 1.0 - REAR_SUPPORT_ROWS as f32 / DESERT_GRID_SEGMENTS as f32;
 const SUPPORT_EPSILON: f32 = 1.0e-6; // Two millimetres in the normalized 2 km section.
 const INLAND_RIVER_LIMIT: f32 = 0.81;
 type SupportVertexMap = HashMap<([u32; 3], u8), u32>;
@@ -15,7 +20,7 @@ type SupportVertexMap = HashMap<([u32; 3], u8), u32>;
 pub struct CoastalStripOptions {
     pub section_index: u32,
     pub section_count: u32,
-    /// Initial edge intervals; joins and the rear edge double at every terrain refinement.
+    /// Initial seaward and side edge intervals. The sides refine with terrain detail.
     pub seam_segments: u32,
     /// Width of the seam watershed and river exclusion collar.
     pub seam_blend_width: f32,
@@ -70,6 +75,33 @@ pub(super) struct CoastalStripField {
 
 impl CoastalStripField {
     pub fn height(self, point: Vec2) -> f32 {
+        let rear_distance = Self::rear_distance_metres(point.y);
+        if rear_distance <= 0.0 {
+            return self.desert().height(point.x, f64::from(-rear_distance));
+        }
+        let coast = self.coast_height(point);
+        if rear_distance >= REAR_BLEND_METRES {
+            return coast;
+        }
+        let desert = self.desert().height(point.x, f64::from(-rear_distance));
+        let weight = smooth_unit(rear_distance / REAR_BLEND_METRES);
+        (coast - desert).mul_add(weight, desert)
+    }
+
+    pub(super) fn desert(self) -> DesertField {
+        DesertField::new(
+            self.seed,
+            self.options.section_index,
+            self.options.section_count,
+            self.terrain.max_height,
+        )
+    }
+
+    fn rear_distance_metres(y: f32) -> f32 {
+        (1.0 - y) * super::ISLAND_WORLD_METRES
+    }
+
+    fn coast_height(self, point: Vec2) -> f32 {
         let nominal_shore = self.nominal_shore(point.x);
         let point = Vec2::new(point.x, self.profile_depth(point, nominal_shore));
         let settings = geology::TerrainNoiseSettings::from(self.terrain);
@@ -162,34 +194,52 @@ impl CoastalStripField {
     }
 
     pub fn is_blend_vertex(point: Vec3) -> bool {
-        let distance = point.x.min(1.0 - point.x).min(1.0 - point.y);
-        distance <= PIN_BLEND_METRES / super::ISLAND_WORLD_METRES + SUPPORT_EPSILON
+        let side_distance = point.x.min(1.0 - point.x);
+        point.y >= REAR_SUPPORT_Y - SUPPORT_EPSILON
+            || side_distance <= PIN_BLEND_METRES / super::ISLAND_WORLD_METRES + SUPPORT_EPSILON
     }
 
-    /// Cut supporting rows into the finished surface, preserving its height
-    /// outside the collar and avoiding changes to erosion or river routing.
+    pub(super) fn is_rear_support(point: Vec3) -> bool {
+        point.y >= REAR_SUPPORT_Y
+    }
+
+    fn surface_pin_weight(point: Vec3) -> f32 {
+        let support_width = Self::rear_distance_metres(REAR_SUPPORT_Y);
+        let rear_weight = 1.0
+            - smooth_unit(
+                (Self::rear_distance_metres(point.y) - support_width)
+                    / (REAR_BLEND_METRES - support_width),
+            );
+        Self::pin_weight(point.truncate()).max(rear_weight)
+    }
+
+    /// Cut supporting rows into the finished surface after erosion and routing.
     pub fn add_blend_support(self, mesh: &mut Mesh) -> Vec<super::EdgeSplitStencil> {
         let original_vertex_count = mesh.vertices.len();
         let mut splits = Vec::new();
         let mut vertices = Self::index_blend_vertices(mesh);
-        for fraction in [1.0 / 3.0, 2.0 / 3.0, 1.0] {
-            let distance = PIN_BLEND_METRES * fraction / super::ISLAND_WORLD_METRES;
-            for (axis, coordinate) in [(0, distance), (0, 1.0 - distance), (1, 1.0 - distance)] {
-                let fractions = Self::support_plane_fractions(mesh, axis, coordinate);
-                let added = mesh.split_edges(&fractions);
-                for split in &added {
-                    let point = &mut mesh.vertices[split.vertex as usize];
-                    // Only domain edges need a canonical shared coordinate.
-                    // Interior samples must stay on their source edges; an
-                    // extra f32 snap can invert a very thin adjacent face.
-                    if Self::is_pinned(*point) {
-                        point[axis] = coordinate;
-                        point.z = self.height(point.truncate());
-                    }
+        let side_planes = [1.0 / 3.0, 2.0 / 3.0, 1.0]
+            .into_iter()
+            .flat_map(|fraction| {
+                let distance = PIN_BLEND_METRES * fraction / super::ISLAND_WORLD_METRES;
+                [(0, distance), (0, 1.0 - distance)]
+            });
+        let rear_planes =
+            (1..=REAR_SUPPORT_ROWS).map(|row| (1, 1.0 - row as f32 / DESERT_GRID_SEGMENTS as f32));
+        for (axis, coordinate) in side_planes.chain(rear_planes) {
+            let fractions = Self::support_plane_fractions(mesh, axis, coordinate);
+            let added = mesh.split_edges(&fractions);
+            for split in &added {
+                let point = &mut mesh.vertices[split.vertex as usize];
+                // Interior samples must stay on their source edges. An extra
+                // snap can invert a very thin adjacent face.
+                if Self::is_pinned(*point) {
+                    point[axis] = coordinate;
+                    point.z = self.height(point.truncate());
                 }
-                Self::weld_support_splits(mesh, &added, &mut vertices);
-                splits.extend(added);
             }
+            Self::weld_support_splits(mesh, &added, &mut vertices);
+            splits.extend(added);
         }
         mesh.repair_projected_foldovers_preserving(|a, b| {
             (a as usize) < original_vertex_count && (b as usize) < original_vertex_count
@@ -238,8 +288,12 @@ impl CoastalStripField {
             })
             .filter_map(|(left, right)| {
                 let edge = (left.min(right), left.max(right));
-                let start = mesh.vertices[edge.0 as usize][axis] - coordinate;
-                let end = mesh.vertices[edge.1 as usize][axis] - coordinate;
+                let [a, b] = [edge.0, edge.1].map(|index| mesh.vertices[index as usize]);
+                if a.y >= 1.0 && b.y >= 1.0 {
+                    return None;
+                }
+                let start = a[axis] - coordinate;
+                let end = b[axis] - coordinate;
                 // Near-endpoint cuts can round back onto an existing vertex.
                 (start * end < 0.0 && start.abs().min(end.abs()) > SUPPORT_EPSILON)
                     .then_some((edge, start / (start - end)))
@@ -337,7 +391,7 @@ impl CoastalStripField {
 
     pub fn blend_boundary_heights(self, mesh: &mut Mesh) {
         for point in &mut mesh.vertices {
-            let weight = Self::pin_weight(point.truncate());
+            let weight = Self::surface_pin_weight(*point);
             if weight > 0.0 {
                 let original = self.height(point.truncate());
                 point.z = original + (point.z - original) * (1.0 - weight);
@@ -372,7 +426,10 @@ impl CoastalStripField {
         mesh: &Mesh,
         adjacency: &super::Adjacency,
     ) -> (Vec<bool>, Vec<bool>) {
-        let lake_excluded = self.river_exclusions(mesh, adjacency);
+        let mut lake_excluded = self.river_exclusions(mesh, adjacency);
+        for (excluded, point) in lake_excluded.iter_mut().zip(&mesh.vertices) {
+            *excluded |= Self::rear_distance_metres(point.y) <= REAR_BLEND_METRES;
+        }
         // Keep river channels below the inland apron. Standing water can
         // reach its natural shore there without carving a channel.
         let channel_excluded = mesh
@@ -389,6 +446,11 @@ impl CoastalStripField {
     }
 
     pub fn normal(mut self, mut point: Vec2) -> Vec3 {
+        if point.y >= 1.0 {
+            return self
+                .desert()
+                .normal(point.x, f64::from(-Self::rear_distance_metres(point.y)));
+        }
         // Evaluate both representations with exactly the same f32 stencil.
         if point.x.to_bits() == 1.0_f32.to_bits() {
             self.options.section_index =
@@ -423,10 +485,10 @@ impl CoastalStripField {
 
     pub fn apply_boundary_normals(self, mesh: &mut Mesh) {
         for (normal, &position) in mesh.normals.iter_mut().zip(&mesh.vertices) {
-            let weight = Self::pin_weight(position.truncate());
+            let weight = Self::surface_pin_weight(position);
             if weight > 0.0 {
                 let original = self.normal(position.truncate());
-                *normal = if Self::is_pinned(position) {
+                *normal = if weight >= 1.0 {
                     original
                 } else {
                     normal.lerp(original, weight).normalize()
@@ -458,13 +520,29 @@ impl CoastalStripField {
         }
     }
 
+    pub(super) fn soil_richness(self, point: Vec2) -> f32 {
+        let distance = (Self::rear_distance_metres(point.y) / SOIL_FADE_METRES).clamp(0.0, 1.0);
+        if distance <= 0.0 || distance >= 1.0 {
+            return distance;
+        }
+        let position = geology::periodic_coordinates(
+            point,
+            self.options.section_index,
+            self.options.section_count,
+        ) * 22.0;
+        let noise =
+            crate::noise::fractal(self.seed ^ 0x48bb_a89d_b6f1_b8b3, position.x, position.y, 3);
+        smooth_unit(distance + noise * distance * (1.0 - distance))
+    }
+
     pub fn initial(self) -> (Mesh, SurfaceMaterial) {
         let n = self.options.seam_segments;
-        let mut points = Vec::with_capacity(self.terrain.terrain_size as usize + (n * 4) as usize);
+        let mut points = Vec::with_capacity(
+            self.terrain.terrain_size as usize + (n * 3) as usize + DESERT_GRID_SEGMENTS,
+        );
         let mut rng =
             Rng::new(self.seed ^ u64::from(self.options.section_index).wrapping_mul(0x9e37_79b9));
         for _ in 0..self.terrain.terrain_size.saturating_sub(8) {
-            // Keep random points off the fixed boundary and its skinny triangles.
             points.push(Vec2::new(
                 rng.unit().mul_add(0.98, 0.01),
                 rng.unit().mul_add(0.98, 0.01),
@@ -473,13 +551,13 @@ impl CoastalStripField {
         for index in 0..n {
             let p = index as f32 / n as f32;
             let q = (n - index) as f32 / n as f32;
-            points.extend([
-                Vec2::new(0.0, p),
-                Vec2::new(p, 1.0),
-                Vec2::new(1.0, q),
-                Vec2::new(q, 0.0),
-            ]);
+            points.extend([Vec2::new(0.0, p), Vec2::new(1.0, q), Vec2::new(q, 0.0)]);
         }
+        // The right corner comes from the side edge.
+        points.extend(
+            (0..DESERT_GRID_SEGMENTS)
+                .map(|column| Vec2::new(column as f32 / DESERT_GRID_SEGMENTS as f32, 1.0)),
+        );
         let mut mesh = Mesh::delaunay(&points);
         for vertex in &mut mesh.vertices {
             vertex.z = self.height(vertex.truncate());
@@ -614,7 +692,7 @@ mod tests {
                     (f32::INFINITY, f32::NEG_INFINITY),
                     |(minimum, maximum), height| (minimum.min(height), maximum.max(height)),
                 );
-                assert!(maximum - minimum > 0.02, "back relief for {field:?}");
+                assert!(maximum - minimum > 0.004, "back relief for {field:?}");
                 assert!(maximum <= field.terrain.max_height + field.options.seam_ridge_height);
             }
         }
@@ -793,9 +871,11 @@ mod tests {
     }
 
     #[test]
-    fn pinning_fades_over_thirty_metres_from_side_and_rear_edges() {
+    fn pinning_fades_over_thirty_metres_at_the_sides_and_onto_the_desert_at_the_rear() {
         let field = field(0, 2);
-        let distances = [0.0, 0.001, 7.5, 15.0, 22.5, 29.999, 30.0, 31.0];
+        let distances = [
+            0.0, 0.001, 7.5, 15.0, 22.5, 29.999, 30.0, 31.0, 125.0, 126.0,
+        ];
         let points = distances.into_iter().flat_map(|metres| {
             let d = metres / super::super::ISLAND_WORLD_METRES;
             [
@@ -813,15 +893,18 @@ mod tests {
         let source = mesh.vertices.clone();
         field.blend_boundary_heights(&mut mesh);
         for (original, actual) in source.iter().zip(&mesh.vertices) {
-            let distance = actual
-                .truncate()
-                .min(Vec2::ONE - actual.truncate())
-                .min_element()
-                * super::super::ISLAND_WORLD_METRES;
-            let expected_weight = smooth_unit(distance / 30.0);
+            let world_size = super::super::ISLAND_WORLD_METRES;
+            let expected_weight = if actual.y > 0.8 {
+                let support_width = 31.25;
+                smooth_unit(
+                    ((1.0 - actual.y) * world_size - support_width) / (125.0 - support_width),
+                )
+            } else {
+                smooth_unit(actual.x.min(1.0 - actual.x) * world_size / 30.0)
+            };
             let original_noise = field.height(actual.truncate());
             assert!((actual.z - original_noise - 0.05 * expected_weight).abs() < 1.0e-7);
-            if distance >= 30.0 {
+            if expected_weight == 1.0 {
                 assert_eq!(
                     original, actual,
                     "terrain outside the collar must be unchanged"
@@ -896,7 +979,8 @@ mod tests {
             "new edge samples must reveal the original noise"
         );
         let rear_count = |mesh: &Mesh| mesh.vertices.iter().filter(|p| p.y == 1.0).count();
-        assert_eq!(rear_count(&refined.mesh), (rear_count(&mesh) - 1) * 2 + 1);
+        assert_eq!(rear_count(&mesh), DESERT_GRID_SEGMENTS + 1);
+        assert_eq!(rear_count(&refined.mesh), rear_count(&mesh));
     }
 
     #[test]
@@ -966,7 +1050,7 @@ mod tests {
                 field.terrain,
                 3,
             );
-            mesh.smooth_with(&adjacency);
+            mesh.smooth_excluding(&adjacency, |_| false, true);
             for &original in &positions {
                 assert!(mesh.vertices.contains(&original));
             }
@@ -1039,7 +1123,9 @@ mod tests {
                 "same partition across LOD{lod}"
             );
             assert_eq!(a_mesh.projected_foldover_count(), 0, "LOD{lod}");
-            for (island, mesh) in [(&a, a_mesh), (&b, b_mesh)] {
+            for (index, (island, mesh)) in [(&a, a_mesh), (&b, b_mesh)].into_iter().enumerate() {
+                let coast = field(index as u32, 2);
+                assert_rear_edge(coast, mesh, true);
                 assert!(mesh.vertices.iter().all(|p| p.is_finite()));
                 assert!(
                     island
@@ -1089,6 +1175,32 @@ mod tests {
                 }
             }
         }
+        for (index, island) in [&a, &b].into_iter().enumerate() {
+            let coast = field(index as u32, 2);
+            assert_rear_edge(coast, &island.horizon_mesh(), false);
+            for lod in 0..=2 {
+                let tiles = island
+                    .render_mesh_grid(lod, crate::BoundingBox::default(), 2, 15)
+                    .unwrap();
+                let mut joined = Mesh::default();
+                for mesh in tiles {
+                    #[cfg(feature = "surface-atlas")]
+                    for (point, weights) in mesh
+                        .vertices
+                        .iter()
+                        .zip(island.unity_surface_weights_for(&mesh))
+                    {
+                        if point.y == 1.0 {
+                            assert_eq!(weights.x, 1.0, "no rich soil at the join");
+                            assert_eq!(weights.y, 0.0, "no grass at the join");
+                        }
+                    }
+                    joined.vertices.extend(mesh.vertices);
+                    joined.normals.extend(mesh.normals);
+                }
+                assert_rear_edge(coast, &joined, true);
+            }
+        }
         let material_edge = |island: &Island, x| {
             let mesh = island.lod(0).unwrap();
             let mut values: Vec<_> = mesh
@@ -1127,11 +1239,52 @@ mod tests {
             assert_eq!(restored.lod(lod), a.lod(lod), "cached coast LOD{lod}");
         }
         assert_eq!(restored.material, a.material);
+        assert_eq!(restored.coastal_strip, a.coastal_strip);
         assert_eq!(restored.environment, a.environment);
         assert_eq!(restored.distance_to_land, a.distance_to_land);
         assert_eq!(restored.rivers, a.rivers);
         assert_eq!(restored.horizon_mesh(), a.horizon_mesh());
         assert_eq!(restored.height_map(33, 33), a.height_map(33, 33));
+    }
+
+    fn assert_rear_edge(coast: CoastalStripField, mesh: &Mesh, check_normals: bool) {
+        let mut columns = [false; DESERT_GRID_SEGMENTS + 1];
+        let desert = coast.desert();
+        for (index, point) in mesh
+            .vertices
+            .iter()
+            .enumerate()
+            .filter(|(_, point)| point.y == 1.0)
+        {
+            let column = point.x * DESERT_GRID_SEGMENTS as f32;
+            assert_eq!(column, column.round(), "rear lattice drift at {point:?}");
+            columns[column as usize] = true;
+            assert_eq!(point.z, desert.height(point.x, 0.0));
+            if check_normals {
+                assert!(mesh.normals[index].distance(desert.normal(point.x, 0.0)) < 1.0e-6);
+            }
+        }
+        assert!(columns.into_iter().all(|occupied| occupied));
+    }
+
+    #[test]
+    fn soil_fade_is_periodic_and_reaches_the_dry_desert_endpoint() {
+        for row in 0..=64 {
+            let y = 0.875 + row as f32 / 512.0;
+            let a = field(0, 3).soil_richness(Vec2::new(1.0, y));
+            let b = field(1, 3).soil_richness(Vec2::new(0.0, y));
+            assert_eq!(a, b);
+            let last = field(2, 3).soil_richness(Vec2::new(1.0, y));
+            let first = field(0, 3).soil_richness(Vec2::new(0.0, y));
+            assert_eq!(last, first);
+        }
+        let coast = field(0, 3);
+        assert_eq!(coast.soil_richness(Vec2::new(0.5, 0.89)), 1.0);
+        assert_eq!(coast.soil_richness(Vec2::new(0.5, 1.0)), 0.0);
+        assert_ne!(
+            coast.soil_richness(Vec2::new(0.2, 0.95)),
+            coast.soil_richness(Vec2::new(0.8, 0.95))
+        );
     }
 
     #[test]

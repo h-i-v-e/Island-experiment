@@ -416,7 +416,8 @@ namespace Motu.Streaming
                             nativeMesh,
                             2,
                             terrainWorldSize,
-                            coverageSources);
+                            coverageSources,
+                            readSoilDeficit: true);
                         TerrainGridWorker.PrepareWheat(result[index], wheatFields, area, Divisions,
                             index, terrainWorldSize, 2, cancellationToken);
                     }

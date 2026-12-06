@@ -46,6 +46,7 @@ mod coastal_track_portals;
 mod coastal_uplift;
 pub use coastal_strip::CoastalStripOptions;
 mod decorations;
+pub(crate) mod desert;
 mod erosion;
 mod forest_edge_shrubs;
 mod generation;

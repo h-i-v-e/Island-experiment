@@ -55,17 +55,21 @@ namespace Motu.World
 
         private void AddDiscoveryCells(Vector3 centre)
         {
-            var centreCell = WorldToCell(centre);
+            if (!WorldSectionCell.TryFromWorldPosition(centre, out var centreCell)) return;
             var radius = EffectiveDiscoveryRadius;
             var cellRadius = Mathf.CeilToInt(
                 radius / IslandSizeMetres) + 1;
+            if (IslandGenerationRequestFactory is CoherentIslandFactory factory
+                && (centreCell.Z > factory.TopCoastRow + (long)cellRadius
+                    || centreCell.Z < factory.BottomCoastRow - (long)cellRadius)) return;
             var maximumDistance = radius
                 + IslandSizeMetres * 0.75f;
             for (var z = -cellRadius; z <= cellRadius; z++)
             {
                 for (var x = -cellRadius; x <= cellRadius; x++)
                 {
-                    var cell = centreCell + new Vector2Int(x, z);
+                    if (!centreCell.TryOffset(x, z, out var section) || IsDesertCell(section)
+                        || !section.TryGetIslandCell(out var cell)) continue;
                     var cellPosition = CellCentre(cell, centre.y);
                     if (HorizontalDistance(cellPosition, centre) <= maximumDistance)
                     {

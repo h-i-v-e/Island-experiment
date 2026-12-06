@@ -265,18 +265,24 @@ namespace Motu.Settings
             if (TerrainShape == IslandTerrainShape.Island) return null;
             if (TerrainShape != IslandTerrainShape.CoastalStrip)
                 throw new ArgumentOutOfRangeException(nameof(TerrainShape), "Unknown terrain shape.");
-            var count = CoastalSectionCount;
-            // Positive modulo keeps the west side of section zero continuous too.
-            var index = (inlandSouth ? -(long)worldCell.x : worldCell.x) % count;
-            if (index < 0) index += count;
             return new CoastalStripNative.Options
             {
-                sectionIndex = (uint)index,
-                sectionCount = (uint)count,
+                sectionIndex = CoastalSectionIndex(worldCell.x, inlandSouth),
+                sectionCount = (uint)CoastalSectionCount,
                 seamSegments = (uint)CoastalSeamSegments,
                 seamBlendWidth = CoastalSeamBlendWidthMetres / WorldSizeMetres,
                 seamRidgeHeight = CoastalSeamRidgeHeightMetres / WorldSizeMetres,
             };
+        }
+
+        internal uint CoastalSectionIndex(long worldX, bool inlandSouth)
+        {
+            // Apply the rotation after reducing the index, including at long.MinValue.
+            var count = CoastalSectionCount;
+            var index = worldX % count;
+            if (inlandSouth) index = -index;
+            if (index < 0) index += count;
+            return (uint)index;
         }
 
         internal MotuNative.ForestOptions ToNativeForestOptions(IslandForestSettings forest)

@@ -38,7 +38,8 @@ namespace Motu.Interop
             MotuNative.ExportMesh source,
             int lod,
             float worldSize,
-            (IntPtr roads, IntPtr gravel, IntPtr dirt) coverageSources)
+            (IntPtr roads, IntPtr gravel, IntPtr dirt) coverageSources,
+            bool readSoilDeficit = false)
         {
             float[] roadCoverage = null;
             if (coverageSources.roads != IntPtr.Zero && source.vertices.length > 0)
@@ -71,7 +72,8 @@ namespace Motu.Interop
                 true,
                 worldSize,
                 roadCoverage,
-                gravelCoverage);
+                gravelCoverage,
+                readSoilDeficit);
 
             float[] dirtCoverage = null;
             if (coverageSources.dirt != IntPtr.Zero)
@@ -183,7 +185,8 @@ namespace Motu.Interop
             bool createSurfaceMapCoordinates,
             float worldSize,
             float[] roadCoverage = null,
-            float[] gravelCoverage = null)
+            float[] gravelCoverage = null,
+            bool readSoilDeficit = false)
         {
             if (sourceVertices.data == IntPtr.Zero || sourceVertices.length == 0)
             {
@@ -234,8 +237,18 @@ namespace Motu.Interop
                     "The Rust terrain export returned invalid environment attributes.");
             }
 
+            float[] soilDeficit = null;
+            if (readSoilDeficit)
+            {
+                // Atlas export red carries soil deficit. Unity terrain colour red
+                // is subsequently replaced with intentional dirt paint.
+                soilDeficit = new float[material.Length];
+                for (var index = 0; index < material.Length; index++)
+                    soilDeficit[index] = material[index].r;
+            }
+
             return new IslandPreparedMesh(vertices, normals, triangles, uv, material, environment,
-                roadCoverage: roadCoverage, gravelCoverage: gravelCoverage);
+                roadCoverage: roadCoverage, gravelCoverage: gravelCoverage, soilDeficit: soilDeficit);
         }
 
         private static Mesh CreateMesh(IslandPreparedMesh source, bool createTangents, bool terrainEnvironment = false)
@@ -253,7 +266,18 @@ namespace Motu.Interop
 
             if (source.uv.Length == source.vertices.Length)
             {
-                mesh.uv = source.uv;
+                if (source.soilDeficit.Length == source.vertices.Length)
+                {
+                    var atlasUv = new Vector3[source.uv.Length];
+                    for (var index = 0; index < atlasUv.Length; index++)
+                        atlasUv[index] = new Vector3(source.uv[index].x, source.uv[index].y,
+                            source.soilDeficit[index]);
+                    mesh.SetUVs(0, atlasUv);
+                }
+                else
+                {
+                    mesh.uv = source.uv;
+                }
             }
             if (source.material.Length == source.vertices.Length)
             {

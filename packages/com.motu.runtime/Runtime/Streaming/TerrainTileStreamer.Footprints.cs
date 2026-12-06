@@ -10,20 +10,20 @@ namespace Motu.Streaming
         public TerrainFootprintQueryStatus QueryTerrainFootprint(TerrainFootprint footprint,
             out TerrainFootprintSample sample, int maximumCellTests = 262144)
         {
-            Span<Vector2> corners = stackalloc Vector2[4];
-            var valid = TerrainFootprintGeometry.TryGetCorners(footprint, corners, out _, out var area);
+            Span<FootprintPoint> corners = stackalloc FootprintPoint[4];
+            var valid = TerrainFootprintGeometry.TryGetCornerOffsets(footprint, corners, out _, out var area);
             var accumulator = new TerrainFootprintAccumulator(area, maximumCellTests);
             if (!valid) accumulator.MarkInvalid();
             if (accumulator.CanContinue)
-                AccumulateTerrainFootprint(corners, transform.position.y, ref accumulator);
+                AccumulateTerrainFootprint(corners, footprint.Center, transform.position.y, ref accumulator);
             sample = accumulator.Build();
             return sample.Status;
         }
 
-        internal void AccumulateTerrainFootprint(ReadOnlySpan<Vector2> worldPolygon,
-            float seaLevel, ref TerrainFootprintAccumulator accumulator)
+        internal void AccumulateTerrainFootprint(ReadOnlySpan<FootprintPoint> worldOffsets,
+            Vector2 origin, float seaLevel, ref TerrainFootprintAccumulator accumulator)
         {
-            var requestedArea = TerrainFootprintGeometry.Area(worldPolygon);
+            var requestedArea = TerrainFootprintGeometry.Area(worldOffsets);
             if (!accumulator.CanContinue || !(requestedArea > 0d)) return;
             if (!TerrainFootprintGeometry.HasSupportedTransform(transform))
             {
@@ -41,70 +41,62 @@ namespace Motu.Streaming
                 return;
             }
 
-            Span<Vector2> polygon = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
+            Span<FootprintPoint> polygon = stackalloc FootprintPoint[TerrainFootprintGeometry.PolygonCapacity];
             var localToWorld = transform.localToWorldMatrix;
             var worldToLocal = transform.worldToLocalMatrix;
             var metrics = new FootprintWorldMetrics(localToWorld, worldToLocal);
-            var minimum = new Vector2(float.PositiveInfinity, float.PositiveInfinity);
-            var maximum = new Vector2(float.NegativeInfinity, float.NegativeInfinity);
-            for (var i = 0; i < worldPolygon.Length; i++)
-            {
-                var local = worldToLocal.MultiplyPoint3x4(new Vector3(worldPolygon[i].x,
-                    localToWorld.m13, worldPolygon[i].y));
-                polygon[i] = new Vector2(local.x, local.z);
-                minimum = Vector2.Min(minimum, polygon[i]);
-                maximum = Vector2.Max(maximum, polygon[i]);
-            }
-            AccumulateLocalCells(polygon.Slice(0, worldPolygon.Length), minimum, maximum,
+            var bounds = TerrainFootprintGeometry.ToLocal(worldOffsets, origin, localToWorld, worldToLocal, polygon);
+            AccumulateLocalCells(polygon.Slice(0, worldOffsets.Length), bounds,
                 seaLevel, metrics, ref accumulator);
         }
 
-        private void AccumulateLocalCells(ReadOnlySpan<Vector2> polygon, Vector2 minimum,
-            Vector2 maximum, float seaLevel, FootprintWorldMetrics metrics,
+        private void AccumulateLocalCells(ReadOnlySpan<FootprintPoint> polygon, FootprintBounds bounds,
+            float seaLevel, FootprintWorldMetrics metrics,
             ref TerrainFootprintAccumulator accumulator)
         {
             var intervals = colliderHeightMap.dimension - 1;
             var spacing = (double)worldSize / intervals;
             var half = worldSize * .5d;
-            if (maximum.x <= -half || minimum.x >= half || maximum.y <= -half || minimum.y >= half)
+            if (bounds.MaxX <= -half || bounds.MinX >= half || bounds.MaxZ <= -half || bounds.MinZ >= half)
             {
                 accumulator.AddMissing(TerrainFootprintGeometry.Area(polygon));
                 return;
             }
-            var firstX = Math.Max(0, (int)Math.Floor((Math.Max(minimum.x, -half) + half) / spacing));
-            var lastX = Math.Min(intervals - 1, (int)Math.Ceiling((Math.Min(maximum.x, half) + half) / spacing) - 1);
-            var firstZ = Math.Max(0, (int)Math.Floor((Math.Max(minimum.y, -half) + half) / spacing));
-            var lastZ = Math.Min(intervals - 1, (int)Math.Ceiling((Math.Min(maximum.y, half) + half) / spacing) - 1);
+            var firstX = Math.Max(0, (int)Math.Floor((Math.Max(bounds.MinX, -half) + half) / spacing));
+            var lastX = Math.Min(intervals - 1, (int)Math.Ceiling((Math.Min(bounds.MaxX, half) + half) / spacing) - 1);
+            var firstZ = Math.Max(0, (int)Math.Floor((Math.Max(bounds.MinZ, -half) + half) / spacing));
+            var lastZ = Math.Min(intervals - 1, (int)Math.Ceiling((Math.Min(bounds.MaxZ, half) + half) / spacing) - 1);
             var candidates = (long)(lastX - firstX + 1) * (lastZ - firstZ + 1);
             if (candidates > accumulator.RemainingBudget)
             {
                 accumulator.MarkWorkLimit();
                 return;
             }
-            if (minimum.x < -half || maximum.x > half || minimum.y < -half || maximum.y > half)
+            if (bounds.MinX < -half || bounds.MaxX > half || bounds.MinZ < -half || bounds.MaxZ > half)
             {
                 // Outside this map is unknown even if the sliver is smaller than
                 // the numerical tolerance used when summing interior cell areas.
                 accumulator.AddMissing(double.Epsilon);
             }
-            Span<Vector2> clipped = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
-            Span<Vector2> scratch = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
+            Span<FootprintPoint> clipped = stackalloc FootprintPoint[TerrainFootprintGeometry.PolygonCapacity];
+            Span<FootprintPoint> scratch = stackalloc FootprintPoint[TerrainFootprintGeometry.PolygonCapacity];
             var covered = 0d;
             for (var z = firstZ; z <= lastZ; z++)
             for (var x = firstX; x <= lastX; x++)
             {
                 if (!accumulator.TryVisitCandidate()) return;
-                var bounds = Rect.MinMaxRect((float)(x * spacing - half), (float)(z * spacing - half),
-                    (float)((x + 1) * spacing - half), (float)((z + 1) * spacing - half));
-                var count = TerrainFootprintGeometry.ClipToRect(polygon, bounds, clipped, scratch);
+                var cellBounds = new FootprintBounds(x * spacing - half, z * spacing - half,
+                    (x + 1) * spacing - half, (z + 1) * spacing - half);
+                var count = TerrainFootprintGeometry.ClipToRect(polygon, cellBounds, clipped, scratch);
                 var area = TerrainFootprintGeometry.Area(clipped.Slice(0, count));
                 if (!(area > 0d)) continue;
                 covered += area;
                 AccumulateHeightCell(x, z, area * metrics.AreaScale, (float)spacing,
                     seaLevel, metrics, ref accumulator);
             }
-            var missingArea = TerrainFootprintGeometry.Area(polygon) - covered;
-            if (missingArea > TerrainFootprintGeometry.Area(polygon) * .00001d)
+            var localArea = TerrainFootprintGeometry.Area(polygon);
+            var missingArea = localArea - covered;
+            if (missingArea > localArea * .00001d)
                 accumulator.AddMissing(missingArea);
         }
 

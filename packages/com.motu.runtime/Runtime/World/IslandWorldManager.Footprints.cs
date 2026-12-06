@@ -15,96 +15,110 @@ namespace Motu.World
             out TerrainFootprintSample sample,
             int maximumCellTests = 262144)
         {
-            Span<Vector2> polygon = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
-            var valid = TerrainFootprintGeometry.TryGetCorners(footprint, polygon, out var bounds, out var area);
+            Span<FootprintPoint> polygon = stackalloc FootprintPoint[4];
+            var valid = TerrainFootprintGeometry.TryGetCornerOffsets(footprint, polygon, out var bounds, out var area);
             var accumulator = new TerrainFootprintAccumulator(valid ? area : 0d, maximumCellTests);
             if (!valid || maximumCellTests <= 0
-                || !TryGetFootprintCells(bounds, out var minimum, out var maximum, out var candidates))
+                || !TryGetFootprintCells(footprint.Center, bounds, out var minimum, out var maximum, out var candidates))
                 accumulator.MarkInvalid();
             else if (this == null)
                 accumulator.AddMissing(area);
             else if (candidates > maximumCellTests)
                 accumulator.MarkWorkLimit();
             else
-                AccumulateFootprintSections(polygon.Slice(0, 4), minimum, maximum, ref accumulator);
+                AccumulateFootprintSections(polygon, footprint.Center, minimum, maximum, ref accumulator);
             sample = accumulator.Build();
             return sample.Status;
         }
 
         private void AccumulateFootprintSections(
-            ReadOnlySpan<Vector2> polygon,
-            Vector2Int minimum,
-            Vector2Int maximum,
+            ReadOnlySpan<FootprintPoint> polygon,
+            Vector2 origin,
+            WorldSectionCell minimum,
+            WorldSectionCell maximum,
             ref TerrainFootprintAccumulator accumulator)
         {
-            Span<Vector2> clipped = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
-            Span<Vector2> scratch = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
+            Span<FootprintPoint> clipped = stackalloc FootprintPoint[TerrainFootprintGeometry.PolygonCapacity];
+            Span<FootprintPoint> scratch = stackalloc FootprintPoint[TerrainFootprintGeometry.PolygonCapacity];
             var seaLevel = SeaLevelWorldY();
             if (!float.IsFinite(seaLevel))
             {
                 accumulator.MarkInvalid();
                 return;
             }
-            for (long y = minimum.y; y <= maximum.y && accumulator.CanContinue; y++)
-            for (long x = minimum.x; x <= maximum.x && accumulator.CanContinue; x++)
+            for (var z = minimum.Z; z <= maximum.Z && accumulator.CanContinue; z++)
+            for (var x = minimum.X; x <= maximum.X && accumulator.CanContinue; x++)
             {
                 if (!accumulator.TryVisitCandidate()) return;
-                var cell = new Vector2Int((int)x, (int)y);
-                var centre = CellCentre(cell);
-                var rect = new Rect(centre.x - IslandSizeMetres * .5f,
-                    centre.z - IslandSizeMetres * .5f, IslandSizeMetres, IslandSizeMetres);
+                var cell = new WorldSectionCell(x, z);
+                var rect = SectionBounds(cell, origin);
                 var count = TerrainFootprintGeometry.ClipToRect(polygon, rect, clipped, scratch);
                 if (count < 3) continue;
                 var section = clipped.Slice(0, count);
                 var area = TerrainFootprintGeometry.Area(section);
                 if (area > 0d)
-                    AccumulateFootprintSection(cell, section, area, seaLevel, ref accumulator);
+                    AccumulateFootprintSection(cell, section, origin, area, seaLevel, ref accumulator);
             }
         }
 
         private void AccumulateFootprintSection(
-            Vector2Int cell,
-            ReadOnlySpan<Vector2> polygon,
+            WorldSectionCell cell,
+            ReadOnlySpan<FootprintPoint> polygon,
+            Vector2 origin,
             double area,
             float seaLevel,
             ref TerrainFootprintAccumulator accumulator)
         {
-            if (managedIslands.TryGetValue(cell, out var entry) && entry.Generator != null)
-                entry.Generator.AccumulateTerrainFootprint(polygon, seaLevel, ref accumulator);
-            else if (IslandGenerationRequestFactory != null && !IslandGenerationRequestFactory.HasIsland(cell))
+            if (IsDesertCell(cell))
+            {
+                var desert = GetDesertTile(cell);
+                if (desert != null) desert.AccumulateTerrainFootprint(polygon, origin, seaLevel, ref accumulator);
+                else accumulator.AddMissing(area);
+            }
+            else if (!cell.TryGetIslandCell(out var islandCell)) accumulator.AddMissing(area);
+            else if (managedIslands.TryGetValue(islandCell, out var entry) && entry.Generator != null)
+                entry.Generator.AccumulateTerrainFootprint(polygon, origin, seaLevel, ref accumulator);
+            else if (IslandGenerationRequestFactory != null && !HasIsland(islandCell))
                 accumulator.AddOpenSea(area);
             else
                 accumulator.AddMissing(area);
         }
 
         private static bool TryGetFootprintCells(
-            Rect bounds,
-            out Vector2Int minimum,
-            out Vector2Int maximum,
+            Vector2 origin,
+            FootprintBounds bounds,
+            out WorldSectionCell minimum,
+            out WorldSectionCell maximum,
             out double candidates)
         {
             var half = IslandSizeMetres * .5d;
-            var minX = Math.Floor(((double)bounds.xMin + half) / IslandSizeMetres);
-            var minY = Math.Floor(((double)bounds.yMin + half) / IslandSizeMetres);
-            var maxX = Math.Ceiling(((double)bounds.xMax + half) / IslandSizeMetres) - 1d;
-            var maxY = Math.Ceiling(((double)bounds.yMax + half) / IslandSizeMetres) - 1d;
+            var minX = Math.Floor((origin.x + bounds.MinX + half) / IslandSizeMetres);
+            var minZ = Math.Floor((origin.y + bounds.MinZ + half) / IslandSizeMetres);
+            var maxX = Math.Ceiling((origin.x + bounds.MaxX + half) / IslandSizeMetres) - 1d;
+            var maxZ = Math.Ceiling((origin.y + bounds.MaxZ + half) / IslandSizeMetres) - 1d;
             minimum = maximum = default;
             candidates = 0d;
-            if (minX < int.MinValue || minY < int.MinValue || maxX > int.MaxValue || maxY > int.MaxValue
-                || maxX < minX || maxY < minY
-                || !HasRepresentableCellBounds(minX, maxX) || !HasRepresentableCellBounds(minY, maxY))
+            if (maxX < minX || maxZ < minZ
+                || !WorldSectionCell.TryFromIndices(minX, minZ, out minimum)
+                || !WorldSectionCell.TryFromIndices(maxX, maxZ, out maximum)
+                || !HasRepresentableCellBounds(minX, maxX) || !HasRepresentableCellBounds(minZ, maxZ))
                 return false;
-            minimum = new Vector2Int((int)minX, (int)minY);
-            maximum = new Vector2Int((int)maxX, (int)maxY);
-            candidates = (maxX - minX + 1d) * (maxY - minY + 1d);
+            candidates = (maxX - minX + 1d) * (maxZ - minZ + 1d);
             return true;
+        }
+
+        private static FootprintBounds SectionBounds(WorldSectionCell cell, Vector2 origin)
+        {
+            var half = IslandSizeMetres * .5d;
+            var x = cell.CentreX - origin.x;
+            var z = cell.CentreZ - origin.y;
+            return new FootprintBounds(x - half, z - half, x + half, z + half);
         }
 
         private static bool HasRepresentableCellBounds(double minimum, double maximum)
         {
-            // At enormous coordinates, float rounding can overlap section
-            // rectangles and hide missing terrain as known sea. Reject those
-            // coordinates before any coverage is classified.
+            // Scene tile roots still use float transforms. Keep the fail-closed
+            // precision guard even though the footprint itself uses doubles.
             var lower = minimum * IslandSizeMetres - IslandSizeMetres * .5d;
             var upper = maximum * IslandSizeMetres + IslandSizeMetres * .5d;
             return (double)(float)lower == lower && (double)(float)upper == upper;

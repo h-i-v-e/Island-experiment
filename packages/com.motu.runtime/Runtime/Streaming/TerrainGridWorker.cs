@@ -33,11 +33,7 @@ namespace Motu.Streaming
             byte clampSides, float worldSize, CancellationToken cancellation, WheatField[] wheatFields = null)
         {
             cancellation.ThrowIfCancellationRequested();
-            MotuNative.ExportMeshGrid export;
-            if (lod == 0)
-                MotuNative.CreateMeshGrid(handle, ref area, lod, divisions, clampSides, out export);
-            else
-                MotuNative.CreateTerrainAtlasMeshGrid(handle, ref area, lod, divisions, clampSides, out export);
+            MotuNative.CreateTerrainAtlasMeshGrid(handle, ref area, lod, divisions, clampSides, out var export);
             try
             {
                 if (export.handle == IntPtr.Zero || export.data == IntPtr.Zero
@@ -52,7 +48,8 @@ namespace Motu.Streaming
                     var source = Marshal.PtrToStructure<MotuNative.ExportMesh>(IntPtr.Add(export.data, index * stride));
                     if (source.handle != IntPtr.Zero && source.triangles.length != 0)
                     {
-                        meshes[index] = IslandMeshInterop.CopyTerrainMeshData(source, lod, worldSize, coverageSources);
+                        meshes[index] = IslandMeshInterop.CopyTerrainMeshData(
+                            source, lod, worldSize, coverageSources, readSoilDeficit: true);
                         PrepareWheat(meshes[index], wheatFields, area, divisions, index, worldSize, lod, cancellation);
                     }
                 }

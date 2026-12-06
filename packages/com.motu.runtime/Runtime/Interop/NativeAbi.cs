@@ -27,8 +27,8 @@ namespace Motu.Interop
                 var actual = GetMotuAbiVersion();
                 if (actual != Version)
                     throw new InvalidOperationException($"Motu native ABI {actual} does not match managed ABI {Version}. Install matching packages and restart Unity.");
-                if (GetMotuTerrainSurfaceAtlasVersion() != 1)
-                    throw new InvalidOperationException("Motu native terrain atlases are unavailable. Rebuild with the surface-atlas feature and restart Unity.");
+                if (GetMotuTerrainSurfaceAtlasVersion() != 2)
+                    throw new InvalidOperationException("Motu native terrain atlas exports do not match this Unity package. Rebuild with the surface-atlas feature and restart Unity.");
                 ProbeTerrainDirtCoverage(IntPtr.Zero);
                 Type[] types = { typeof(MotuNative.Options), typeof(MotuNative.ForestOptions),
                     typeof(MotuNative.ReedOptions), typeof(MotuNative.FernOptions),

@@ -248,9 +248,8 @@ impl Mesh {
         })
     }
 
-    /// Splits coastal join and inland edges alongside adaptive interior refinement.
-    /// Neighbouring sections double the same boundary partition while the
-    /// seaward partition stays fixed. Blend support is added after erosion.
+    /// Splits coastal side edges alongside adaptive interior refinement.
+    /// The seaward partition and shared desert lattice stay fixed.
     pub(crate) fn tessellated_displaced_refining_boundary(&self, ratio: f32) -> TessellationResult {
         let adjacency = self.adjacency();
         let selected: Vec<bool> = self
@@ -263,7 +262,7 @@ impl Mesh {
             })
             .collect();
         self.tessellated_incident_with_boundary(&selected, |a, b| {
-            (a.x <= 0.0 && b.x <= 0.0) || (a.x >= 1.0 && b.x >= 1.0) || (a.y >= 1.0 && b.y >= 1.0)
+            (a.x <= 0.0 && b.x <= 0.0) || (a.x >= 1.0 && b.x >= 1.0)
         })
     }
 
@@ -781,20 +780,25 @@ impl Mesh {
     }
 
     pub(crate) fn smooth_with(&mut self, adjacency: &Adjacency) {
-        self.smooth_excluding(adjacency, |_| false);
+        self.smooth_excluding(adjacency, |_| false, false);
     }
 
     pub(crate) fn smooth_land_with(&mut self, adjacency: &Adjacency) {
-        self.smooth_excluding(adjacency, |vertex| vertex.z < 0.0);
+        self.smooth_excluding(adjacency, |vertex| vertex.z < 0.0, false);
     }
 
     pub(crate) fn smooth_seabed_with(&mut self, adjacency: &Adjacency) {
-        self.smooth_excluding(adjacency, |vertex| vertex.z >= 0.0);
+        self.smooth_excluding(adjacency, |vertex| vertex.z >= 0.0, false);
     }
 
-    fn smooth_excluding(&mut self, adjacency: &Adjacency, exclude: impl Fn(Vec3) -> bool + Sync) {
+    pub(crate) fn smooth_excluding(
+        &mut self,
+        adjacency: &Adjacency,
+        exclude: impl Fn(Vec3) -> bool + Sync,
+        preserve_projection: bool,
+    ) {
         let perimeter = self.perimeter_mask();
-        let moved: Vec<Vec3> = self
+        let mut moved: Vec<Vec3> = self
             .vertices
             .par_iter()
             .enumerate()
@@ -814,6 +818,9 @@ impl Mesh {
                 total / count as f32
             })
             .collect();
+        if preserve_projection {
+            self.keep_projected_orientation(&mut moved);
+        }
         self.vertices = moved;
         if !self.uv.is_empty() {
             self.uv = self
@@ -823,6 +830,32 @@ impl Mesh {
                 .collect();
         }
         self.calculate_normals();
+    }
+
+    pub(crate) fn keep_projected_orientation(&self, moved: &mut [Vec3]) {
+        // Reset only the XY moves involved in a new fold. A reset can affect
+        // adjacent faces, so recheck the result while preserving smoothed Z.
+        for _ in 0..4 {
+            let mut changed = false;
+            for triangle in self.triangles.chunks_exact(3) {
+                let corners = [triangle[0], triangle[1], triangle[2]];
+                if projected_area_twice(moved, corners) > f64::EPSILON
+                    || projected_area_twice(&self.vertices, corners) <= f64::EPSILON
+                {
+                    continue;
+                }
+                for index in corners.map(|index| index as usize) {
+                    moved[index] = self.vertices[index].truncate().extend(moved[index].z);
+                }
+                changed = true;
+            }
+            if !changed {
+                return;
+            }
+        }
+        for (point, original) in moved.iter_mut().zip(&self.vertices) {
+            *point = original.truncate().extend(point.z);
+        }
     }
 
     #[must_use]

@@ -22,6 +22,7 @@ Shader "Hidden/Motu/Terrain Surface Query"
                 float3 vertex : POSITION;
                 float3 normal : NORMAL;
                 float4 material : COLOR;
+                float3 terrainUv : TEXCOORD0;
                 float4 environment : TEXCOORD1;
             };
             struct Varying
@@ -31,6 +32,7 @@ Shader "Hidden/Motu/Terrain Surface Query"
                 float4 material : TEXCOORD1;
                 float4 environment : TEXCOORD2;
                 float3 normal : TEXCOORD3;
+                half soilDeficit : TEXCOORD4;
             };
             Varying Vert(Input input)
             {
@@ -43,12 +45,14 @@ Shader "Hidden/Motu/Terrain Surface Query"
                 output.material = input.material;
                 output.environment = input.environment;
                 output.normal = input.normal;
+                output.soilDeficit = input.terrainUv.z;
                 return output;
             }
             float4 Frag(Varying input) : SV_Target
             {
                 MotuTerrainCoverage c = MotuBuildTerrainCoverage(
-                    input.local, normalize(input.normal).y, input.material, input.environment);
+                    input.local, normalize(input.normal).y, input.material, input.environment,
+                    input.soilDeficit);
                 float surface = c.rock > .5 ? 3 : 1;
                 if (c.forestFloor > .5) surface = 1;
                 if (c.beach > .5) surface = 4;

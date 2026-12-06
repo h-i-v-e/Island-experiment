@@ -15,6 +15,10 @@ pub(crate) struct SurfaceMaterial {
 }
 
 impl SurfaceMaterial {
+    pub(crate) const fn is_coastal(&self) -> bool {
+        self.coastal_strip.is_some()
+    }
+
     pub(crate) fn empty(vertex_count: usize) -> Self {
         Self {
             deposited_depth: vec![0.0; vertex_count],
@@ -289,7 +293,12 @@ impl TerrainMaterialField {
         sample_vertex_field(terrain, point, |vertex| self.values[vertex])
     }
 
-    pub(super) fn sample_surface_weights(&self, terrain: &Terrain, point: Vec2) -> Vec4 {
+    pub(super) fn sample_surface_weights(
+        &self,
+        terrain: &Terrain,
+        point: Vec2,
+        atlas_soil_deficit: bool,
+    ) -> Vec4 {
         const FULL_GRASS_WEAR: f32 = 0.8;
         const WORN_GRASS_WEIGHT: f32 = 0.5;
         sample_vertex_field(terrain, point, |vertex| {
@@ -300,7 +309,11 @@ impl TerrainMaterialField {
                 mesh.vertices[vertex].z * ISLAND_WORLD_METRES,
             );
             let disturbance = terrain.ground_disturbance(vertex);
-            weights.x += (1. - weights.x) * disturbance;
+            if atlas_soil_deficit {
+                weights.x = 1. - self.values[vertex].y;
+            } else {
+                weights.x += (1. - weights.x) * disturbance;
+            }
             // Near half weight, the shared terrain and grass shaders break the
             // cover into clumps. Sparse ground keeps its lower natural weight.
             let grass_wear = (disturbance / FULL_GRASS_WEAR).min(1.);
@@ -480,13 +493,17 @@ mod tests {
         let point = Vec2::splat(0.25);
         assert_eq!(field.sample(&terrain, point), field.values[0]);
         assert_eq!(
-            field.sample_surface_weights(&terrain, point),
+            field.sample_surface_weights(&terrain, point, false),
             Vec4::new(0.5, 0.5, 0., 0.)
         );
         terrain.disturbed_ground = vec![1.; 3];
         assert_eq!(
-            field.sample_surface_weights(&terrain, point),
+            field.sample_surface_weights(&terrain, point, false),
             Vec4::new(1., 0.25, 0., 0.)
+        );
+        assert_eq!(
+            field.sample_surface_weights(&terrain, point, true),
+            Vec4::new(0.5, 0.25, 0., 0.)
         );
     }
 

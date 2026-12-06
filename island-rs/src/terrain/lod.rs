@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use meshopt::{SimplifyOptions, simplify_with_attributes_and_locks_decoder};
 
 use super::{Mesh, TriangleIndex, Vec2, Vec3};
@@ -212,10 +214,49 @@ fn simplify_mesh_preserving(
     let mut planar = simplify_mesh_inner(source, target_index_count, true, &vertex_locks, pavement);
     repair_coastal_simplification(&mut planar, lock_features.is_some());
     if projected_triangles_valid(&planar) {
-        planar
-    } else {
-        source.clone()
+        return planar;
     }
+    if pavement.is_some() && projected_triangles_valid(source) {
+        // The flattened simplifier can still collapse a nearly collinear
+        // face. Retain the valid source faces around those rejected vertices
+        // before retrying with the same geometric error limit.
+        for _ in 0..2 {
+            if !lock_rejected_grade_faces(source, &planar, &mut vertex_locks) {
+                break;
+            }
+            planar = simplify_mesh_inner(source, target_index_count, true, &vertex_locks, pavement);
+            repair_coastal_simplification(&mut planar, true);
+            if projected_triangles_valid(&planar) {
+                return planar;
+            }
+        }
+    }
+    source.clone()
+}
+
+fn lock_rejected_grade_faces(source: &Mesh, candidate: &Mesh, locks: &mut [bool]) -> bool {
+    let position_key = |point: Vec3| point.truncate().to_array().map(f32::to_bits);
+    let rejected: HashSet<_> = candidate
+        .triangles
+        .chunks_exact(3)
+        .map(|face| [face[0], face[1], face[2]])
+        .filter(|&face| {
+            crate::mesh::projected_area_twice(&candidate.vertices, face) <= f64::EPSILON
+        })
+        .flat_map(|face| face.map(|index| position_key(candidate.vertices[index as usize])))
+        .collect();
+    let mut changed = false;
+    for face in source.triangles.chunks_exact(3) {
+        if face
+            .iter()
+            .any(|&index| rejected.contains(&position_key(source.vertices[index as usize])))
+        {
+            for &index in face {
+                changed |= !std::mem::replace(&mut locks[index as usize], true);
+            }
+        }
+    }
+    changed
 }
 
 fn repair_coastal_simplification(mesh: &mut Mesh, preserve: bool) {

@@ -13,8 +13,14 @@ namespace Motu.World
         {
             height = 0;
             normal = Vector3.up;
-            return TerrainSurfaceCoordinates.IsFinite(worldPoint)
-                && managedIslands.TryGetValue(WorldToCell(worldPoint), out var entry)
+            if (!TerrainSurfaceCoordinates.IsFinite(worldPoint)) return false;
+            if (TryGetDesertCell(worldPoint, out var desertCell))
+            {
+                var desert = GetDesertTile(desertCell);
+                return desert != null && desert.TryGetGroundHeight(worldPoint, out height, out normal);
+            }
+            return TryGetIslandCell(worldPoint, out var cell)
+                && managedIslands.TryGetValue(cell, out var entry)
                 && entry.Generator != null
                 && entry.Generator.TryGetAccurateTerrainSurface(worldPoint, out height, out normal);
         }

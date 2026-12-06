@@ -78,6 +78,7 @@ struct MotuTerrainCoverage
     half snow;
     half topProjection;
     half coastalNoise;
+    half dryGround;
 };
 
 struct MotuBaseWeights
@@ -136,10 +137,10 @@ half MotuTerrainLocalUp(half3 worldNormal, float4x4 worldToIsland)
     return normalize(mul((float3x3)worldToIsland, worldNormal)).y;
 }
 
-half MotuSlopeDirt(float3 localPosition, float localNormalUp, MotuTerrainNoise noise)
+void MotuSlopeCoverage(
+    float3 localPosition, float localNormalUp, MotuTerrainNoise noise,
+    out half dirt, out half sand)
 {
-    const float cutoffUp = 0.7071068; // cos(45 degrees)
-
     // Give the breakup room on coarse triangles even when the interpolated
     // normal changes sharply. Convert screen derivatives to slope per metre.
     float3 dx = ddx(localPosition);
@@ -148,7 +149,9 @@ half MotuSlopeDirt(float3 localPosition, float localNormalUp, MotuTerrainNoise n
     float3 slopeDelta = ddx(localNormalUp) * dy - ddy(localNormalUp) * dx;
     float slopePerMetre = length(slopeDelta) * rsqrt(max(dot(area, area), 1.0e-12));
     float slopeWidth = clamp(slopePerMetre * 6.0, 0.055, 0.22);
-    half slopeWeight = saturate(0.5 + (localNormalUp - cutoffUp) / (2.0 * slopeWidth));
+    half dirtWeight = saturate(0.5 + (localNormalUp - 0.7071068) / (2.0 * slopeWidth)); // cos(45°)
+    float sandWidth = clamp(slopePerMetre * 3.0, 0.007, 0.027);
+    half sandWeight = saturate(0.5 + (localNormalUp - 0.9848078) / (2.0 * sandWidth)); // cos(10°)
 
     // Break up partial dirt coverage in world space. Fade subpixel octaves
     // independently so the wider mottling still reads on distant terrain.
@@ -160,26 +163,20 @@ half MotuSlopeDirt(float3 localPosition, float localNormalUp, MotuTerrainNoise n
     half edgeNoise = clamp(0.60h * noise.broad.g
         + 0.85h * patchWeight * (noise.patch.r * 2.0h - 1.0h)
         + 0.30h * detailWeight * noise.detail.b, -1.0h, 1.0h);
-    return MotuTerrainWeightPatch(slopeWeight, edgeNoise * (2.0h * _RockBoundaryNoiseStrength), 0.24h);
+    dirt = MotuTerrainWeightPatch(dirtWeight, edgeNoise * (2.0h * _RockBoundaryNoiseStrength), 0.24h);
+    sand = MotuTerrainWeightPatch(sandWeight, edgeNoise * (2.0h * _BeachEdgeNoiseStrength), 0.24h);
 }
 
 MotuTerrainCoverage MotuBuildTerrainCoverage(
     float3 localPosition,
     half localNormalUp,
     half4 material,
-    half4 environment)
+    half4 environment,
+    float soilDeficit = 0.0)
 {
     MotuTerrainCoverage result;
     result.noise = MotuSampleTerrainNoise(localPosition);
     half elevation = localPosition.y;
-
-    // Use the normal of this tile for the slope, including when lighting
-    // uses a different normal from the baked atlas.
-    half slopeDirt = MotuSlopeDirt(localPosition, localNormalUp, result.noise);
-    half forcedDirt = saturate(max(material.r, 1.0h - environment.w));
-    result.dirt = lerp(slopeDirt, 1.0h, forcedDirt);
-    result.rock = 1.0h - result.dirt;
-    result.topProjection = smoothstep(0.0h, 0.30h, max(slopeDirt, forcedDirt));
 
     half riverNoise = clamp(
         dot(result.noise.broad, half3(0.577h, -0.577h, 0.577h)),
@@ -190,6 +187,21 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
         riverNoise,
         _RiverEdgeNoiseStrength,
         _RiverEdgeBlendWidth);
+
+    half forcedDirt = saturate(max(material.r, 1.0h - environment.w));
+    half uncultivated = 1.0h - MotuWheatGroundCoverage(localPosition.xz);
+    // Soil deficit is one minus richness. Blend in dry ground within the lowest 1%.
+    half dryGround = smoothstep(0.99, 1.0, soilDeficit)
+        * step(0.0h, elevation) * uncultivated
+        * (1.0h - max(forcedDirt, result.river));
+    result.dryGround = dryGround;
+
+    // Take slope from this tile's geometry, including when lighting uses an atlas.
+    half slopeDirt, drySand;
+    MotuSlopeCoverage(localPosition, localNormalUp, result.noise, slopeDirt, drySand);
+    result.dirt = lerp(slopeDirt, 1.0h, forcedDirt);
+    result.rock = 1.0h - result.dirt;
+    result.topProjection = smoothstep(0.0h, 0.30h, max(slopeDirt, forcedDirt));
 
     float2 fieldXZ = MotuTerrainFieldPosition(localPosition).xz;
     half sandStrength = saturate(material.a) * (1.0h - result.river);
@@ -216,6 +228,7 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
     result.beach = max(
         result.beach,
         step(elevation, 0.0h) * sandStrength);
+    result.beach = lerp(result.beach, drySand, dryGround);
 
     half forestNoise = clamp(
         result.noise.detail.g * 0.70h + result.noise.detail.b * 0.30h,
@@ -241,8 +254,8 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
 
     // Crop soil replaces grass and the loose organic/stone surface. Paths
     // and roads use the vertex profiles below, over the crop soil.
-    half uncultivated = 1.0h - MotuWheatGroundCoverage(localPosition.xz);
-    half naturalGround = uncultivated * result.topProjection * (1.0h - forcedDirt);
+    half naturalGround = uncultivated * result.topProjection
+        * (1.0h - max(forcedDirt, dryGround));
     result.forestFloor *= naturalGround;
     result.stones *= naturalGround;
 
@@ -253,8 +266,13 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
     float noisySnowLine = _SnowLine
         + result.noise.macro.r * _SnowMacroNoiseMetres
         + result.noise.broad.g * _SnowEdgeNoiseMetres;
+    // Fade the coastal snowline over the same 200 m as the rear soil
+    // transition, so the dry land on either side of the seam uses the same layers.
+    float rearEdge = _MotuTerrainSeam.x;
+    half desertTransition = step(1.0, rearEdge)
+        * smoothstep(rearEdge - 200.0, rearEdge, localPosition.z);
     result.snow = MotuAntialiasedMask(elevation - noisySnowLine)
-        * result.topProjection;
+        * result.topProjection * (1.0h - desertTransition);
 
     float2 grassUv = fieldXZ / max(_GrassPatchNoiseWorldSize, 0.1);
     half2 grassLayers = tex2D(_GrassPatchNoise, grassUv).rg;
@@ -268,7 +286,8 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
         * (1.0h - grassObstruction)
         * (1.0h - max(result.gravel, result.road))
         * (1.0h - result.snow)
-        * uncultivated;
+        * uncultivated
+        * (1.0h - dryGround);
 
     result.coastalNoise = clamp(
         result.noise.detail.g * 0.65h
@@ -343,6 +362,18 @@ MotuBaseWeights MotuHeightBlendBase(
     result.a /= total;
     result.b /= total;
     return result;
+}
+
+MotuBaseWeights MotuDistantTerrainWeights(
+    MotuTerrainCoverage coverage, half4 candidatesA, half2 candidatesB)
+{
+    // Use the shared world-space noise as layer relief for dry ground without a baked atlas.
+    half3 relief = coverage.noise.broad.gbr * 0.45h
+        + (coverage.noise.patch.rgb * 2.0h - 1.0h) * 0.35h
+        + coverage.noise.detail.brg * 0.20h;
+    half3 heights = 0.5h + relief * (0.4h * coverage.dryGround);
+    return MotuHeightBlendBase(candidatesA, candidatesB,
+        half4(heights.x, 0.5h, heights.y, 0.5h), half2(heights.z, 0.5h));
 }
 
 void MotuTerrainBaseCandidates(

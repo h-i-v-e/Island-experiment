@@ -117,7 +117,7 @@ Shader "Motu/Terrain Unified"
             {
                 float4 vertex : POSITION;
                 float3 normal : NORMAL;
-                float2 uv : TEXCOORD0;
+                float3 uv : TEXCOORD0;
                 float4 environment : TEXCOORD1;
                 float4 material : COLOR;
             };
@@ -125,7 +125,7 @@ Shader "Motu/Terrain Unified"
             struct VertexOutput
             {
                 float4 pos : SV_POSITION;
-                float2 uv : TEXCOORD0;
+                float3 uv : TEXCOORD0;
                 float3 worldPosition : TEXCOORD1;
                 float3 geometricWorldNormal : TEXCOORD2;
                 float3 shadowRelativePosition : TEXCOORD3;
@@ -509,11 +509,7 @@ Shader "Motu/Terrain Unified"
                 half2 candidatesB)
             {
                 float3 fieldPosition = MotuTerrainFieldPosition(localPosition);
-                MotuBaseWeights weights = MotuHeightBlendBase(
-                    candidatesA,
-                    candidatesB,
-                    half4(0.5h, 0.5h, 0.5h, 0.5h),
-                    half2(0.5h, 0.5h));
+                MotuBaseWeights weights = MotuDistantTerrainWeights(coverage, candidatesA, candidatesB);
                 MotuBaseWeights underlyingWeights = MotuTerrainUnderlyingWeights(coverage);
                 half sandVariation = clamp(
                     coverage.noise.detail.r * 0.65h
@@ -620,7 +616,7 @@ Shader "Motu/Terrain Unified"
                         MotuForestGroundShadow(localPosition, input.worldPosition, 1.0h));
                 half sharedOcclusion = lerp(
                     1.0h,
-                    tex2D(_Occlusion, input.uv).r,
+                    tex2D(_Occlusion, input.uv.xy).r,
                     _OcclusionStrength * MotuTerrainBakedMapWeight(localPosition));
                 fixed4 color = fixed4(baseColor * _Color.rgb * lighting * sharedOcclusion, 1.0h);
                 UNITY_APPLY_FOG(input.fogCoord, color);
@@ -655,7 +651,7 @@ Shader "Motu/Terrain Unified"
                 UNITY_BRANCH
                 if (_WorldNormalWeight > 0.5h)
                 {
-                    float3 encoded = tex2D(_WorldNormal, input.uv).rgb;
+                    float3 encoded = tex2D(_WorldNormal, input.uv.xy).rgb;
                     float3 localNormal = float3(
                         encoded.r * 2.0 - 1.0,
                         encoded.b * 2.0 - 1.0,
@@ -676,7 +672,8 @@ Shader "Motu/Terrain Unified"
                     localPosition,
                     localNormalUp,
                     input.material,
-                    input.environment);
+                    input.environment,
+                    input.uv.z);
 
                 half4 candidatesA;
                 half2 candidatesB;
@@ -1034,7 +1031,7 @@ Shader "Motu/Terrain Unified"
 
                 half sharedOcclusion = lerp(
                     1.0h,
-                    tex2D(_Occlusion, input.uv).r,
+                    tex2D(_Occlusion, input.uv.xy).r,
                     _OcclusionStrength * bakedMapWeight);
                 half dirtOcclusion = lerp(
                     1.0h,

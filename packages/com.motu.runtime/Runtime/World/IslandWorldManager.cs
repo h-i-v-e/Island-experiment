@@ -105,6 +105,7 @@ namespace Motu.World
                     throw new ArgumentOutOfRangeException(nameof(value), "LOD3 distance must be finite and at least one metre.");
                 lod3DistanceMetres = value;
                 nextDiscoveryTime = 0f;
+                nextDesertDiscoveryTime = 0f;
                 if (hasQueryPosition) UpdateResidencyAndFocus(lastQueryPosition);
             }
         }
@@ -194,6 +195,16 @@ namespace Motu.World
             return IslandGenerationRequestFactory != null
                 && IslandGenerationRequestFactory.HasIsland(islandGridPosition);
         }
+
+        /// <summary>Whether this cell contains an island, coast or inland desert, regardless of residency.</summary>
+        public bool HasTerrainInCell(Vector2Int cell) =>
+            IsDesertCell(new WorldSectionCell(cell.x, cell.y)) || HasIsland(cell);
+
+        /// <summary>Whether terrain is expected at this position, regardless of residency.</summary>
+        public bool HasTerrainAt(Vector3 worldPosition) =>
+            TerrainSurfaceCoordinates.IsFinite(worldPosition)
+            && (IsDesertAt(worldPosition)
+                || (TryGetIslandCell(worldPosition, out var cell) && HasIsland(cell)));
 
         private WorldEnvironmentSettings EnvironmentSettings =>
             runtimeEnvironmentSettings ?? (worldEnvironmentConfiguration != null
@@ -315,7 +326,8 @@ namespace Motu.World
             UpdateTravelPrediction(target.position);
             lastQueryPosition = target.position;
             hasQueryPosition = true;
-            var cell = WorldToCell(lastQueryPosition);
+            UpdateDesertStreaming();
+            var cell = TryGetIslandCell(lastQueryPosition, out var islandCell) ? islandCell : (Vector2Int?)null;
             if (cell != lastDiscoveryCell || Time.unscaledTime >= nextDiscoveryTime)
             {
                 lastDiscoveryCell = cell;
@@ -349,6 +361,9 @@ namespace Motu.World
         {
             destroyed = true;
             shutdown?.Cancel();
+            ClearDesertSections();
+            desertPreparation = null;
+            preparingDesert = null;
             foreach (var entry in managedIslands.Values)
             {
                 entry.GenerationToken++;
@@ -371,6 +386,7 @@ namespace Motu.World
             hasPreviousTargetPosition = false;
             smoothedVelocity = Vector3.zero;
             nextDiscoveryTime = 0f;
+            nextDesertDiscoveryTime = 0f;
             worldEnvironment?.SetFollowTarget(target);
             UpdateSunLatitude(target);
             if (target != null)
@@ -400,13 +416,16 @@ namespace Motu.World
                     : (float?)null;
         }
 
-        /// <summary>Reports unfinished detailed terrain for the cell occupied by the streaming target.</summary>
+        /// <summary>Reports unfinished island terrain under the streaming target.</summary>
         public bool TryGetCurrentIslandLoading(out float progress)
         {
             progress = 0f;
             if (!isActiveAndEnabled) return false;
             var target = ResolveStreamingTarget();
-            if (target == null || !managedIslands.TryGetValue(WorldToCell(target.position), out var entry)) return false;
+            // Desert colliders stream independently of island preparation and its modal splash.
+            if (target == null || IsDesertAt(target.position)) return false;
+            if (!TryGetIslandCell(target.position, out var cell)
+                || !managedIslands.TryGetValue(cell, out var entry)) return false;
 
             var generator = entry.Generator;
             if (generator == null) return true;
@@ -418,7 +437,10 @@ namespace Motu.World
         /// <summary>Read-only terrain collider residency at a world position.</summary>
         public bool HasActiveTerrainColliderAt(Vector3 worldPosition)
         {
-            if (!managedIslands.TryGetValue(WorldToCell(worldPosition), out var entry)) return false;
+            if (TryGetDesertCell(worldPosition, out var desertCell))
+                return GetDesertTile(desertCell)?.HasActiveCollider == true;
+            if (!TryGetIslandCell(worldPosition, out var cell)
+                || !managedIslands.TryGetValue(cell, out var entry)) return false;
             var terrain = entry.Generator != null ? entry.Generator.Runtime?.TerrainStreamer : null;
             return terrain != null && terrain.HasActiveColliderAt(worldPosition);
         }
@@ -428,8 +450,8 @@ namespace Motu.World
         {
             // Empty sea cells never have terrain colliders. Their absence must
             // not freeze floating bodies when the player leaves them behind.
-            var factory = IslandGenerationRequestFactory;
-            return factory != null && !factory.HasIsland(WorldToCell(worldPosition))
+            return IslandGenerationRequestFactory != null
+                && TryGetIslandCell(worldPosition, out var cell) && !HasTerrainInCell(cell)
                 || HasActiveTerrainColliderAt(worldPosition);
         }
 
@@ -437,7 +459,12 @@ namespace Motu.World
         public bool TryGetTerrainSurface(Vector3 worldPosition, out TerrainSurfaceSample sample)
         {
             sample = default;
-            return managedIslands.TryGetValue(WorldToCell(worldPosition), out var entry)
+            if (TryGetDesertCell(worldPosition, out var desertCell))
+            {
+                var desert = GetDesertTile(desertCell);
+                return desert != null && desert.TryGetTerrainSurface(worldPosition, out sample);
+            }
+            return TryGetIslandCell(worldPosition, out var cell) && managedIslands.TryGetValue(cell, out var entry)
                 && entry.Generator != null && entry.Generator.TryGetTerrainSurface(worldPosition, out sample);
         }
 
@@ -446,6 +473,15 @@ namespace Motu.World
             out Vector3 worldPoint)
         {
             PrepareStreamingAt(approximateWorldPoint);
+            if (TryGetDesertCell(approximateWorldPoint, out var desertCell))
+            {
+                worldPoint = approximateWorldPoint;
+                var desert = GetDesertTile(desertCell);
+                if (desert == null || !desert.HasActiveCollider
+                    || !desert.TryGetGroundHeight(approximateWorldPoint, out var height)) return false;
+                worldPoint.y = height;
+                return true;
+            }
             if (focusedIsland != null
                 && focusedIsland.TrySnapToTerrain(approximateWorldPoint, out worldPoint))
             {
@@ -461,6 +497,8 @@ namespace Motu.World
             {
                 return Mathf.Max(SeaLevelWorldY(), terrainPoint.y);
             }
+            if (TryGetDesertHeight(approximateWorldPoint, out var desertHeight))
+                return Mathf.Max(SeaLevelWorldY(), desertHeight);
             return SeaLevelWorldY();
         }
 
@@ -474,6 +512,7 @@ namespace Motu.World
             lod3DistanceMetres = float.IsNaN(lod3DistanceMetres) || float.IsInfinity(lod3DistanceMetres)
                 ? IslandRuntime.DefaultLod3DistanceMetres : Mathf.Max(1f, lod3DistanceMetres);
             nextDiscoveryTime = 0f;
+            nextDesertDiscoveryTime = 0f;
         }
 
         private float DetailPreloadRadius => Lod3DistanceMetres + Mathf.Max(
@@ -526,12 +565,19 @@ namespace Motu.World
         private bool IsBeyondCoastalHorizon(IslandRuntimeEntry entry, Vector3 viewer)
         {
             if (entry.GenerationRequest.Generation.TerrainShape != IslandTerrainShape.CoastalStrip) return false;
-            var centre = CellCentre(entry.Descriptor.WorldCell);
-            var distance = Lod3DistanceMetres + IslandRuntime.Lod3SubmersionRangeMetres;
-            var distanceSquared = distance * distance;
-            return IslandRuntime.OffsetOutsideCoastalSection(viewer - centre).sqrMagnitude >= distanceSquared
-                && IslandRuntime.OffsetOutsideCoastalSection(projectedGenerationPosition - centre).sqrMagnitude >= distanceSquared;
+            var cell = entry.Descriptor.WorldCell;
+            var coast = new WorldSectionCell(cell.x, cell.y);
+            var inlandSouth = entry.GenerationRequest.CoastalInlandSouth;
+            var connectsToInlandTerrain = CoastConnectsToDesert(entry);
+            return CoastSubmersion(coast, inlandSouth, viewer, connectsToInlandTerrain) >= 1f
+                && CoastSubmersion(coast, inlandSouth, projectedGenerationPosition, connectsToInlandTerrain) >= 1f;
         }
+
+        private bool CoastConnectsToDesert(IslandRuntimeEntry entry) =>
+            IslandGenerationRequestFactory is CoherentIslandFactory factory
+            && entry.GenerationRequest.Generation.TerrainShape == IslandTerrainShape.CoastalStrip
+            && entry.Descriptor.WorldCell.y == (entry.GenerationRequest.CoastalInlandSouth
+                ? factory.BottomCoastRow : factory.TopCoastRow);
 
         private void UpdateResidencyAndFocus(Vector3 worldPosition)
         {
@@ -561,6 +607,7 @@ namespace Motu.World
                     }
                     else
                     {
+                        generator.Runtime.ConnectsToInlandTerrain = CoastConnectsToDesert(entry);
                         generator.Runtime.SetViewPosition(worldPosition);
                         var town = generator.Runtime.Town;
                         if (updateTownLods && town != null && town.isActiveAndEnabled)
@@ -595,7 +642,8 @@ namespace Motu.World
             {
                 var horizon = root.AddComponent<IslandHorizonRenderer>();
                 var generation = entry.GenerationRequest.Generation;
-                horizon.Initialize(mesh, IslandRuntime.HorizonSinkDepth(generation), generation.TerrainShape);
+                horizon.Initialize(mesh, IslandRuntime.HorizonSinkDepth(generation), generation.TerrainShape,
+                    CoastConnectsToDesert(entry));
                 horizon.SetViewPosition(lastQueryPosition, true, Lod3DistanceMetres);
                 if (entry.Horizon != null) entry.Horizon.gameObject.SetActive(false);
                 DestroyHorizon(entry);
@@ -606,7 +654,7 @@ namespace Motu.World
 
         private IslandGenerator SelectFocusedIsland(Vector3 worldPosition)
         {
-            return managedIslands.TryGetValue(WorldToCell(worldPosition), out var entry)
+            return TryGetIslandCell(worldPosition, out var cell) && managedIslands.TryGetValue(cell, out var entry)
                 && entry.Generator != null
                 && entry.Generator.HasRuntime
                 && !entry.Generator.IsGenerating
@@ -702,7 +750,7 @@ namespace Motu.World
         }
 
         private bool IsCurrentPlayerCell(IslandRuntimeEntry entry) =>
-            hasQueryPosition && entry.Descriptor.WorldCell == WorldToCell(lastQueryPosition);
+            hasQueryPosition && TryGetIslandCell(lastQueryPosition, out var cell) && entry.Descriptor.WorldCell == cell;
 
         private bool NeedsImmediateDetails(IslandRuntimeEntry entry) =>
             IsCurrentPlayerCell(entry) || ViewerDistance(entry, lastQueryPosition) <= Lod3DistanceMetres;
@@ -774,6 +822,13 @@ namespace Motu.World
             return new Vector2Int(
                 (int)Math.Floor((worldPosition.x + halfCell) / IslandSizeMetres),
                 (int)Math.Floor((worldPosition.z + halfCell) / IslandSizeMetres));
+        }
+
+        private static bool TryGetIslandCell(Vector3 worldPosition, out Vector2Int islandCell)
+        {
+            islandCell = default;
+            return WorldSectionCell.TryFromWorldPosition(worldPosition, out var section)
+                && section.TryGetIslandCell(out islandCell);
         }
 
         public static Vector3 CellCentre(Vector2Int worldCell, float worldY = 0f)

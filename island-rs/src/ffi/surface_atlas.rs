@@ -98,8 +98,8 @@ pub unsafe extern "C" fn ReleaseTerrainSurfaceAtlas(output: *mut ExportSurfaceMa
     *output = ExportSurfaceMaps::default();
 }
 
-/// Exports owned terrain tiles using the exact cached atlas layout. Invalid
-/// LODs, bounds, clamp flags or division counts return an empty output.
+/// Exports owned Unity terrain tiles. LOD0 keeps its local UVs; LOD1
+/// and LOD2 use the cached atlas layout. Invalid inputs return an empty grid.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn CreateTerrainAtlasMeshGrid(
     handle: *const c_void,
@@ -138,6 +138,16 @@ pub unsafe extern "C" fn CreateTerrainAtlasMeshGrid(
         {
             return;
         }
+        if lod == 0 {
+            if let Some(tiles) = island.render_mesh_grid(lod, bounds, divisions, clamp_sides) {
+                *output = super::export_mesh_grid(
+                    tiles,
+                    |tile| island.unity_surface_weights_for(tile),
+                    |tile| island.environment_values_for(tile),
+                );
+            }
+            return;
+        }
         let Ok(tiles) = island.terrain_atlas_mesh_grid(lod, bounds, divisions, clamp_sides) else {
             return;
         };
@@ -148,7 +158,7 @@ pub unsafe extern "C" fn CreateTerrainAtlasMeshGrid(
                 // as islandXY. Temporarily remove atlas coordinates so the same
                 // authoritative samplers fall back to each vertex's islandXY.
                 let atlas_uv = std::mem::take(&mut tile.uv);
-                let material = island.surface_weights_for(&tile);
+                let material = island.unity_surface_weights_for(&tile);
                 let environment = island.environment_values_for(&tile);
                 tile.uv = atlas_uv;
                 super::export_mesh(tile, material, environment)
@@ -216,7 +226,7 @@ mod tests {
         }
         assert_eq!(
             super::super::abi::GetMotuTerrainSurfaceAtlasVersion(),
-            u32::from(cfg!(feature = "surface-atlas"))
+            2 * u32::from(cfg!(feature = "surface-atlas"))
         );
     }
 
@@ -360,7 +370,7 @@ mod tests {
             assert_eq!(std::fs::read(&path).unwrap(), original_snapshot);
             let mut grid = ExportMeshGrid::default();
             for (lod, divisions, flags) in [
-                (0, 2, 0),
+                (3, 2, 0),
                 (2, 0, 0),
                 (2, 65, 0),
                 (2, i32::MAX, 0),
@@ -390,7 +400,10 @@ mod tests {
                 let owner = &*tile.handle.cast::<super::super::ExportedMesh>();
                 let mut physical_mesh = owner.mesh.clone();
                 physical_mesh.uv.clear();
-                assert_eq!(owner.material, island.surface_weights_for(&physical_mesh));
+                assert_eq!(
+                    owner.material,
+                    island.unity_surface_weights_for(&physical_mesh)
+                );
                 assert_eq!(
                     owner.environment,
                     island.environment_values_for(&physical_mesh)

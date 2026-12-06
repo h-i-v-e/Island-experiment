@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Decorations, GenerationMethod, Island, IslandOptions, Mesh, Terrain, TerrainEnvironmentField,
-    TerrainMaterialField,
+    CoastalStripOptions, Decorations, GenerationMethod, Island, IslandOptions, Mesh, Terrain,
+    TerrainEnvironmentField, TerrainMaterialField,
     forest_edge_shrubs::{self, ShrubSurface},
 };
 use crate::{
@@ -23,7 +23,8 @@ use crate::{
 };
 
 const SNAPSHOT_MAGIC: [u8; 8] = *b"MOTUSNP\0";
-const SNAPSHOT_VERSION: u16 = 21;
+const SNAPSHOT_VERSION: u16 = 22;
+const PRE_DESERT_SNAPSHOT_VERSION: u16 = 21;
 const PRE_SHRUB_SNAPSHOT_VERSION: u16 = 20;
 const COMPRESSION_ZSTD: u8 = 1;
 const HEADER_LENGTH: u64 = 8 + 2 + 1 + 1 + 8 + 32;
@@ -142,6 +143,9 @@ fn save_to_temporary_file(island: &Island, path: &Path) -> io::Result<()> {
         bincode_options()
             .serialize_into(&mut encoder, &snapshot)
             .map_err(invalid_data)?;
+        bincode_options()
+            .serialize_into(&mut encoder, &island.coastal_strip)
+            .map_err(invalid_data)?;
         file = encoder.finish()?;
     }
     file.flush()?;
@@ -178,16 +182,27 @@ pub(super) fn load(path: &Path) -> io::Result<Island> {
 
     file.seek(SeekFrom::Start(HEADER_LENGTH))?;
     let compressed = file.take(payload_length);
-    let decoder = zstd::stream::read::Decoder::new(compressed)?;
+    let mut decoder = zstd::stream::read::Decoder::new(compressed)?;
     let snapshot: IslandSnapshotOwned = bincode_options()
         .with_limit(MAXIMUM_DECOMPRESSED_BYTES)
-        .deserialize_from(decoder)
+        .deserialize_from(&mut decoder)
         .map_err(invalid_data)?;
-    snapshot.into_island(version)
+    let coastal_strip = if version == SNAPSHOT_VERSION {
+        bincode_options()
+            .deserialize_from(&mut decoder)
+            .map_err(invalid_data)?
+    } else {
+        None
+    };
+    snapshot.into_island(version, coastal_strip)
 }
 
 impl IslandSnapshotOwned {
-    fn into_island(mut self, version: u16) -> io::Result<Island> {
+    fn into_island(
+        mut self,
+        version: u16,
+        coastal_strip: Option<CoastalStripOptions>,
+    ) -> io::Result<Island> {
         validate_mesh(&self.terrain.mesh, "terrain")?;
         for (index, mesh) in self.coarser_lods.iter().enumerate() {
             validate_mesh(mesh, &format!("terrain LOD {}", index + 1))?;
@@ -214,6 +229,9 @@ impl IslandSnapshotOwned {
             ));
         }
         self.options.validate().map_err(invalid_data)?;
+        if let Some(strip) = coastal_strip {
+            strip.validate(self.options).map_err(invalid_data)?;
+        }
         self.forest_options.validate().map_err(invalid_data)?;
 
         self.caves.validate().map_err(invalid_data)?;
@@ -233,6 +251,7 @@ impl IslandSnapshotOwned {
             caves: self.caves,
             seed: self.seed,
             options: self.options,
+            coastal_strip,
             generation_method: self.generation_method,
             terrain: self.terrain,
             material: self.material,
@@ -303,7 +322,10 @@ fn read_header(file: &mut File) -> io::Result<(u16, u64)> {
         return Err(invalid_data("not a Motu generated-island snapshot"));
     }
     let version = read_u16(file)?;
-    if !matches!(version, PRE_SHRUB_SNAPSHOT_VERSION | SNAPSHOT_VERSION) {
+    if !matches!(
+        version,
+        PRE_SHRUB_SNAPSHOT_VERSION | PRE_DESERT_SNAPSHOT_VERSION | SNAPSHOT_VERSION
+    ) {
         return Err(invalid_data(format!(
             "unsupported generated-island snapshot version {version}"
         )));
@@ -571,6 +593,7 @@ mod tests {
                     terrain_size: 16,
                     ..IslandOptions::default()
                 },
+                coastal_strip: None,
                 generation_method: GenerationMethod::Cpu,
                 material: TerrainMaterialField {
                     values: vec![crate::Vec4::ZERO; vertex_count],

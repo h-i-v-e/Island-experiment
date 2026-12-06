@@ -9,7 +9,8 @@ namespace Motu.World
             out float snowlineMetres, out float altitudeCooling)
         {
             latitudeDegrees = snowlineMetres = altitudeCooling = 0;
-            if (!managedIslands.TryGetValue(WorldToCell(worldPosition), out var entry)) return false;
+            if (!TryGetIslandCell(worldPosition, out var cell)
+                || !managedIslands.TryGetValue(cell, out var entry)) return false;
             var forest = entry.GenerationRequest.Forest;
             if (forest == null) return false;
             latitudeDegrees = forest.ForestLatitudeDegrees;

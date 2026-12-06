@@ -2,15 +2,15 @@
   "abi_version": 3,
   "target": "aarch64-apple-darwin",
   "library": "libmotu.dylib",
-  "sha256": "b31af22df68ef22ef31a67738a8ce9f2bfb9688ff43570bde66858a892445a7d",
+  "sha256": "75935f4639ba2e6df6e25276bb935405788d8325d47ea372ff923c42e862f286",
   "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
-  "source_tree_sha256": "57ee6cd630b87f5448bc0f68864aa359977c178bc35377b422b6a87b8a0da2ba",
+  "source_tree_sha256": "6880fbc3106ece38e5f497a6ea39066f0b68f275fead370a21b92a965cff84a4",
   "cargo_lock_sha256": "67156139b61039d916e6c848454d2c26bbb5b71df9073bf982d3c63a70f48155",
   "build": "cargo build --release --lib --locked --no-default-features --features surface-atlas",
   "features": [
     "surface-atlas"
   ],
-  "terrain_surface_atlas_version": 1,
+  "terrain_surface_atlas_version": 2,
   "supported_player_architecture": "Apple Silicon",
   "render_pipeline": "Universal",
   "unity_version": "6000.6.0f1"

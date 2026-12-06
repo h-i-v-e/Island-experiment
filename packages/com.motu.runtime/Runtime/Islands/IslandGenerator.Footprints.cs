@@ -15,27 +15,28 @@ namespace Motu.Islands
             out TerrainFootprintSample sample,
             int maximumCellTests = 262144)
         {
-            Span<Vector2> polygon = stackalloc Vector2[TerrainFootprintGeometry.PolygonCapacity];
-            var valid = TerrainFootprintGeometry.TryGetCorners(footprint, polygon, out _, out var area);
+            Span<FootprintPoint> polygon = stackalloc FootprintPoint[4];
+            var valid = TerrainFootprintGeometry.TryGetCornerOffsets(footprint, polygon, out _, out var area);
             var accumulator = new TerrainFootprintAccumulator(valid ? area : 0d, maximumCellTests);
             if (!valid || maximumCellTests <= 0)
                 accumulator.MarkInvalid();
             else if (this == null)
                 accumulator.AddMissing(area);
             else
-                AccumulateTerrainFootprint(polygon.Slice(0, 4), transform.position.y, ref accumulator);
+                AccumulateTerrainFootprint(polygon, footprint.Center, transform.position.y, ref accumulator);
             sample = accumulator.Build();
             return sample.Status;
         }
 
         internal void AccumulateTerrainFootprint(
-            ReadOnlySpan<Vector2> worldPolygon,
+            ReadOnlySpan<FootprintPoint> worldOffsets,
+            Vector2 origin,
             float seaLevel,
             ref TerrainFootprintAccumulator accumulator)
         {
             if (this == null || terrainStreamer == null)
             {
-                accumulator.AddMissing(TerrainFootprintGeometry.Area(worldPolygon));
+                accumulator.AddMissing(TerrainFootprintGeometry.Area(worldOffsets));
                 return;
             }
             if (!HasSupportedTransform())
@@ -43,7 +44,7 @@ namespace Motu.Islands
                 accumulator.MarkUnsupported();
                 return;
             }
-            terrainStreamer.AccumulateTerrainFootprint(worldPolygon, seaLevel, ref accumulator);
+            terrainStreamer.AccumulateTerrainFootprint(worldOffsets, origin, seaLevel, ref accumulator);
         }
     }
 }

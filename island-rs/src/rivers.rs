@@ -617,9 +617,10 @@ impl RiverNetwork {
             .map(|vertex| vertex.z)
             .collect::<Vec<_>>();
         let loose_volume = material.volume(mesh);
-        self.jiggle(mesh);
+        let preserve_projection = material.is_coastal();
+        self.jiggle(mesh, preserve_projection);
         if options.smooth {
-            self.smooth(mesh, adjacency);
+            self.smooth(mesh, adjacency, preserve_projection);
         }
         let shore = lake_shore.map(|pin| pin.at_channels(mesh));
         if let Some(shore) = &shore {
@@ -682,7 +683,7 @@ impl RiverNetwork {
         }
     }
 
-    fn jiggle(&mut self, mesh: &mut Mesh) {
+    fn jiggle(&mut self, mesh: &mut Mesh, preserve_projection: bool) {
         let mut river_vertex = vec![false; mesh.vertices.len()];
         for node in self.rivers.iter().flat_map(|river| &river.nodes) {
             river_vertex[node.vertex] = true;
@@ -724,10 +725,16 @@ impl RiverNetwork {
                 }
             }
         }
-        apply_averaged(mesh, &accumulated, &count, &self.perimeter);
+        apply_averaged(
+            mesh,
+            &accumulated,
+            &count,
+            &self.perimeter,
+            preserve_projection.then_some(original),
+        );
     }
 
-    fn smooth(&self, mesh: &mut Mesh, adjacency: &Adjacency) {
+    fn smooth(&self, mesh: &mut Mesh, adjacency: &Adjacency, preserve_projection: bool) {
         let original = mesh.vertices.clone();
         let mut accumulated = vec![Vec3::default(); original.len()];
         let mut count = vec![0_u32; original.len()];
@@ -753,7 +760,13 @@ impl RiverNetwork {
                 }
             }
         }
-        apply_averaged(mesh, &accumulated, &count, &self.perimeter);
+        apply_averaged(
+            mesh,
+            &accumulated,
+            &count,
+            &self.perimeter,
+            preserve_projection.then_some(original),
+        );
     }
 
     fn carve(

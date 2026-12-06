@@ -26,7 +26,7 @@ namespace Motu.Islands
         public IslandGenerationSettings CoastalStripGeneration => TerrainGeneration;
         public int WorldSectionCount => TerrainGeneration.CoastalSectionCount;
 
-        [Tooltip("North/south half-height in 2 km cells. The outer rows are continuous coasts; no terrain exists beyond them. Also sets the south-to-north solar latitude range.")]
+        [Tooltip("North/south half-height in 2 km cells. Continuous coasts border the archipelago, with desert beyond their inland edges. Also sets the south-to-north solar latitude range.")]
         [InspectorName("World Half-Height (Cells)")]
         [Min(1)] [SerializeField] private int archipelegoRadius = 16;
         public int ArchipelagoRadius => Mathf.Max(archipelegoRadius, 1);
@@ -35,6 +35,7 @@ namespace Motu.Islands
         public Vector2Int StartingCell => new Vector2Int(0, BottomCoastRow + 1);
         public Vector2Int StartingHarbourCell => new Vector2Int(StartingCell.x, BottomCoastRow);
         public Vector3 StartingPosition(float y = 0f) => IslandWorldManager.CellCentre(StartingCell, y);
+        internal IslandRenderingSettings DesertRenderingSettings => renderingSettings;
 
         public float GetSunLatitudeDegrees(float worldZ)
         {
@@ -177,23 +178,55 @@ namespace Motu.Islands
         private IslandGenerationRequest CreateCoastalStripRequest(Vector2Int cell)
         {
             var inlandSouth = cell.y == BottomCoastRow;
-            var coastSeed = inlandSouth ? unchecked(seed ^ 0x6D2B79F5) : seed;
+            var coastSeed = CoastSeed(inlandSouth);
             var generation = CoastalStripGeneration.Copy();
             generation.TerrainShape = IslandTerrainShape.CoastalStrip;
             generation.Seed = coastSeed;
             // Do not apply per-cell height, noise, seed or sea-level variation:
             // each tile samples one shared periodic original field.
-            var random = new System.Random(coastSeed);
-            var snowLine = 1f - Mathf.Max(cell.y / (float)ArchipelagoRadius, 0f);
+            var colours = CreateCoastalAppearance(inlandSouth, out var forest);
             var profile = new IslandGenerationProfile(generation, riverSettings,
-                CreateForestSettings(random, snowLine,
-                    GetSunLatitudeDegrees(cell.y * IslandWorldManager.IslandSizeMetres)),
-                reedSettings, fernSettings, renderingSettings, new IslandDebugSettings(),
+                forest, reedSettings, fernSettings, renderingSettings, new IslandDebugSettings(),
                 caveSettings, navigationSettings, coastalTowns);
             return IslandGenerationRequest.FromOwnedProfile(coastSeed, cell, profile,
-                CreateIslandMaterialColours(random), coastalInlandSouth: inlandSouth,
+                colours, coastalInlandSouth: inlandSouth,
                 startingHarbour: cell == StartingHarbourCell);
         }
+
+        internal bool IsDesertCell(long cellZ) => cellZ < BottomCoastRow || cellZ > TopCoastRow;
+
+        internal bool TryCreateDesertSection(long cellX, long cellZ, out DesertSectionRequest request)
+        {
+            var inlandSouth = cellZ < BottomCoastRow;
+            if (!inlandSouth && cellZ <= TopCoastRow)
+            {
+                request = default;
+                return false;
+            }
+            var coastRow = inlandSouth ? BottomCoastRow : TopCoastRow;
+            var inlandRow = (inlandSouth ? coastRow - cellZ : cellZ - coastRow) - 1L;
+            var generation = CoastalStripGeneration;
+            request = new DesertSectionRequest(new WorldSectionCell(cellX, cellZ), inlandSouth,
+                CoastSeed(inlandSouth), coastRow, generation.CoastalSectionIndex(cellX, inlandSouth),
+                (uint)generation.CoastalSectionCount, inlandRow, generation.MaximumHeightMetres,
+                IslandRuntime.HorizonSinkDepth(generation));
+            return true;
+        }
+
+        internal IslandMaterialColours CreateDesertMaterialColours(bool inlandSouth) =>
+            CreateCoastalAppearance(inlandSouth, out _);
+
+        private IslandMaterialColours CreateCoastalAppearance(bool inlandSouth, out IslandForestSettings forest)
+        {
+            var random = new System.Random(CoastSeed(inlandSouth));
+            var coastRow = inlandSouth ? BottomCoastRow : TopCoastRow;
+            var snowLine = 1f - Mathf.Max(coastRow / (float)ArchipelagoRadius, 0f);
+            forest = CreateForestSettings(random, snowLine,
+                GetSunLatitudeDegrees(coastRow * IslandWorldManager.IslandSizeMetres));
+            return CreateIslandMaterialColours(random);
+        }
+
+        private int CoastSeed(bool inlandSouth) => inlandSouth ? unchecked(seed ^ 0x6D2B79F5) : seed;
 
         private int CanonicalX(int x)
         {

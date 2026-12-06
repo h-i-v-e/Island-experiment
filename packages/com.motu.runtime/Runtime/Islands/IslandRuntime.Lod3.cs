@@ -14,6 +14,7 @@ namespace Motu.Islands
         public const float Lod3SubmergedDistanceMetres = 4000f;
         internal const float Lod3SubmersionRangeMetres = Lod3SubmergedDistanceMetres - DefaultLod3DistanceMetres;
         internal float Lod3DistanceMetres { get; set; } = DefaultLod3DistanceMetres;
+        internal bool ConnectsToInlandTerrain { get; set; }
         private GameObject lod3Object;
         private Mesh lod3Mesh;
         private bool lod3Installed;
@@ -68,7 +69,7 @@ namespace Motu.Islands
             var distance = HorizonDistance(transform, worldPosition, lod3CoastalStrip);
             Navigation?.NoteViewerDistance(distance);
             TerrainStreamer?.SetWheatHorizonDistance(distance, Lod3DistanceMetres);
-            var submersion = Lod3Submersion(distance, Lod3DistanceMetres);
+            var submersion = HorizonSubmersion(transform, worldPosition, ConnectsToInlandTerrain, distance, Lod3DistanceMetres);
             if (lod3Object != null)
             {
                 // Move only the silhouette; residency and wave masks retain the true island centre.
@@ -108,6 +109,20 @@ namespace Motu.Islands
         internal static float Lod3Submersion(float distance, float switchDistance) => Mathf.SmoothStep(0f, 1f,
             Mathf.InverseLerp(switchDistance,
                 switchDistance + Lod3SubmersionRangeMetres, distance));
+
+        internal static float HorizonSubmersion(Transform origin, Vector3 viewer,
+            bool connectsToInlandTerrain, float distance, float switchDistance) => connectsToInlandTerrain
+                ? CoastalHorizonSubmersion(distance, origin.InverseTransformPoint(viewer).z, switchDistance)
+                : Lod3Submersion(distance, switchDistance);
+
+        internal static float CoastalHorizonSubmersion(float distance, float inlandDistance, float switchDistance)
+        {
+            // Keep the inland ridge at its true height from the desert side.
+            // Restore it across the back half of the coast before reaching the seam.
+            var offshoreWeight = 1f - Mathf.SmoothStep(0f, 1f,
+                Mathf.InverseLerp(0f, IslandWorldManager.IslandSizeMetres * .5f, inlandDistance));
+            return Lod3Submersion(distance, switchDistance) * offshoreWeight;
+        }
 
         private void ApplyLodVisibility()
         {

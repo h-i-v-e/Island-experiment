@@ -16,14 +16,16 @@ namespace Motu.Islands
         private MeshRenderer meshRenderer;
         private float sinkDepth;
         private bool coastalStrip;
+        private bool connectsToInlandTerrain;
         private RenderTexture shelterLand;
         private OceanIslandShelterField shelterField;
 
         internal void Initialize(IslandPreparedMesh prepared, float depth,
-            IslandTerrainShape terrainShape = IslandTerrainShape.Island)
+            IslandTerrainShape terrainShape = IslandTerrainShape.Island, bool connectsToInlandTerrain = false)
         {
             sinkDepth = depth;
             coastalStrip = terrainShape == IslandTerrainShape.CoastalStrip;
+            this.connectsToInlandTerrain = connectsToInlandTerrain;
             if (prepared == null) return;
             var shader = Resources.Load<Shader>("IslandHorizon")
                 ?? throw new InvalidOperationException("The island horizon shader is unavailable.");
@@ -48,7 +50,8 @@ namespace Motu.Islands
         {
             if (meshRenderer == null) return;
             var distance = IslandRuntime.HorizonDistance(transform, position, coastalStrip);
-            var submersion = IslandRuntime.Lod3Submersion(distance, lod3DistanceMetres);
+            var submersion = IslandRuntime.HorizonSubmersion(
+                transform, position, connectsToInlandTerrain, distance, lod3DistanceMetres);
             meshRenderer.transform.position = transform.position - Vector3.up * (sinkDepth * submersion);
             meshRenderer.enabled = visible && (!coastalStrip || submersion < 1f);
         }

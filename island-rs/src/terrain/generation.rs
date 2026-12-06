@@ -1,5 +1,6 @@
 #[cfg(feature = "gpu-generation")]
 use super::GpuParticleErosionScratch;
+use super::coastal_strip::{CoastalStripField, CoastalStripOptions, REAR_BLEND_METRES};
 use super::coastal_uplift;
 use super::erosion::{projected_face_area, projected_face_area_with_vertex};
 use super::forest_edge_shrubs::{self, ShrubSurface};
@@ -34,6 +35,7 @@ pub struct Island {
     pub(super) caves: CaveSet,
     pub(super) seed: u64,
     pub(super) options: IslandOptions,
+    pub(super) coastal_strip: Option<CoastalStripOptions>,
     pub(super) generation_method: GenerationMethod,
     pub(super) terrain: Terrain,
     pub(super) material: TerrainMaterialField,
@@ -651,12 +653,11 @@ impl Island {
         let reed_options = reed_options.validate()?;
         let fern_options = fern_options.validate()?;
         let mut scratch = GenerationScratch::new(method);
-        scratch.coastal_strip =
-            strip_options.map(|strip| super::coastal_strip::CoastalStripField {
-                seed,
-                terrain: options,
-                options: strip,
-            });
+        scratch.coastal_strip = strip_options.map(|strip| CoastalStripField {
+            seed,
+            terrain: options,
+            options: strip,
+        });
         let (base, material) = generate_base(seed, options, &mut scratch)?;
         let mut context = GenerationContext::new(seed, options);
         context.coastal_strip = scratch.coastal_strip;
@@ -798,19 +799,22 @@ impl Island {
             network_options,
             walk_options,
             |point| {
-                lake_index.as_ref().is_some_and(|index| {
-                    super::sampling::sample_mesh_triangle(&lake_mesh, index, point).is_some()
-                }) || rivers.iter().any(|river| {
-                    river.nodes.windows(2).any(|pair| {
-                        let a = pair[0].position.truncate();
-                        let b = pair[1].position.truncate();
-                        let edge = b - a;
-                        let t = ((point - a).dot(edge) / edge.length_squared().max(1.0e-12))
-                            .clamp(0.0, 1.0);
-                        point.distance(a + edge * t)
-                            < (cave_options.chamber_width + 20.0) / ISLAND_WORLD_METRES
+                (context.coastal_strip.is_some()
+                    && (1.0 - point.y) * ISLAND_WORLD_METRES <= REAR_BLEND_METRES)
+                    || lake_index.as_ref().is_some_and(|index| {
+                        super::sampling::sample_mesh_triangle(&lake_mesh, index, point).is_some()
                     })
-                })
+                    || rivers.iter().any(|river| {
+                        river.nodes.windows(2).any(|pair| {
+                            let a = pair[0].position.truncate();
+                            let b = pair[1].position.truncate();
+                            let edge = b - a;
+                            let t = ((point - a).dot(edge) / edge.length_squared().max(1.0e-12))
+                                .clamp(0.0, 1.0);
+                            point.distance(a + edge * t)
+                                < (cave_options.chamber_width + 20.0) / ISLAND_WORLD_METRES
+                        })
+                    })
             },
         )?;
         append_lake_water(&mut river_mesh, lake_mesh);
@@ -823,12 +827,30 @@ impl Island {
             )
         });
         decorations.boulders = append_settled_rocks(seed, &settled_rocks, &mut river_rock_mesh);
+        let coastal_plant_depths = context.coastal_strip.map(|coast| {
+            terrain
+                .mesh()
+                .vertices
+                .iter()
+                .zip(material.depths())
+                .map(|(&point, &depth)| {
+                    if CoastalStripField::is_rear_support(point) {
+                        0.0
+                    } else {
+                        depth * coast.soil_richness(point.truncate())
+                    }
+                })
+                .collect::<Vec<_>>()
+        });
+        let plant_depths = coastal_plant_depths
+            .as_deref()
+            .unwrap_or_else(|| material.depths());
         let reeds = generate_reeds(
             seed,
             terrain.mesh(),
             ReedSurface {
                 river_bed: &river_bed,
-                deposited_depths: material.depths(),
+                deposited_depths: plant_depths,
                 sea_proximity: material.sea_proximities(),
                 forced_rock: &forced_rock,
                 stones: decorations.stone_vertices(),
@@ -843,7 +865,7 @@ impl Island {
                 river_bed: &river_bed,
                 stones: decorations.stone_vertices(),
                 reeds: reeds.forest_exclusion_vertices(),
-                deposited_depths: material.depths(),
+                deposited_depths: plant_depths,
                 sea_proximity: material.sea_proximities(),
             },
             forest_options,
@@ -860,13 +882,19 @@ impl Island {
                 boulders: &decorations.boulders,
             },
         );
+        if context.coastal_strip.is_some() {
+            let radius = forest_edge_shrubs::SHRUB_RADIUS_METRES / ISLAND_WORLD_METRES;
+            decorations
+                .bushes
+                .retain(|&point| !CoastalStripField::is_rear_support(point + Vec3::Y * radius));
+        }
         let ferns = generate_ferns_with_caves(
             seed,
             &terrain,
             &forest,
             FernSurface {
                 river_bed: &river_bed,
-                deposited_depths: material.depths(),
+                deposited_depths: plant_depths,
                 sea_proximity: material.sea_proximities(),
                 forced_rock: &forced_rock,
                 stones: decorations.stone_vertices(),
@@ -906,6 +934,7 @@ impl Island {
             caves,
             seed,
             options,
+            coastal_strip: strip_options,
             generation_method: method,
             terrain,
             material,
@@ -1293,6 +1322,7 @@ impl Island {
     /// Per-vertex simulation signals for legacy clients: bedrock hardness,
     /// loose cover, river bed and sea proximity. UVs are physical island XY.
     pub fn material_values_for(&self, mesh: &Mesh) -> Vec<Vec4> {
+        let coast = self.coastal_field();
         mesh.vertices
             .iter()
             .enumerate()
@@ -1307,6 +1337,9 @@ impl Island {
                     .material
                     .sample(&self.terrain, point)
                     .clamp(Vec4::ZERO, Vec4::ONE);
+                if let Some(coast) = coast {
+                    value.y *= coast.soil_richness(point);
+                }
                 if self.caves.excludes(*vertex * ISLAND_WORLD_METRES, 0.5) {
                     value.y = 0.0;
                 }
@@ -1320,24 +1353,52 @@ impl Island {
     /// coastal sand. Stone is the complement of dirt in that substrate.
     #[must_use]
     pub fn surface_weights_for(&self, mesh: &Mesh) -> Vec<Vec4> {
+        self.mesh_surface_weights(mesh, false)
+    }
+
+    /// Unity RGBA carries soil deficit, grass, river bed and coastal sand.
+    #[cfg(feature = "surface-atlas")]
+    pub(crate) fn unity_surface_weights_for(&self, mesh: &Mesh) -> Vec<Vec4> {
+        self.mesh_surface_weights(mesh, true)
+    }
+
+    fn mesh_surface_weights(&self, mesh: &Mesh, atlas_soil_deficit: bool) -> Vec<Vec4> {
+        let coast = self.coastal_field();
         mesh.vertices
             .iter()
             .enumerate()
             .map(|(index, vertex)| {
-                if self.caves.excludes(*vertex * ISLAND_WORLD_METRES, 0.5) {
-                    return Vec4::ZERO;
-                }
                 let point = mesh
                     .uv
                     .get(index)
                     .copied()
                     .unwrap_or_else(|| vertex.truncate())
                     .clamp(Vec2::ZERO, Vec2::ONE);
-                self.material
-                    .sample_surface_weights(&self.terrain, point)
-                    .clamp(Vec4::ZERO, Vec4::ONE)
+                let mut weights = if self.caves.excludes(*vertex * ISLAND_WORLD_METRES, 0.5) {
+                    Vec4::ZERO
+                } else {
+                    self.material
+                        .sample_surface_weights(&self.terrain, point, atlas_soil_deficit)
+                        .clamp(Vec4::ZERO, Vec4::ONE)
+                };
+                let richness = coast.map_or(1.0, |coast| coast.soil_richness(point));
+                if richness < 1.0 {
+                    if atlas_soil_deficit {
+                        weights.x = (weights.x - 1.0).mul_add(richness, 1.0);
+                    }
+                    weights.y *= richness;
+                }
+                weights
             })
             .collect()
+    }
+
+    fn coastal_field(&self) -> Option<CoastalStripField> {
+        self.coastal_strip.map(|options| CoastalStripField {
+            seed: self.seed,
+            terrain: self.options,
+            options,
+        })
     }
 
     /// Per-vertex environment values for `mesh`: x = forest floor, y = stones.
@@ -1458,6 +1519,10 @@ impl GenerationContext {
             || mesh.tessellated_displaced_attributed(DETAIL_DISPLACEMENT_RATIO),
             |field| field.tessellate(mesh),
         )
+    }
+
+    fn smooth(self, mesh: &mut Mesh, adjacency: &Adjacency, exclude: impl Fn(Vec3) -> bool + Sync) {
+        mesh.smooth_excluding(adjacency, exclude, self.coastal_strip.is_some());
     }
 
     fn rivers(
@@ -1741,7 +1806,7 @@ pub(super) fn generate_lod2(
     let tessellation = context.tessellate(base);
     let (mut mesh, mut material) = material.into_tessellated(base, tessellation);
     let adjacency = mesh.adjacency();
-    mesh.smooth_with(&adjacency);
+    context.smooth(&mut mesh, &adjacency, |_| false);
     hydraulic_erode_stage(
         &mut mesh,
         &adjacency,
@@ -1777,7 +1842,7 @@ pub(super) fn generate_first_lod1(
     let tessellation = context.tessellate(lod2);
     let (mut mesh, mut material) = material.into_tessellated(lod2, tessellation);
     let adjacency = mesh.adjacency();
-    mesh.smooth_with(&adjacency);
+    context.smooth(&mut mesh, &adjacency, |_| false);
     hydraulic_erode_stage(
         &mut mesh,
         &adjacency,
@@ -1818,7 +1883,7 @@ pub(super) fn generate_broad_lod0(
         Mesh::optimize_surface_triangulation,
     );
     let adjacency = mesh.adjacency();
-    mesh.smooth_with(&adjacency);
+    context.smooth(&mut mesh, &adjacency, |_| false);
     hydraulic_erode_stage(
         &mut mesh,
         &adjacency,
@@ -1853,7 +1918,7 @@ pub(super) fn generate_broad_lod0(
             channel_settings: context.options.river_channel_settings(),
         },
     );
-    mesh.smooth_land_with(&adjacency);
+    context.smooth(&mut mesh, &adjacency, |point| point.z < 0.0);
     Ok((mesh, material))
 }
 
@@ -1878,8 +1943,8 @@ pub(super) fn generate_detail_lod0(
         context.options,
         scratch,
     )?;
-    mesh.smooth_land_with(&adjacency);
-    mesh.smooth_seabed_with(&adjacency);
+    context.smooth(&mut mesh, &adjacency, |point| point.z < 0.0);
+    context.smooth(&mut mesh, &adjacency, |point| point.z >= 0.0);
     Ok((mesh, material))
 }
 
@@ -1895,7 +1960,7 @@ pub(super) fn refine_lod1_again(
     let tessellation = context.tessellate(lod1);
     let (mut refined, mut material) = material.into_tessellated(lod1, tessellation);
     let adjacency = refined.adjacency();
-    refined.smooth_with(&adjacency);
+    context.smooth(&mut refined, &adjacency, |_| false);
     hydraulic_erode_stage(
         &mut refined,
         &adjacency,

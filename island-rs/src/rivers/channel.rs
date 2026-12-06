@@ -1319,11 +1319,17 @@ pub(super) fn apply_averaged(
     accumulated: &[Vec3],
     count: &[u32],
     perimeter: &[bool],
+    mut proposed: Option<Vec<Vec3>>,
 ) {
-    for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
+    let vertices = proposed.as_mut().unwrap_or(&mut mesh.vertices);
+    for (index, vertex) in vertices.iter_mut().enumerate() {
         if count[index] > 0 && !perimeter[index] {
             *vertex = accumulated[index] / count[index] as f32;
         }
+    }
+    if let Some(mut proposed) = proposed {
+        mesh.keep_projected_orientation(&mut proposed);
+        mesh.vertices = proposed;
     }
     if !mesh.uv.is_empty() {
         mesh.uv = mesh

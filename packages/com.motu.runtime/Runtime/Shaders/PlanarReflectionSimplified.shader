@@ -36,6 +36,7 @@ Shader "Motu/Planar Reflection Simplified"
         float4 vertex : POSITION;
         float3 normal : NORMAL;
         float4 material : COLOR;
+        float3 terrainUv : TEXCOORD0;
         float4 environment : TEXCOORD1;
         UNITY_VERTEX_INPUT_INSTANCE_ID
     };
@@ -48,6 +49,7 @@ Shader "Motu/Planar Reflection Simplified"
         float3 localPosition : TEXCOORD2;
         half4 material : TEXCOORD3;
         half4 environment : TEXCOORD4;
+        half soilDeficit : TEXCOORD5;
         UNITY_VERTEX_INPUT_INSTANCE_ID
         UNITY_VERTEX_OUTPUT_STEREO
     };
@@ -94,6 +96,7 @@ Shader "Motu/Planar Reflection Simplified"
         output.worldNormal = UnityObjectToWorldNormal(input.normal);
         output.material = input.material;
         output.environment = input.environment;
+        output.soilDeficit = input.terrainUv.z;
         return output;
     }
 
@@ -131,7 +134,7 @@ Shader "Motu/Planar Reflection Simplified"
     {
         MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
             input.localPosition, MotuTerrainLocalUp(input.worldNormal, _IslandWorldToLocal),
-            input.material, input.environment);
+            input.material, input.environment, input.soilDeficit);
         fixed3 albedo = lerp(_GroundDirtColor.rgb, _RockColor.rgb, coverage.rock);
         albedo = lerp(albedo, _SandColor.rgb, coverage.beach);
         albedo *= 1.0h - max(coverage.forestFloor * 0.28h, coverage.river * 0.18h);
@@ -166,7 +169,7 @@ Shader "Motu/Planar Reflection Simplified"
     {
         MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
             input.localPosition, MotuTerrainLocalUp(input.worldNormal, _IslandWorldToLocal),
-            input.material, input.environment);
+            input.material, input.environment, input.soilDeficit);
         clip(coverage.grass - 0.5h);
         fixed3 albedo = lerp(_GrassColorA.rgb, _GrassColorB.rgb, 0.45h);
         return FinishReflection(albedo, input);

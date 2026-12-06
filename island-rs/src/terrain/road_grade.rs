@@ -1,7 +1,9 @@
 //! Conforming local refinement of the resident terrain before any town exports.
 use super::{
-    Island, Terrain, TriangleIndex, coastal_strip::CoastalStripField,
-    forest_edge_shrubs::SHRUB_RADIUS_METRES, lod::simplify_graded_lods,
+    Island, Terrain, TriangleIndex,
+    coastal_strip::{CoastalStripField, REAR_BLEND_METRES},
+    forest_edge_shrubs::SHRUB_RADIUS_METRES,
+    lod::simplify_graded_lods,
 };
 use crate::{ISLAND_WORLD_METRES, Mesh, Vec2, mesh::EdgeSplitStencil, roads::RoadNetwork};
 use serde::{Deserialize, Serialize};
@@ -52,16 +54,18 @@ impl Island {
     #[must_use]
     pub fn town_protected_terrain(&self) -> Vec<TownProtectedTerrain> {
         let size = ISLAND_WORLD_METRES;
+        let rear_collar = if self.coastal_strip.is_some() {
+            REAR_BLEND_METRES
+        } else {
+            COASTAL_COLLAR_METRES
+        };
         let mut areas = vec![
             TownProtectedTerrain::new(Vec2::ZERO, Vec2::new(COASTAL_COLLAR_METRES, size)),
             TownProtectedTerrain::new(
                 Vec2::new(size - COASTAL_COLLAR_METRES, 0.),
                 Vec2::splat(size),
             ),
-            TownProtectedTerrain::new(
-                Vec2::new(0., size - COASTAL_COLLAR_METRES),
-                Vec2::splat(size),
-            ),
+            TownProtectedTerrain::new(Vec2::new(0., size - rear_collar), Vec2::splat(size)),
             TownProtectedTerrain::new(Vec2::ZERO, Vec2::new(size, SEAWARD_MARGIN_METRES)),
         ];
         let options = self.caves.options;
@@ -714,7 +718,7 @@ mod tests {
             let weights = island.surface_weights_for(mesh);
             let bank = (Vec2::new(660., 652.15) / ISLAND_WORLD_METRES).clamp(Vec2::ZERO, Vec2::ONE);
             assert!((0.39..0.5).contains(&terrain.road_coverage_at(bank)));
-            let material = island.material.sample_surface_weights(terrain, bank);
+            let material = island.material.sample_surface_weights(terrain, bank, false);
             assert!(terrain.ground_disturbance_at(bank) > 0.85);
             assert_eq!(
                 terrain.ground_disturbance_at(Vec2::new(660., 630.) / ISLAND_WORLD_METRES),
@@ -733,7 +737,7 @@ mod tests {
                 .fill(crate::Vec4::new(0.3, 0.9, 0., 0.));
             let grass_bank = island
                 .material
-                .sample_surface_weights(island.terrain(), bank);
+                .sample_surface_weights(island.terrain(), bank, false);
             assert!(
                 (0.49..0.56).contains(&grass_bank.y),
                 "{grass_bank} at {road_height} m"

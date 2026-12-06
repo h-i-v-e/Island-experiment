@@ -357,6 +357,14 @@ namespace Motu.Interop
             out ExportMesh output);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern byte CreateDesertTerrainMesh(int seed, uint sectionIndex,
+            uint sectionCount, long inlandRow, float maximumHeightMetres, out ExportMesh output);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        internal static extern float SampleDesertTerrainHeight(int seed, uint sectionIndex,
+            uint sectionCount, long inlandRow, float maximumHeightMetres, float localX, float localY);
+
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         internal static extern void ReleaseMesh(ref ExportMesh output);
 
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]

@@ -15,6 +15,7 @@ mod coastal_pier;
 mod coastal_road_decorations;
 mod coastal_roadside_fields;
 mod coastal_wheat;
+mod desert;
 mod hybrid_forest;
 mod reed_instances;
 mod surface_atlas;
