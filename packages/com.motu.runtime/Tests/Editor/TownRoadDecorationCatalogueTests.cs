@@ -8,7 +8,7 @@ namespace Motu.Tests
     public sealed class TownRoadDecorationCatalogueTests
     {
         [Test]
-        public void CapturesRoadLabelsInOrderAndFitsMountedMeshAndColliderBounds()
+        public void CapturesRoadLabelsInOrderAndMeasuresChildClearanceAroundTheAuthoredPivot()
         {
             var cart = new GameObject("Cart");
             var catalogue = ScriptableObject.CreateInstance<TownDecorationCatalogue>();
@@ -46,7 +46,7 @@ namespace Motu.Tests
                 Assert.That(footprints[1].half_width, Is.EqualTo(7f).Within(.001f));
                 Assert.That(variants[0].Prefab, Is.SameAs(cart));
                 Assert.That(variants[0].LocalScale, Is.EqualTo(cart.transform.localScale));
-                Assert.That(variants[0].GroundOffset, Is.EqualTo(1f).Within(.001f));
+                Assert.That(variants[0].GroundOffset, Is.Zero);
                 Assert.That(Vector3.Dot(variants[0].RotationOffset * Vector3.right, Vector3.forward), Is.GreaterThan(.999f));
             }
             finally
@@ -70,6 +70,32 @@ namespace Motu.Tests
                 Assert.That(TownRoadDecorationFootprint.TryCapture(prefab, Quaternion.identity, out var size, out var offset), Is.True);
                 Assert.That(size, Is.EqualTo(new Vector2(1.2f, 2.5f)));
                 Assert.That(offset, Is.EqualTo(-.15f));
+            }
+            finally { Object.DestroyImmediate(prefab); }
+        }
+
+        [Test]
+        public void ColliderFootprintAllowsChildYawAndIgnoresVisualOverhang()
+        {
+            var prefab = new GameObject("Tree");
+            try
+            {
+                var canopy = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                canopy.transform.SetParent(prefab.transform, false);
+                canopy.transform.localScale = new Vector3(10f, 1f, 10f);
+                canopy.GetComponent<BoxCollider>().isTrigger = true;
+                var trunk = new GameObject("Trunk");
+                trunk.transform.SetParent(prefab.transform, false);
+                trunk.transform.localPosition = new Vector3(1f, 0f, 0f);
+                trunk.AddComponent<CapsuleCollider>().radius = .5f;
+                trunk.SetActive(false);
+                var footprint = prefab.AddComponent<TownRoadDecorationFootprint>();
+                footprint.useColliderFootprint = true;
+
+                Assert.That(TownRoadDecorationFootprint.TryCapture(prefab, Quaternion.identity, out var size, out _), Is.True);
+                var radius = Mathf.Sqrt(1.5f * 1.5f + .5f * .5f);
+                Assert.That(size.x, Is.EqualTo(radius).Within(.001f));
+                Assert.That(size.y, Is.EqualTo(radius).Within(.001f));
             }
             finally { Object.DestroyImmediate(prefab); }
         }

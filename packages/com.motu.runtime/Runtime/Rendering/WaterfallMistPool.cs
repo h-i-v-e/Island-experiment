@@ -17,6 +17,7 @@ namespace Motu.Rendering
         private const float ReplacementMargin = 10f;
         private const float SurfaceClearance = 0.08f;
         private const float SeaLevel = 0f;
+        private const float FullVolumeDropMetres = 10f;
         private const int Lod0NeighborhoodRadius = 1;
         // WaterfallPatch.face_run(): two 1.25 m refinement edges in a 2000 m island.
         private const float NormalizedFaceRun = 2.5f / IslandWorldManager.IslandSizeMetres;
@@ -409,8 +410,8 @@ namespace Motu.Rendering
             if (slot.audio != null)
             {
                 slot.audio.Stop();
-                float size = Mathf.InverseLerp(.5f, 6f, foot.halfWidth);
-                slot.audio.volume = audioProfile.Volume * Mathf.Lerp(.45f, 1f, impact * .6f + size * .4f);
+                float dropToImpact = foot.drop - (impactPosition.y - foot.position.y);
+                slot.audio.volume = audioProfile.Volume * Mathf.Clamp01(dropToImpact / FullVolumeDropMetres);
                 // Start each waterfall at a stable, different loop phase to avoid
                 // nearby falls reinforcing the same recording in lockstep.
                 slot.audio.time = Mathf.Repeat(footIndex * .6180339f, 1f)

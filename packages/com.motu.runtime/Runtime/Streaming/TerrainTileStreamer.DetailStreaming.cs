@@ -880,11 +880,82 @@ namespace Motu.Streaming
             }
         }
 
+        private async Task<TileGroup> CreateLakeOverviewAsync(
+            CancellationToken cancellationToken, UnityFrameBudget installationBudget)
+        {
+            var root = new GameObject("Lake LOD 2 group");
+            root.layer = riverRoot.layer;
+            root.transform.SetParent(riverRoot.transform, false);
+            var group = new TileGroup(root, new Tile[Lod2Resolution * Lod2Resolution], 0);
+            try
+            {
+                for (var y = 0; y < Lod2Resolution; y++)
+                for (var x = 0; x < Lod2Resolution; x++)
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var lake = BuildLakeOverviewMesh(preparedRiverTiles, new Vector2Int(x, y));
+                    if (lake != null)
+                    {
+                        group.tiles[y * Lod2Resolution + x] = CreatePreparedFeatureTile(
+                            root, riverMaterial, "Lake", x, y, lake, trackLakes: false, lod: 2);
+                    }
+                    await installationBudget.YieldIfExceededAsync(cancellationToken);
+                }
+                return group;
+            }
+            catch
+            {
+                DestroyGroup(group);
+                throw;
+            }
+        }
+
+        internal static IslandPreparedMesh BuildLakeOverviewMesh(
+            IslandPreparedMesh[] riverTiles, Vector2Int cell)
+        {
+            // Combine only the standing-water faces into one mesh per coarse cell.
+            var vertices = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var uv = new List<Vector2>();
+            var triangles = new List<int>();
+            var remapped = new Dictionary<int, int>();
+            for (var y = cell.y * Divisions; y < (cell.y + 1) * Divisions; y++)
+            for (var x = cell.x * Divisions; x < (cell.x + 1) * Divisions; x++)
+            {
+                var source = riverTiles[y * Lod1Resolution + x];
+                if (source == null) continue;
+                remapped.Clear();
+                for (var i = 0; i < source.triangles.Length; i += 3)
+                {
+                    var a = source.triangles[i];
+                    var b = source.triangles[i + 1];
+                    var c = source.triangles[i + 2];
+                    if (!IsStandingWaterTriangle(source.uv, a, b, c)) continue;
+                    for (var corner = i; corner < i + 3; corner++)
+                    {
+                        var vertex = source.triangles[corner];
+                        if (!remapped.TryGetValue(vertex, out var mapped))
+                        {
+                            mapped = vertices.Count;
+                            remapped.Add(vertex, mapped);
+                            vertices.Add(source.vertices[vertex]);
+                            normals.Add(source.normals[vertex]);
+                            uv.Add(source.uv[vertex]);
+                        }
+                        triangles.Add(mapped);
+                    }
+                }
+            }
+            return triangles.Count == 0 ? null : new IslandPreparedMesh(
+                vertices.ToArray(), normals.ToArray(), triangles.ToArray(), uv.ToArray(),
+                Array.Empty<Color>(), Array.Empty<Vector2>());
+        }
+
         private static Tile CreatePreparedFeatureTile(GameObject root, Material material,
-            string label, int x, int y, IslandPreparedMesh prepared, bool trackLakes)
+            string label, int x, int y, IslandPreparedMesh prepared, bool trackLakes, int lod = 1)
         {
             var mesh = IslandMeshInterop.CreateRiverMesh(prepared);
-            var tileObject = new GameObject($"{label} LOD 1 tile {x},{y}");
+            var tileObject = new GameObject($"{label} LOD {lod} tile {x},{y}");
             tileObject.layer = root.layer;
             tileObject.transform.SetParent(root.transform, false);
             tileObject.AddComponent<MeshFilter>().sharedMesh = mesh;
@@ -902,7 +973,10 @@ namespace Motu.Streaming
                 if (!active) return;
                 throw new InvalidOperationException($"River group {key} was not prepared.");
             }
+            // The near river mesh already includes the lake. Swap coverage
+            // with it so two copies of the same surface never draw together.
             group.root?.SetActive(active);
+            lakeOverviewGroup?.tiles[key.y * Lod2Resolution + key.x]?.gameObject.SetActive(!active);
         }
 
         private void SetRiverRockGroupActive(Vector2Int key, bool active)

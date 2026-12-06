@@ -102,10 +102,10 @@ namespace Motu.Islands
                     prepared.wheat);
                 generator.ReportLoadingProgress(.94f);
                 generator.terrainStreamer.InstallRoadDecorations(prepared.town?.roadDecorations,
-                    request.RoadsideDecorationVariants);
+                    request.RoadsideDecorationVariants, request.TownSeed);
                 generator.terrainStreamer.SetWaterfallFootDebug(
                     generator.DebugSettings.ShowWaterfallFeet);
-                generator.islandRuntime.InstallLod3(prepared.lod3, generator.Generation.MaximumHeightMetres,
+                generator.islandRuntime.InstallLod3(prepared.lod3, IslandRuntime.HorizonSinkDepth(request.Generation),
                     generator.Generation.TerrainShape);
                 generator.islandRuntime.InstallBirdPerches(prepared.landBirdPerches, generator.Forest.ShowForests, prepared.colliderHeightMap.maximumHeight);
                 generator.islandRuntime.SetTownRenderer(TownRenderer.Install(generator.runtimeRoot.transform,

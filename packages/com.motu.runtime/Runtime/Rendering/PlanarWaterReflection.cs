@@ -57,6 +57,7 @@ namespace Motu.Rendering
 
         private Camera sourceCamera;
         private Camera reflectionCamera;
+        private int firstPersonHiddenMask;
         private RenderTexture reflectionTexture;
         private bool reflectionTextureUsesHdr;
         private bool lastRenderUsedSimplifiedShader;
@@ -90,6 +91,7 @@ namespace Motu.Rendering
         private void OnEnable()
         {
             sourceCamera = GetComponent<Camera>();
+            firstPersonHiddenMask = LayerMask.GetMask("First Person Hidden");
             RenderPipelineManager.beginCameraRendering += BeginCameraRendering;
             EnsureSourceDepthTexture();
             ResolveSimplifiedShader();
@@ -237,7 +239,8 @@ namespace Motu.Rendering
 
             var waterLayer = LayerMask.NameToLayer("Water");
             var waterMask = waterLayer >= 0 ? 1 << waterLayer : 0;
-            reflectionCamera.cullingMask = sourceCamera.cullingMask
+            // The viewer may hide their own head and hat while both still belong in the water.
+            reflectionCamera.cullingMask = (sourceCamera.cullingMask | firstPersonHiddenMask)
                 & reflectionLayers.value
                 & ~waterMask;
 

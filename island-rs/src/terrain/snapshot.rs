@@ -87,10 +87,14 @@ pub(super) fn is_snapshot(path: &Path) -> io::Result<bool> {
 }
 
 pub(super) fn save(island: &Island, path: &Path) -> io::Result<()> {
-    if island.terrain.road_sampling_bounds.is_some() || island.terrain.has_cart_tracks() {
+    if island.harbour.is_some()
+        || island.breakwater.is_some()
+        || island.terrain.road_sampling_bounds.is_some()
+        || island.terrain.has_cart_tracks()
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "saved island snapshots must precede town road and cart-track preparation",
+            "saved island snapshots must precede harbour, town road and cart-track preparation",
         ));
     }
     validate_island(island)?;
@@ -235,6 +239,8 @@ impl IslandSnapshotOwned {
             environment: self.environment,
             coarser_lods: self.coarser_lods,
             rivers: self.rivers,
+            harbour: None,
+            breakwater: None,
             distance_to_land: self.distance_to_land,
             submerged_river_carve: self.submerged_river_carve,
             river_mesh: self.river_mesh,
@@ -575,6 +581,8 @@ mod tests {
                 coarser_lods: [terrain.mesh().clone(), terrain.mesh().clone()],
                 terrain,
                 rivers: Vec::new(),
+                harbour: None,
+                breakwater: None,
                 distance_to_land: vec![0.0; vertex_count],
                 submerged_river_carve: vec![0.0; vertex_count],
                 river_mesh: Mesh::default(),

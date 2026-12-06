@@ -138,6 +138,8 @@ pub struct Terrain {
     #[serde(skip)]
     pub(super) road_sampling_bounds: Option<[Vec2; 2]>,
     #[serde(skip)]
+    pub(super) harbour_sampling_bounds: Option<[Vec2; 2]>,
+    #[serde(skip)]
     pub(super) road_coverage: Option<super::road_grade::CorridorIndex>,
     #[serde(skip)]
     pub(super) footpaths: Option<super::town_footpaths::FootpathPaint>,
@@ -216,6 +218,7 @@ impl Terrain {
             mesh,
             triangle_index,
             road_sampling_bounds: None,
+            harbour_sampling_bounds: None,
             road_coverage: None,
             footpaths: None,
             cart_track_routing_mesh: None,
@@ -228,13 +231,15 @@ impl Terrain {
         self.disturbed_ground.get(vertex).copied().unwrap_or(0.)
     }
 
-    pub(super) fn road_precision_at(&self, point: Vec2) -> bool {
-        self.road_sampling_bounds
-            .is_some_and(|[min, max]| !point.cmplt(min).any() && !point.cmpgt(max).any())
+    pub(super) fn surface_precision_at(&self, point: Vec2) -> bool {
+        [self.road_sampling_bounds, self.harbour_sampling_bounds]
+            .into_iter()
+            .flatten()
+            .any(|[min, max]| point.cmpge(min).all() && point.cmple(max).all())
     }
 
     pub(super) fn sample_triangle(&self, point: Vec2) -> Option<([usize; 3], [f32; 3])> {
-        let sample = if self.road_precision_at(point) {
+        let sample = if self.surface_precision_at(point) {
             precise_triangle
         } else {
             sample_mesh_triangle
@@ -345,7 +350,7 @@ impl Terrain {
             &self.mesh,
             &self.triangle_index,
             point,
-            self.road_precision_at(point),
+            self.surface_precision_at(point),
         )
     }
 

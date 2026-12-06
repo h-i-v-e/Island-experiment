@@ -53,7 +53,7 @@ namespace Motu.Towns
         internal static Vector3 HorizontalDirection(float[] direction) =>
             new Vector3(direction[0], 0f, direction[1]).normalized;
 
-        private void BuildCapitalPier(TownCapitalPier pier, string diagnostic, Material churchStone)
+        private void BuildCapitalPier(TownCapitalPier pier, string diagnostic, TownMaterial foundation)
         {
             CapitalPierDiagnostic = diagnostic;
             if (pier == null) return;
@@ -69,36 +69,66 @@ namespace Motu.Towns
             pierOrigin = (Vector(pier.start) + Vector(pier.end)) * .5f;
             root.transform.localPosition = pierOrigin - new Vector3(NativeWorldSizeMetres * .5f, 0f, NativeWorldSizeMetres * .5f);
 
-            var stone = churchStone ?? CreateMaterial(TownNative.ChurchStone, "pier stone");
+            // The surveyed berth is on the mean sea plane.
+            var seaLevel = transform.TransformPoint(Vector3.up * Vector(pier.berth.position).y).y;
+            var stone = CreatePierStone(foundation, seaLevel);
             var timber = CreatePierTimber();
             var metal = CreateMaterial(null, "pier iron");
             metal.SetColor("_BaseColor", new Color(.22f, .19f, .16f));
             metal.SetFloat("_Metallic", .63f);
             metal.SetFloat("_Roughness", .68f);
 
-            Renderer Surface(string label, TownMesh geometry, Material material, float uvScale = 1f)
+            Renderer Surface(string label, TownMesh geometry, Material material)
             {
-                var mesh = CreateMesh(label, pierOrigin, uvScale, geometry);
+                var mesh = CreateMesh(geometry, label, pierOrigin);
                 return AddMesh(root.transform, mesh, material, label).GetComponent<MeshRenderer>();
             }
 
             var lod = root.AddComponent<LODGroup>();
             lod.SetLODs(new[] {
                 new LOD(.15f, new[] {
-                    Surface("PierTimber", pier.timber, timber), Surface("PierStone", pier.stone, stone, .5f),
+                    Surface("PierTimber", pier.timber, timber), Surface("PierStone", pier.stone, stone),
                     Surface("PierMetal", pier.metal, metal),
                 }),
                 new LOD(0f, new[] {
-                    Surface("PierTimberCoarse", pier.coarse_timber, timber), Surface("PierStoneCoarse", pier.coarse_stone, stone, .5f),
+                    Surface("PierTimberCoarse", pier.coarse_timber, timber), Surface("PierStoneCoarse", pier.coarse_stone, stone),
                 }),
             });
             lod.RecalculateBounds();
+            if (pier.HasWall) InstallHarbourBreakwater(root.transform, pier.wall, stone);
             root.AddComponent<MeshCollider>().sharedMesh = CreateMesh(pier.collision, name + " collision", pierOrigin);
             pierNavigation = CreateMesh(pier.navigation, name + " navigation", pierOrigin);
             CapitalPierBerth = root.AddComponent<TownPierBerth>();
             CapitalPierBerth.Configure(pier, pierOrigin);
             pierPropPoints = pier.prop_points ?? Array.Empty<TownPierPropPointData>();
             InstallPierClutter(root.transform, pier.id);
+        }
+
+        private void InstallHarbourBreakwater(Transform pier, TownMesh geometry, Material stone)
+        {
+            const string name = "Harbour Breakwater";
+            var mesh = CreateMesh(geometry, name, pierOrigin);
+            var wall = AddMesh(pier, mesh, stone, name);
+            wall.AddComponent<MeshCollider>().sharedMesh = mesh;
+        }
+
+        private Material CreatePierStone(TownMaterial foundation, float seaLevel)
+        {
+            var stone = CreateMaterial(null, "pier stone");
+            stone.EnableKeyword("_PIER_STONE");
+            stone.SetFloat("_PierSeaLevel", seaLevel);
+            if (foundation?.grub_uniform?.Length == 20)
+            {
+                ApplyGrub(stone, foundation.grub_uniform);
+            }
+            else
+            {
+                // Shared foundation defaults from island-building's foundation_stone and grub profiles.
+                stone.SetVector("_Grub0", new Vector4(1f, .7f, 1.5f, 1.25f));
+                SetGrubDirtColour(stone, new Vector4(.075f, .055f, .035f, 1f));
+                stone.SetVector("_Grub3", new Vector4(13f, 250f, 0f, 0f));
+            }
+            return stone;
         }
 
         private Material CreatePierTimber()

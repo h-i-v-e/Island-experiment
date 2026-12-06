@@ -340,6 +340,7 @@ are adapted to the spherical viewer:
 | Effect | Planet implementation |
 | --- | --- |
 | River flow | Generated metre coordinates follow the drainage network, sharing downstream phase through confluences and clipped chunk edges. Cotangent gradients orient broad/fine ripple normals through bends and vertical falls. |
+| Lakes | Smooth radial normals, low roughness and full water Fresnel give standing water a glassy surface. Reflections use the main view's scene colour and depth, with the shared sky reflection as fallback. |
 | Rapids and waterfalls | Slope uses the normal's alignment with radial up. Rapids roughness, stretched travelling foam and fine falling-water streaks use Unity's scales, thresholds and 9 m/s fall speed. |
 | Estuaries | Flat low river surfaces blend into ocean absorption and reflection settings within 2 m of sea level. |
 | Depth optics | RGB Beer–Lambert absorption, dielectric Fresnel, roughness-filtered glints and sun/shadow lighting. Distorted colour lookups reject foreground and above-water banks, bound displacement by water depth, and revalidate the final sample. |

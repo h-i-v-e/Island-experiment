@@ -12,6 +12,7 @@ namespace Motu.Towns
     {
         private readonly List<UnityEngine.Object> owned = new List<UnityEngine.Object>();
         private readonly List<TownBuildingLod> buildingLods = new List<TownBuildingLod>();
+        private readonly List<(string name, Transform centre)> namedSettlements = new();
         private Vector4? grubDirtColour;
         private MeshRenderer roads;
         private TownDecorationCatalogue decorationCatalogue;
@@ -31,6 +32,24 @@ namespace Motu.Towns
         public int CartTrackBridgeCandidateCount => cartTrackBridges.Length;
         public Vector3 MouthLocalPosition { get; private set; }
         public Vector3 InspectionLocalPosition { get; private set; }
+
+        /// <summary>Find a populated, named settlement within the given horizontal range in metres.</summary>
+        public bool TryGetNearestNamedSettlement(Vector3 position, float maxDistance,
+            out string settlementName, out float distance)
+        {
+            settlementName = null;
+            float bestDistanceSquared = maxDistance * maxDistance;
+            foreach (var settlement in namedSettlements)
+            {
+                var delta = settlement.centre.position - position;
+                float distanceSquared = delta.x * delta.x + delta.z * delta.z;
+                if (distanceSquared >= bestDistanceSquared) continue;
+                settlementName = settlement.name;
+                bestDistanceSquared = distanceSquared;
+            }
+            distance = Mathf.Sqrt(bestDistanceSquared);
+            return settlementName != null;
+        }
 
         internal static (TownRenderer owner, GameObject building) BuildDecorationPreview(Transform parent, TownPrototype source)
         {
@@ -108,7 +127,7 @@ namespace Motu.Towns
             if (settlements.Length == 0 && BuildingCount > 0) SettlementCount = 1;
             BuildSupports(data);
             BuildBridges(data.bridgePlan, churchStone);
-            BuildCapitalPier(data.pier, data.pierDiagnostic, churchStone);
+            BuildCapitalPier(data.pier, data.pierDiagnostic, data.support_material);
             BuildRoadsideFields(data.roadsideFields, churchStone);
             BuildCartTrackSigns(data.cartTracks?.departures, roadSignFont);
             RoadCount = data.road_count;
@@ -135,7 +154,11 @@ namespace Motu.Towns
                 root.transform.SetParent(transform, false);
                 root.transform.localPosition = GroundPosition(settlement.centre, GroundPosition(settlement.mouth, Vector3.zero));
                 roots[index] = root.transform;
-                if (settlement.building_count > 0) SettlementCount++;
+                if (settlement.building_count > 0)
+                {
+                    SettlementCount++;
+                    if (!string.IsNullOrWhiteSpace(settlement.name)) namedSettlements.Add((settlement.name, root.transform));
+                }
             }
             return roots;
         }

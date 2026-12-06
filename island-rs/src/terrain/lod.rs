@@ -21,24 +21,26 @@ pub(super) fn regenerate_lods(
     lod1: &mut Mesh,
     lod2: &mut Mesh,
     lake_shore: &[bool],
+    water: [&Mesh; 2],
 ) -> TriangleIndex {
     let lod1_target = refined_index_budget(lod1);
     let lod2_target = refined_index_budget(lod2);
 
     refresh_surface_attributes(lod0);
-    *lod1 = if lake_shore.is_empty() {
+    let index = TriangleIndex::new(lod0);
+    *lod1 = if lake_shore.is_empty() && water.iter().all(|surface| surface.vertices.is_empty()) {
         simplify_mesh(lod0, lod1_target)
     } else {
         simplify_mesh_preserving(
             lod0,
             lod1_target,
-            Some(&|_, locks| lock_lake_shore(locks, lake_shore)),
+            Some(&|mesh, locks| lock_water_detail(mesh, &index, water, lake_shore, locks)),
             None,
         )
     };
     *lod2 = simplify_mesh(lod1, lod2_target);
 
-    TriangleIndex::new(lod0)
+    index
 }
 
 pub(super) fn regenerate_coastal_lods(
@@ -47,6 +49,7 @@ pub(super) fn regenerate_coastal_lods(
     lod2: &mut Mesh,
     field: super::coastal_strip::CoastalStripField,
     lake_shore: &[bool],
+    water: [&Mesh; 2],
 ) -> TriangleIndex {
     // The fully retained collar is additional geometry. Reserve the existing
     // interior budgets too, rather than spending them all on locked faces.
@@ -55,18 +58,57 @@ pub(super) fn regenerate_coastal_lods(
     let lod2_target = refined_index_budget(lod2).saturating_add(collar_indices);
     refresh_surface_attributes(lod0);
     field.apply_boundary_normals(lod0);
+    let index = TriangleIndex::new(lod0);
     let lock_detail = |mesh: &Mesh, locks: &mut [bool]| {
         lock_coastal_vertices(mesh, locks);
-        lock_lake_shore(locks, lake_shore);
+        lock_water_detail(mesh, &index, water, lake_shore, locks);
     };
     *lod1 = simplify_mesh_preserving(lod0, lod1_target, Some(&lock_detail), None);
     *lod2 = simplify_mesh_preserving(lod1, lod2_target, Some(&lock_coastal_vertices), None);
-    TriangleIndex::new(lod0)
+    index
 }
 
-fn lock_lake_shore(locks: &mut [bool], lake_shore: &[bool]) {
+fn lock_water_detail(
+    terrain: &Mesh,
+    index: &TriangleIndex,
+    water: [&Mesh; 2],
+    lake_shore: &[bool],
+    locks: &mut [bool],
+) {
+    for surface in water {
+        lock_water_support(terrain, index, surface, locks);
+    }
     for (lock, &shore) in locks.iter_mut().zip(lake_shore) {
         *lock |= shore;
+    }
+}
+
+// LOD1 renders the same water as LOD0. Keep the terrain faces under that
+// water, including the dry corners of clipped shoreline triangles.
+fn lock_water_support(terrain: &Mesh, index: &TriangleIndex, water: &Mesh, locks: &mut [bool]) {
+    for point in water.vertices.iter().map(|point| point.truncate()) {
+        for &face in index.candidates(point) {
+            let offset = face as usize * 3;
+            let corners = [
+                terrain.triangles[offset],
+                terrain.triangles[offset + 1],
+                terrain.triangles[offset + 2],
+            ]
+            .map(|vertex| vertex as usize);
+            if corners.iter().all(|&vertex| locks[vertex]) {
+                continue;
+            }
+            if super::sampling::precise_height(
+                point,
+                corners.map(|vertex| terrain.vertices[vertex]),
+            )
+            .is_some()
+            {
+                for vertex in corners {
+                    locks[vertex] = true;
+                }
+            }
+        }
     }
 }
 
@@ -74,7 +116,9 @@ fn lock_lake_shore(locks: &mut [bool], lake_shore: &[bool]) {
 /// render meshes from before road grading set the triangle-count targets.
 pub(super) fn simplify_graded_lods(
     graded: &Mesh,
+    index: &TriangleIndex,
     previous: &[Mesh; 2],
+    water: &Mesh,
     preserve: &dyn Fn(Vec3) -> bool,
     pavement: &dyn Fn(Vec2) -> f32,
     road_corridor: &dyn Fn(Vec2, Vec2) -> bool,
@@ -95,21 +139,19 @@ pub(super) fn simplify_graded_lods(
             }
         }
     };
-    let simplify = |source: &Mesh, target: &Mesh| {
+    let simplify = |source: &Mesh, target: &Mesh, locks: &LockFeatures| {
         let coverage: Vec<_> = source
             .vertices
             .iter()
             .map(|vertex| pavement(vertex.truncate()))
             .collect();
-        simplify_mesh_preserving(
-            source,
-            target.triangles.len(),
-            Some(&lock_features),
-            Some(&coverage),
-        )
+        simplify_mesh_preserving(source, target.triangles.len(), Some(locks), Some(&coverage))
     };
-    let lod1 = simplify(graded, &previous[0]);
-    let lod2 = simplify(&lod1, &previous[1]);
+    let lod1 = simplify(graded, &previous[0], &|mesh, locks| {
+        lock_features(mesh, locks);
+        lock_water_support(mesh, index, water, locks);
+    });
+    let lod2 = simplify(&lod1, &previous[1], &lock_features);
     [lod1, lod2]
 }
 
@@ -432,7 +474,7 @@ mod tests {
         let expected_lod1_maximum = lod1.triangles.len() * 4;
         let expected_lod2_maximum = lod2.triangles.len() * 4;
 
-        let index = regenerate_lods(&mut lod0, &mut lod1, &mut lod2, &[]);
+        let index = regenerate_lods(&mut lod0, &mut lod1, &mut lod2, &[], [&Mesh::default(); 2]);
         let mut repeated_lod1 = Mesh::default();
         let mut repeated_lod2 = Mesh::default();
         let mut repeated_lod0 = source.clone();
@@ -444,6 +486,7 @@ mod tests {
             &mut repeated_lod1,
             &mut repeated_lod2,
             &[],
+            [&Mesh::default(); 2],
         );
 
         assert!(lod1.triangles.len() <= expected_lod1_maximum);
@@ -492,6 +535,27 @@ mod tests {
     }
 
     #[test]
+    fn water_locks_the_dry_corners_of_its_supporting_face() {
+        let terrain = Mesh {
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ONE],
+            triangles: vec![0, 1, 2, 1, 3, 2],
+            ..Mesh::default()
+        };
+        let water = Mesh {
+            vertices: vec![
+                Vec3::new(0.20, 0.25, 0.5),
+                Vec3::new(0.30, 0.25, 0.5),
+                Vec3::new(0.25, 0.35, 0.5),
+            ],
+            triangles: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let mut locks = [false; 4];
+        lock_water_support(&terrain, &TriangleIndex::new(&terrain), &water, &mut locks);
+        assert_eq!(locks, [true, true, true, false]);
+    }
+
+    #[test]
     fn a_locked_road_does_not_stretch_the_surrounding_terrain() {
         let mut source = Mesh::delaunay(&[Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]);
         for _ in 0..6 {
@@ -504,7 +568,9 @@ mod tests {
         });
         let lods = simplify_graded_lods(
             &source,
+            &TriangleIndex::new(&source),
             &previous,
+            &Mesh::default(),
             &|_| false,
             &|point| {
                 if (point.x - 0.5).abs() <= 0.01 {

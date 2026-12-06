@@ -1,4 +1,4 @@
-//! Native JSON export for one pier on a resident coastal section.
+//! Native JSON export for a pier and its breakwater on a resident coastal section.
 
 use super::{Island, c_char, c_void, coastal_bridges::MeshPayload, coastal_town::error};
 use crate::{
@@ -20,6 +20,8 @@ struct Request {
     blockers: Vec<DecorationClearance>,
     #[serde(default)]
     seed: u64,
+    #[serde(default)]
+    harbour: bool,
 }
 
 #[derive(Serialize)]
@@ -47,6 +49,7 @@ struct PreparedPier<'a> {
     collision: MeshPayload<'a>,
     navigation: MeshPayload<'a>,
     prop_points: &'a [PierPropPoint],
+    wall: MeshPayload<'a>,
 }
 
 // Flatten the explicitly shared layout without depending on its binary layout.
@@ -96,6 +99,7 @@ impl<'a> PreparedPier<'a> {
             collision: MeshPayload::from(&meshes.collision),
             navigation: MeshPayload::from(&meshes.navigation),
             prop_points: &meshes.prop_points,
+            wall: MeshPayload::from(&pier.wall),
         }
     }
 }
@@ -114,7 +118,7 @@ pub unsafe extern "C" fn PrepareCoastalCapitalPier(
     unsafe { prepare_pier(handle, json, false) }
 }
 
-/// Prepare a pier anywhere on the section's open-ocean coast.
+/// Prepare a pier on the section's open-ocean coast, optionally inside a dredged harbour.
 /// Release the returned JSON with `FreeCoastalTownJson`.
 ///
 /// # Safety
@@ -159,21 +163,25 @@ fn prepare_report(island: &mut Island, bytes: &[u8], whole_coast: bool) -> Resul
     if !inside(request.centre)
         || request.mouth.is_some_and(|point| !inside(point))
         || request.blockers.len() > 8192
+        || (request.harbour && !whole_coast)
     {
-        return Err("invalid pier location or blocker count".into());
+        return Err("invalid pier location, blocker count or harbour request".into());
     }
     request
         .blockers
         .iter()
         .try_for_each(DecorationClearance::validate)?;
 
-    let pier = if whole_coast {
+    let pier = if request.harbour {
+        island.prepare_coastal_harbour(request.centre, &request.blockers)?
+    } else if whole_coast {
         island.prepare_coastal_fallback_pier(request.centre, &request.blockers)?
     } else {
         island.prepare_capital_pier(request.centre, request.mouth, &request.blockers)?
     };
     let report = Report {
         reason: match &pier {
+            None if request.harbour => "no_usable_explorer_harbour",
             None => "no_usable_explorer_berth",
             Some(pier) if !pier.access_connected => "no_walkable_road_approach",
             Some(_) => "",
@@ -208,15 +216,17 @@ pub unsafe extern "C" fn SurveyCoastalCapitalPiers(
 /// Build the selected surveyed pier against the finished paved approach.
 ///
 /// # Safety
-/// The handle must be live and the layout JSON must be readable and NUL-terminated.
+/// The handle must reference a live island exclusively borrowed for the call.
+/// The layout JSON must be readable and NUL-terminated.
 /// Release the returned JSON with `FreeCoastalTownJson`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn ExportPavedCapitalPier(
-    handle: *const c_void,
+    handle: *mut c_void,
     json: *const c_char,
     seed: u64,
 ) -> *mut c_char {
-    let (Some(island), false) = (unsafe { super::island_ref(handle) }, json.is_null()) else {
+    let (Some(island), false) = (unsafe { handle.cast::<Island>().as_mut() }, json.is_null())
+    else {
         error("paved pier export requires a live island and surveyed layout");
         return ptr::null_mut();
     };
@@ -229,13 +239,14 @@ pub unsafe extern "C" fn ExportPavedCapitalPier(
             }
         };
     let pier = island.paved_capital_pier(layout);
+    let reason = if pier.is_some() {
+        ""
+    } else {
+        "no_paved_road_approach_or_breakwater"
+    };
     export_json(&Report {
         pier: pier.as_ref().map(|pier| PreparedPier::new(pier, seed)),
-        reason: if pier.is_some() {
-            ""
-        } else {
-            "no_paved_road_approach"
-        },
+        reason,
     })
 }
 

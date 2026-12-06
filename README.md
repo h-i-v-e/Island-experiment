@@ -25,6 +25,8 @@ the [runtime package installation guide](packages/com.motu.runtime/README.md).
   walkable empty interiors, hinged doors, transparent close windows, three LODs,
   exterior atlas baking, and the standalone Building Studio. Planet provides the
   first terrain-placement and exploration adapter.
+- [Sailor Studio](island-sailor/) previews per-NPC facial shapes and colours
+  generated from a world seed and a persistent sailor ID.
 - [`packages/com.motu.runtime`](packages/com.motu.runtime/) contains the reusable
   Unity runtime, editor tools, shaders, and Apple Silicon native plugin.
 - [`packages/com.motu.navigation`](packages/com.motu.navigation/) is the optional

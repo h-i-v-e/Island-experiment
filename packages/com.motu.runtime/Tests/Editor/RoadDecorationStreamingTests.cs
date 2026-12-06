@@ -11,6 +11,7 @@ namespace Motu.Tests
 {
     public sealed class RoadDecorationStreamingTests
     {
+        private const ulong TownSeed = 0x123456780000002aUL;
         private static readonly Vector2Int Owner = new(16, 48);
         private GameObject host, prefab;
         private TerrainTileStreamer streamer;
@@ -39,7 +40,7 @@ namespace Motu.Tests
         public void SharedEdgeMarkerFollowsOnlyItsPublishedTileAndTheIslandTransform()
         {
             CreateStreamer();
-            streamer.InstallRoadDecorations(new[] { Marker() }, variants);
+            streamer.InstallRoadDecorations(new[] { Marker() }, variants, TownSeed);
             streamer.PublishLod0Group(Owner + Vector2Int.left, Group());
             streamer.PublishLod0Group(Owner, Group(withTile: false));
             var pending = Group();
@@ -69,7 +70,7 @@ namespace Motu.Tests
             var shared = TownDecorationPool.Acquire(host.scene);
             try
             {
-                streamer.InstallRoadDecorations(new[] { Marker() }, variants);
+                streamer.InstallRoadDecorations(new[] { Marker() }, variants, TownSeed);
                 var first = Group();
                 streamer.PublishLod0Group(Owner, first);
                 var original = first.root.GetComponentInChildren<BoxCollider>();
@@ -98,6 +99,42 @@ namespace Motu.Tests
             finally { shared.Release(); }
         }
 
+        [Test]
+        public void MarkerSeedsAreAppliedBeforeActivationOnEachPooledMount()
+        {
+            CreateStreamer();
+            prefab.AddComponent<TownDecorationSeedProbe>();
+            var secondMarker = Marker();
+            secondMarker.id = "cart-B";
+            streamer.InstallRoadDecorations(new[] { Marker(), secondMarker }, variants, TownSeed);
+
+            var first = Group();
+            streamer.PublishLod0Group(Owner, first);
+            var initial = first.root.GetComponentsInChildren<TownDecorationSeedProbe>();
+            Assert.That(initial, Has.Length.EqualTo(2));
+            var firstSeeds = initial[0].Seeds;
+            var secondSeeds = initial[1].Seeds;
+            Assert.That(secondSeeds.root, Is.EqualTo(firstSeeds.root));
+            Assert.That(secondSeeds.local, Is.Not.EqualTo(firstSeeds.local));
+            foreach (var probe in initial)
+            {
+                Assert.That(probe.SeedCountAtEnable, Is.EqualTo(1));
+                Assert.That(probe.SeededWhileActive, Is.False);
+            }
+
+            var replacement = Group();
+            TerrainTileStreamer.DestroyGroup(streamer.PublishLod0Group(Owner, replacement));
+            var reused = replacement.root.GetComponentsInChildren<TownDecorationSeedProbe>();
+            Assert.That(reused, Is.EquivalentTo(initial));
+            Assert.That(reused[0].Seeds, Is.EqualTo(firstSeeds));
+            Assert.That(reused[1].Seeds, Is.EqualTo(secondSeeds));
+            foreach (var probe in reused)
+            {
+                Assert.That(probe.SeedCountAtEnable, Is.EqualTo(2));
+                Assert.That(probe.SeededWhileActive, Is.False);
+            }
+        }
+
         [UnityTest]
         public IEnumerator DestroyingTheTerrainHierarchyReturnsRentalsToOtherSceneOwners()
         {
@@ -106,7 +143,7 @@ namespace Motu.Tests
             var shared = TownDecorationPool.Acquire(host.scene);
             try
             {
-                streamer.InstallRoadDecorations(new[] { Marker() }, variants);
+                streamer.InstallRoadDecorations(new[] { Marker() }, variants, TownSeed);
                 var tile = Group();
                 streamer.PublishLod0Group(Owner, tile);
                 var prop = tile.root.GetComponentInChildren<BoxCollider>().gameObject;
@@ -128,9 +165,9 @@ namespace Motu.Tests
             var invalid = Marker();
             invalid.forward[0] = float.NaN;
             Assert.Throws<InvalidOperationException>(() => streamer.InstallRoadDecorations(
-                new[] { Marker(), invalid }, variants));
+                new[] { Marker(), invalid }, variants, TownSeed));
             Assert.Throws<InvalidOperationException>(() => streamer.InstallRoadDecorations(
-                new[] { Marker(), Marker() }, variants));
+                new[] { Marker(), Marker() }, variants, TownSeed));
             streamer.PublishLod0Group(Owner, Group());
             Assert.That(host.GetComponentsInChildren<BoxCollider>(true), Is.Empty);
         }
@@ -144,7 +181,7 @@ namespace Motu.Tests
             var forward = Vector3.ProjectOnPlane(Vector3.right, up).normalized;
             marker.up = new[] { up.x, up.z, up.y };
             marker.forward = new[] { forward.x, forward.z, forward.y };
-            streamer.InstallRoadDecorations(new[] { marker }, variants);
+            streamer.InstallRoadDecorations(new[] { marker }, variants, TownSeed);
             var neighbour = Group();
             streamer.PublishLod0Group(Owner + Vector2Int.left, neighbour);
             Assert.That(neighbour.root.GetComponentsInChildren<BoxCollider>(), Is.Empty);

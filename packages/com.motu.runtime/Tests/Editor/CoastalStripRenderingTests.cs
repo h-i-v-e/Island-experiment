@@ -22,6 +22,14 @@ namespace Motu.Tests
         private const float PositionTolerance = .002f;
         private const float NormalTolerance = .0001f;
 
+        [Test]
+        public void SharedSettlementMaterialBlendsIntoTheHazeWithDistance()
+        {
+            RequireCameraRendering();
+            using var scene = new CoastalScene();
+            scene.ValidateSettlementHaze();
+        }
+
         [UnityTest, Category("NativeIntegration"), Timeout(300000)]
         public IEnumerator ExportedClampedSectionsKeepMixedLodSeamsAndRenderWithTheTerrainMaterial()
         {
@@ -334,6 +342,55 @@ namespace Motu.Tests
                     var tile = Child("Clamped native terrain slice", island.transform);
                     tile.AddComponent<MeshFilter>().sharedMesh = Own(IslandMeshInterop.CreateTerrainMesh(data, lod));
                     tile.AddComponent<MeshRenderer>().sharedMaterial = material;
+                }
+            }
+
+            internal void ValidateSettlementHaze()
+            {
+                var oldMode = RenderSettings.fogMode;
+                var oldDensity = RenderSettings.fogDensity;
+                var oldColour = RenderSettings.fogColor;
+                try
+                {
+                    camera.orthographic = false;
+                    camera.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                    var building = Own(GameObject.CreatePrimitive(PrimitiveType.Cube));
+                    building.layer = Layer;
+                    var shader = Resources.Load<Shader>("Towns/TownBuilding");
+                    Assert.That(shader, Is.Not.Null);
+                    var material = Own(new Material(shader) { color = Color.red });
+                    building.GetComponent<MeshRenderer>().sharedMaterial = material;
+
+                    var clearNear = RenderCentreAt(25f);
+                    var clearFar = RenderCentreAt(3500f);
+                    Assert.That(clearFar.r, Is.GreaterThan(.35f));
+                    Assert.That(clearFar.b, Is.LessThan(.15f));
+
+                    RenderSettings.fogMode = FogMode.ExponentialSquared;
+                    RenderSettings.fogColor = Color.blue;
+                    RenderSettings.fogDensity = .0012f;
+                    RenderSettings.fog = true;
+                    var hazyNear = RenderCentreAt(25f);
+                    var hazyFar = RenderCentreAt(3500f);
+                    Assert.That(hazyNear.r, Is.EqualTo(clearNear.r).Within(.04f));
+                    Assert.That(hazyNear.b, Is.EqualTo(clearNear.b).Within(.04f));
+                    Assert.That(hazyFar.r, Is.LessThan(.12f));
+                    Assert.That(hazyFar.b, Is.GreaterThan(.85f));
+                    Assert.That(ShaderUtil.ShaderHasError(shader), Is.False);
+
+                    Color RenderCentreAt(float depth)
+                    {
+                        building.transform.position = Vector3.forward * depth;
+                        building.transform.localScale = Vector3.one * (depth * .12f);
+                        RenderToImage();
+                        return image.GetPixel(image.width / 2, image.height / 2);
+                    }
+                }
+                finally
+                {
+                    RenderSettings.fogMode = oldMode;
+                    RenderSettings.fogDensity = oldDensity;
+                    RenderSettings.fogColor = oldColour;
                 }
             }
 

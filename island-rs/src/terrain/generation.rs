@@ -40,6 +40,8 @@ pub struct Island {
     pub(super) environment: TerrainEnvironmentField,
     pub(super) coarser_lods: [Mesh; 2],
     pub(super) rivers: Vec<River>,
+    pub(super) harbour: Option<crate::piers::HarbourPlan>,
+    pub(super) breakwater: Option<crate::piers::BreakwaterPlan>,
     pub(super) distance_to_land: Vec<f32>,
     pub(super) submerged_river_carve: Vec<f32>,
     pub(super) river_mesh: Mesh,
@@ -265,8 +267,8 @@ pub(super) fn generate_final_rivers(
     loop {
         let mut attempt_lod0 = prepared_lod0.clone();
         let mut attempt_material = prepared_material.clone();
-        let excluded = coastal_strip
-            .map(|field| field.final_river_exclusions(&attempt_lod0, &detail_adjacency))
+        let (channel_excluded, lake_excluded) = coastal_strip
+            .map(|field| field.final_water_exclusions(&attempt_lod0, &detail_adjacency))
             .unwrap_or_default();
         let mut network = RiverNetwork::generate_with_lake_terrain(
             &attempt_lod0,
@@ -277,9 +279,9 @@ pub(super) fn generate_final_rivers(
             },
             ocean.clone(),
             seed,
-            &excluded,
+            &channel_excluded,
             inherited_sources,
-            Some(lod0),
+            Some((lod0, &lake_excluded)),
         );
         let lake_shore = network.lake_shore_pin(lod0, &detail_adjacency, channel_settings);
         network.shape_with_settings_and_waterfall_rejections(
@@ -760,9 +762,16 @@ impl Island {
                     &mut lod2,
                     field,
                     &lake_shore,
+                    [&river_mesh, &lake_mesh],
                 )
             } else {
-                regenerate_lods(&mut lod0, &mut lod1, &mut lod2, &lake_shore)
+                regenerate_lods(
+                    &mut lod0,
+                    &mut lod1,
+                    &mut lod2,
+                    &lake_shore,
+                    [&river_mesh, &lake_mesh],
+                )
             }
         };
         let lake_contacts: HashSet<_> = lake_mesh
@@ -903,6 +912,8 @@ impl Island {
             environment,
             coarser_lods: [lod1, lod2],
             rivers,
+            harbour: None,
+            breakwater: None,
             distance_to_land,
             submerged_river_carve,
             river_mesh,
@@ -1101,7 +1112,7 @@ impl Island {
     }
 
     /// Bakes a linear interleaved RGBA8 texture for coastal waves, distance to
-    /// land, and accumulated submerged river-carve suppression.
+    /// land, and wave suppression from submerged riverbeds and coastal breakwaters.
     #[must_use]
     pub fn sea_mask(&self, width: u32, height: u32) -> Option<crate::SeaMask> {
         let wave_suppression = combined_wave_suppression(
@@ -1113,6 +1124,15 @@ impl Island {
             &self.terrain,
             &self.distance_to_land,
             &wave_suppression,
+            &|point| {
+                if let Some(plan) = &self.harbour {
+                    plan.wave_suppression(point)
+                } else {
+                    self.breakwater
+                        .as_ref()
+                        .map_or(0., |plan| plan.wave_suppression(point))
+                }
+            },
             width,
             height,
         )

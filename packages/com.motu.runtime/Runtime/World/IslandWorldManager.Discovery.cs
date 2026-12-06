@@ -177,6 +177,7 @@ namespace Motu.World
             IslandRuntimeEntry entry,
             float hysteresis)
         {
+            if (IsBeyondCoastalHorizon(entry, lastQueryPosition)) return false;
             var radius = EffectiveGenerationRadius + hysteresis;
             return DistanceFromIslandEdge(
                         DistanceToDescriptor(entry.Descriptor, lastQueryPosition),
@@ -249,7 +250,8 @@ namespace Motu.World
                                 installationBudgetMilliseconds, mesh =>
                                 {
                                     if (!destroyed && generationToken == entry.GenerationToken
-                                        && (entry.Horizon == null || request.TownRoadsRequested))
+                                        && (entry.Horizon == null || request.TownRoadsRequested
+                                            || request.StartingHarbourRequested))
                                         InstallHorizon(entry, mesh);
                                 });
                         else

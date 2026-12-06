@@ -207,8 +207,10 @@ namespace Motu.Towns
         public TownTrackBlocker clearance;
         public bool access_connected;
         [NonSerialized] public TownPierSite site;
-        public TownMesh timber, stone, metal, coarse_timber, coarse_stone, collision, navigation;
+        [NonSerialized] internal TownSettlement settlement;
+        public TownMesh timber, stone, metal, coarse_timber, coarse_stone, collision, navigation, wall;
         public TownPierPropPointData[] prop_points;
+        internal bool HasWall => wall?.positions?.Length > 0 && wall.indices?.Length > 0;
     }
     [Serializable] internal sealed class TownPierBerthDefinition
     {

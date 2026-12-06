@@ -174,7 +174,8 @@ pub(super) fn detect(
     adjacency: &Adjacency,
     rivers: &[River],
     ocean: &[bool],
-    excluded: &[bool],
+    channel_excluded: &[bool],
+    lake_excluded: &[bool],
     perimeter: &[bool],
 ) -> Lakes {
     let raised_vertices = || {
@@ -210,7 +211,7 @@ pub(super) fn detect(
         let mut touches_exclusion = false;
         while let Some(vertex) = pending.pop() {
             touches_exclusion |=
-                ocean[vertex] || perimeter[vertex] || is_excluded(excluded, vertex);
+                ocean[vertex] || perimeter[vertex] || is_excluded(lake_excluded, vertex);
             for &next in &adjacency[vertex] {
                 if membership[next].is_none() && terrain.vertices[next].z < level {
                     membership[next] = Some(basin);
@@ -248,7 +249,7 @@ pub(super) fn detect(
                 id,
                 &membership,
                 ocean,
-                excluded,
+                channel_excluded,
                 &mut route_budget,
             )?;
             let lake = lakes.len();
@@ -758,7 +759,7 @@ mod tests {
         let (terrain, rivers, ocean) = basin_fixture(20.0);
         let adjacency = terrain.adjacency();
         let perimeter = terrain.perimeter_mask();
-        let lakes = detect(&terrain, &adjacency, &rivers, &ocean, &[], &perimeter);
+        let lakes = detect(&terrain, &adjacency, &rivers, &ocean, &[], &[], &perimeter);
         assert_eq!(lakes.lakes.len(), 1);
         let lake = &lakes.lakes[0];
         assert_eq!(lake.outlet, vertex(1, 1) as usize);
@@ -798,6 +799,30 @@ mod tests {
     }
 
     #[test]
+    fn lake_can_fill_above_the_channel_limit() {
+        let (terrain, rivers, ocean) = basin_fixture(20.0);
+        let perimeter = terrain.perimeter_mask();
+        let adjacency = terrain.adjacency();
+        let mut excluded = vec![false; terrain.vertices.len()];
+        excluded[vertex(3, 1) as usize] = true;
+        let lake = detect(
+            &terrain,
+            &adjacency,
+            &rivers,
+            &ocean,
+            &excluded,
+            &[],
+            &perimeter,
+        );
+        assert_eq!(lake.lakes.len(), 1);
+        assert_eq!(lake.vertex_lake[vertex(3, 1) as usize], Some(0));
+        assert!(
+            lake.lakes[0].route.iter().all(|&vertex| !excluded[vertex]),
+            "only standing water can reach the channel exclusion"
+        );
+    }
+
+    #[test]
     fn lake_skips_excluded_basins_and_small_pools() {
         let (mut terrain, rivers, ocean) = basin_fixture(20.0);
         let perimeter = terrain.perimeter_mask();
@@ -805,14 +830,16 @@ mod tests {
         let mut excluded = vec![false; terrain.vertices.len()];
         excluded[vertex(3, 1) as usize] = true;
         assert!(
-            detect(&terrain, &adjacency, &rivers, &ocean, &excluded, &perimeter)
-                .lakes
-                .is_empty()
+            detect(
+                &terrain, &adjacency, &rivers, &ocean, &excluded, &excluded, &perimeter
+            )
+            .lakes
+            .is_empty()
         );
 
         terrain.vertices[vertex(4, 1) as usize].z = 1.0 / ISLAND_WORLD_METRES;
         assert!(
-            detect(&terrain, &adjacency, &rivers, &ocean, &[], &perimeter)
+            detect(&terrain, &adjacency, &rivers, &ocean, &[], &[], &perimeter)
                 .lakes
                 .is_empty()
         );
@@ -824,6 +851,7 @@ mod tests {
                 &terrain.adjacency(),
                 &rivers,
                 &ocean,
+                &[],
                 &[],
                 &terrain.perimeter_mask(),
             )

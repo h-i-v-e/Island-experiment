@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Motu.Islands;
 using Motu.Towns;
 using UnityEngine;
 
@@ -12,39 +13,45 @@ namespace Motu.Streaming
             internal readonly GameObject Prefab;
             internal readonly Vector3 Position, Scale;
             internal readonly Quaternion Rotation;
+            internal readonly int LocalSeed;
 
             internal RoadDecorationPlacement(TownRoadDecorationMarker marker, TownRoadDecorationVariant variant,
-                Vector3 ground, float scale)
+                Vector3 ground, float scale, uint rootSeed)
             {
                 Prefab = variant.Prefab;
                 var up = RoadDecorationUp(marker).normalized;
                 Position = ground + up * (variant.GroundOffset * scale);
                 Rotation = Quaternion.LookRotation(RoadDecorationForward(marker), up) * variant.RotationOffset;
                 Scale = variant.LocalScale * scale;
+                LocalSeed = unchecked((int)TownDecorationAnchors.AnchorSeed(rootSeed, marker.id));
             }
         }
 
         private Dictionary<Vector2Int, List<RoadDecorationPlacement>> roadDecorationsByTile;
         private TownDecorationPool roadDecorationPool;
+        private uint roadDecorationRootSeed;
 
-        internal void InstallRoadDecorations(TownRoadDecorationMarker[] markers, TownRoadDecorationVariant[] variants)
+        internal void InstallRoadDecorations(TownRoadDecorationMarker[] markers, TownRoadDecorationVariant[] variants,
+            ulong townSeed)
         {
             if (markers == null || markers.Length == 0) return;
             var buckets = new Dictionary<Vector2Int, List<RoadDecorationPlacement>>();
             var ids = new HashSet<string>(StringComparer.Ordinal);
             var scale = worldSize / TownRenderer.NativeWorldSizeMetres;
+            var rootSeed = IslandRandom.Mix((uint)(townSeed >> 32) ^ IslandRandom.Mix(unchecked((uint)townSeed)));
             foreach (var marker in markers)
             {
                 if (!ValidRoadDecoration(marker, variants) || !ids.Add(marker.id))
                     throw new InvalidOperationException($"Invalid roadside decoration marker '{marker?.id}'.");
                 var ground = TownRenderer.Position(marker.position, TownRenderer.NativeWorldSizeMetres) * scale;
-                var placement = new RoadDecorationPlacement(marker, variants[marker.prefab_index], ground, scale);
+                var placement = new RoadDecorationPlacement(marker, variants[marker.prefab_index], ground, scale, rootSeed);
                 var key = LocalCell(ground, Lod1Resolution);
                 if (!buckets.TryGetValue(key, out var bucket))
                     buckets.Add(key, bucket = new List<RoadDecorationPlacement>());
                 bucket.Add(placement);
             }
             roadDecorationsByTile = buckets;
+            roadDecorationRootSeed = rootSeed;
         }
 
         private static bool ValidRoadDecoration(TownRoadDecorationMarker marker, TownRoadDecorationVariant[] variants)
@@ -81,6 +88,7 @@ namespace Motu.Streaming
                 instance.transform.SetParent(tile.gameObject.transform, false);
                 instance.transform.SetLocalPositionAndRotation(placement.Position, placement.Rotation);
                 instance.transform.localScale = placement.Scale;
+                TownDecorationTree.Apply(instance.transform, unchecked((int)roadDecorationRootSeed), placement.LocalSeed);
                 instance.SetActive(true);
             }
         }

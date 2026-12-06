@@ -32,6 +32,7 @@ namespace Motu.Islands
         internal string TownRecipeJson { get; }
         internal string VillageRecipeJson { get; }
         internal bool TownRoadsRequested { get; }
+        internal bool StartingHarbourRequested { get; }
         internal TownDependencyData[] TownDependencies { get; }
         internal TownRoadDecorationPrefab[] RoadsideDecorationPrefabs { get; } = Array.Empty<TownRoadDecorationPrefab>();
         internal TownRoadDecorationVariant[] RoadsideDecorationVariants { get; } = Array.Empty<TownRoadDecorationVariant>();
@@ -149,20 +150,23 @@ namespace Motu.Islands
         // Only use with a fresh profile whose ownership is transferred to this request.
         internal static IslandGenerationRequest FromOwnedProfile(
             int seed, Vector2Int cell, IslandGenerationProfile profile,
-            IslandMaterialColours colours, string stableId = null, bool coastalInlandSouth = false) =>
+            IslandMaterialColours colours, string stableId = null, bool coastalInlandSouth = false,
+            bool startingHarbour = false) =>
             new IslandGenerationRequest(IslandDescriptor.Request(seed, cell, stableId), profile, colours,
-                coastalInlandSouth);
+                coastalInlandSouth, startingHarbour);
 
         private IslandGenerationRequest(
             IslandDescriptor descriptor,
             IslandGenerationProfile profile,
             IslandMaterialColours materialColours,
-            bool coastalInlandSouth = false)
+            bool coastalInlandSouth = false,
+            bool startingHarbour = false)
         {
             Profile = Require(profile, nameof(profile));
             Profile.Generation.Seed = descriptor.Seed;
             CoastalInlandSouth = coastalInlandSouth
                 && Profile.Generation.TerrainShape == IslandTerrainShape.CoastalStrip;
+            StartingHarbourRequested = CoastalInlandSouth && startingHarbour;
 
             Descriptor = Profile.Generation.TerrainShape == IslandTerrainShape.CoastalStrip
                 ? descriptor.WithBoundingRadius(WorldSizeMetres * Mathf.Sqrt(0.5f))
@@ -194,9 +198,11 @@ namespace Motu.Islands
                 ? IslandSnapshotCache.PathFor(this)
                 : null;
             TownRoadsRequested = TownRecipeJson != null && Profile.Towns.roadsEnabled;
+            if (TownRoadsRequested || StartingHarbourRequested)
+                TownRoadHorizonPath = IslandHorizonCache.TownRoadPathFor(SnapshotPath, TownRecipeJson, TownSeed,
+                    VillageRecipeJson, StartingHarbourRequested);
             if (TownRoadsRequested)
             {
-                TownRoadHorizonPath = IslandHorizonCache.TownRoadPathFor(SnapshotPath, TownRecipeJson, TownSeed, VillageRecipeJson);
                 var roadside = Profile.Towns.roadsideDecorationCatalogue;
                 if (roadside != null)
                 {

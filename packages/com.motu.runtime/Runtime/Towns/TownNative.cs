@@ -57,9 +57,11 @@ namespace Motu.Towns
         internal static TownPreparedData Prepare(IntPtr island, string recipeJson, ulong tileSeed,
             TownDependencyData[] dependencies = null, string villageRecipeJson = null,
             bool connectSettlements = true, bool connectCoastalSeams = false, Vector2? roadsideFieldWind = null,
-            string settlementNameCorpus = null, uint coastalSectionCount = 0, TownRoadDecorationPrefab[] roadsidePrefabs = null)
+            string settlementNameCorpus = null, uint coastalSectionCount = 0, TownRoadDecorationPrefab[] roadsidePrefabs = null,
+            bool startingHarbour = false)
         {
-            if (string.IsNullOrEmpty(recipeJson)) return null;
+            if (string.IsNullOrEmpty(recipeJson))
+                return startingHarbour ? PrepareCoastalPierWithoutTowns(island, tileSeed, startingHarbour) : null;
             if (GetCoastalTownApiVersion() != ApiVersion)
                 throw new InvalidOperationException("The native coastal town libraries do not match this package. Install the matching libraries and restart Unity.");
             var input = ExportCoastalTownInputJson(island, tileSeed);
@@ -67,7 +69,8 @@ namespace Motu.Towns
             string inputJson;
             try { inputJson = Marshal.PtrToStringUTF8(input); }
             finally { FreeCoastalTownJson(input); }
-            var pierCandidates = connectCoastalSeams ? SurveyPierCandidates(island, inputJson, villageRecipeJson != null) : null;
+            var pierCandidates = connectCoastalSeams && !startingHarbour
+                ? SurveyPierCandidates(island, inputJson, villageRecipeJson != null) : null;
             // Grade only the final network. A sampled height grid can miss a rock or an
             // undercut at the landing that the precise island surface exposes.
             TownPreparedData Plan(string candidates) => PlanPavedBridges(inputJson,
@@ -87,14 +90,15 @@ namespace Motu.Towns
             {
                 Debug.LogWarning("Coastal settlements omitted after native road grading rejected the network: "
                     + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
-                return connectCoastalSeams ? PrepareCoastalPierWithoutTowns(island, tileSeed) : null;
+                return connectCoastalSeams ? PrepareCoastalPierWithoutTowns(island, tileSeed, startingHarbour) : null;
             }
             if (status != 1) throw Error("Town road grading", GetLastCoastalTownError());
             if (!string.IsNullOrEmpty(result.roads_json) && (result.stair_feet?.Length ?? 0) > 0)
                 result.footpath_vertex_count = PaintFootpaths(island, result);
             if (SetCoastalTownClearanceJson(island, result.clearance_json) != 1)
                 throw Error("Town decoration clearance", GetLastCoastalTownError());
-            if (connectCoastalSeams) ExportCapitalPier(island, result, tileSeed);
+            if (startingHarbour) PrepareOpenCoastPier(island, result, tileSeed, harbour: true);
+            else if (connectCoastalSeams) ExportCapitalPier(island, result, tileSeed);
             if (connectSettlements && villageRecipeJson != null
                 && ((result.road_exits?.Length ?? 0) > 0 || connectCoastalSeams))
                 result.cartTracks = PrepareCartTracks(island, result, connectCoastalSeams,

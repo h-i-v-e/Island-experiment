@@ -17,9 +17,10 @@ namespace Motu.Islands
         private GameObject lod3Object;
         private Mesh lod3Mesh;
         private bool lod3Installed;
-        private float lod3MaximumHeightMetres;
-        private bool lod3FixedCoastalSeams;
+        private float lod3SinkDepth;
+        private bool lod3CoastalStrip;
         private bool beyondLod3Distance;
+        private bool lod3CoastSubmerged;
         internal TownRenderer Town { get; private set; }
         public bool IsLod3Visible => lod3Object != null && lod3Object.activeInHierarchy;
         public int Lod3TriangleCount => lod3Mesh != null ? (int)lod3Mesh.GetIndexCount(0) / 3 : 0;
@@ -30,12 +31,12 @@ namespace Motu.Islands
             Town = town;
         }
 
-        internal void InstallLod3(IslandPreparedMesh prepared, float maximumHeightMetres,
+        internal void InstallLod3(IslandPreparedMesh prepared, float sinkDepth,
             IslandTerrainShape terrainShape = IslandTerrainShape.Island)
         {
             RequireInstalling();
-            lod3MaximumHeightMetres = maximumHeightMetres;
-            lod3FixedCoastalSeams = terrainShape == IslandTerrainShape.CoastalStrip;
+            lod3SinkDepth = sinkDepth;
+            lod3CoastalStrip = terrainShape == IslandTerrainShape.CoastalStrip;
             if (prepared == null)
             {
                 // Fully submerged cells have no horizon surface, but can still finish installation.
@@ -64,39 +65,49 @@ namespace Motu.Islands
 
         public void SetViewPosition(Vector3 worldPosition)
         {
-            var distance = lod3FixedCoastalSeams
-                ? DistanceToCoastalFootprint(worldPosition)
-                : Vector3.Distance(worldPosition, transform.position);
+            var distance = HorizonDistance(transform, worldPosition, lod3CoastalStrip);
             Navigation?.NoteViewerDistance(distance);
             TerrainStreamer?.SetWheatHorizonDistance(distance, Lod3DistanceMetres);
+            var submersion = Lod3Submersion(distance, Lod3DistanceMetres);
             if (lod3Object != null)
             {
-                // A coast horizon shares edges with independently resident sections.
-                // Sinking by tile-centre distance would reopen those fixed seams.
-                var submersion = lod3FixedCoastalSeams ? 0f : Lod3Submersion(distance, Lod3DistanceMetres);
                 // Move only the silhouette; residency and wave masks retain the true island centre.
                 lod3Object.transform.position = transform.position
-                    - Vector3.up * (lod3MaximumHeightMetres * submersion);
+                    - Vector3.up * (lod3SinkDepth * submersion);
             }
             var distant = distance > Lod3DistanceMetres;
-            if (distant == beyondLod3Distance) return;
+            var submerged = lod3CoastalStrip && submersion >= 1f;
+            if (distant == beyondLod3Distance && submerged == lod3CoastSubmerged) return;
             beyondLod3Distance = distant;
+            lod3CoastSubmerged = submerged;
             if (State == IslandRuntimeState.Active || State == IslandRuntimeState.Dormant)
                 ApplyLodVisibility();
+        }
+
+        internal static float HorizonSinkDepth(IslandGenerationSettings generation) =>
+            generation.TerrainShape == IslandTerrainShape.CoastalStrip
+                ? generation.MaximumHeightMetres + generation.CoastalSeamRidgeHeightMetres + generation.WorldSizeMetres * .25f
+                : generation.MaximumHeightMetres;
+
+        internal static float HorizonDistance(Transform origin, Vector3 viewer, bool coastalStrip)
+        {
+            // Measure each section independently while keeping the full tile
+            // detailed when the viewer is standing on its outer corners.
+            return coastalStrip
+                ? origin.TransformVector(OffsetOutsideCoastalSection(origin.InverseTransformPoint(viewer))).magnitude
+                : Vector3.Distance(viewer, origin.position);
+        }
+
+        internal static Vector3 OffsetOutsideCoastalSection(Vector3 relative)
+        {
+            var halfSize = IslandWorldManager.IslandSizeMetres * .5f;
+            return new Vector3(relative.x - Mathf.Clamp(relative.x, -halfSize, halfSize), 0f,
+                relative.z - Mathf.Clamp(relative.z, -halfSize, halfSize));
         }
 
         internal static float Lod3Submersion(float distance, float switchDistance) => Mathf.SmoothStep(0f, 1f,
             Mathf.InverseLerp(switchDistance,
                 switchDistance + Lod3SubmersionRangeMetres, distance));
-
-        private float DistanceToCoastalFootprint(Vector3 worldPosition)
-        {
-            var local = transform.InverseTransformPoint(worldPosition);
-            var halfSize = IslandWorldManager.IslandSizeMetres * .5f;
-            var nearest = new Vector3(Mathf.Clamp(local.x, -halfSize, halfSize), local.y,
-                Mathf.Clamp(local.z, -halfSize, halfSize));
-            return Vector3.Distance(worldPosition, transform.TransformPoint(nearest));
-        }
 
         private void ApplyLodVisibility()
         {
@@ -108,8 +119,9 @@ namespace Motu.Islands
                 TerrainStreamer.ClearPlayerFocus();
             TerrainStreamer?.gameObject.SetActive(!far);
             Caves?.gameObject.SetActive(!far);
-            Town?.SetRoadVisibility(!far);
-            lod3Object?.SetActive(far);
+            if (lod3CoastalStrip) Town?.gameObject.SetActive(!far);
+            else Town?.SetRoadVisibility(!far);
+            lod3Object?.SetActive(far && !lod3CoastSubmerged);
         }
 
         private void ReleaseLod3()

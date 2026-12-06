@@ -2,6 +2,7 @@ using UnityEngine;
 using Motu.Islands;
 using Motu.World;
 using Motu.Streaming;
+using Motu.Towns;
 
 namespace Motu.Gameplay
 {
@@ -32,6 +33,7 @@ namespace Motu.Gameplay
 
         private OrbitCamera orbitCamera;
         private CharacterController characterController;
+        private readonly TownDoorProximity doorProximity = new TownDoorProximity();
         private CaveCollisionScope caveCollision;
         private IWorldSurfaceQuery worldSurface;
         private float yaw;
@@ -201,10 +203,17 @@ namespace Motu.Gameplay
             worldSurface?.SetStreamingTarget(null);
         }
 
-        private void Update() => UpdateMovement();
+        private void Update()
+        {
+            UpdateMovement();
+            if (IsActive && !IsFlyMode) doorProximity.Update(characterController);
+            else doorProximity.Clear();
+        }
+
         private void OnEnable() => RefreshTorch();
         private void OnDisable()
         {
+            doorProximity.Clear();
             caveCollision?.Dispose();
             if (torchLight != null) torchLight.enabled = false;
         }

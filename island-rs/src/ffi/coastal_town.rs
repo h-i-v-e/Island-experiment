@@ -536,6 +536,70 @@ pub unsafe extern "C" fn SetCoastalTownClearanceJson(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gravel_export_keeps_stair_paint_after_harbour_refinement() {
+        use crate::roads::{RoadStation, RoadStrip};
+
+        let mut island = Island::shallow_harbour_fixture();
+        let road = RoadNetwork {
+            strips: vec![RoadStrip {
+                source: 0,
+                start: 0,
+                end: 1,
+                half_width: 2.,
+                stations: [1_265., 1_335.]
+                    .map(|x| RoadStation {
+                        point: Vec2::new(x, 700.),
+                        height: 4.5,
+                    })
+                    .to_vec(),
+            }],
+            junctions: Vec::new(),
+            shoulder: 2.,
+        };
+        island.apply_town_roads(&road).unwrap();
+        let foot = TownStairFoot {
+            position: [1_300., 706.],
+            house: [1_300., 710.],
+        };
+        assert!(island.paint_town_footpaths(&[foot], &[]).unwrap() > 0);
+        let terrain = island.terrain();
+        let old_count = terrain.vertex_count();
+        let painted = terrain
+            .vertices()
+            .iter()
+            .position(|vertex| terrain.footpath_coverage_at(vertex.truncate()) > 0.98)
+            .unwrap();
+
+        let harbour = island
+            .prepare_coastal_harbour(Vec2::new(1_000., 650.), &[])
+            .unwrap()
+            .expect("shallow coast has a harbour");
+        assert!(
+            !harbour.access_connected,
+            "the road is beyond pier access range"
+        );
+
+        let vertices = island.terrain().vertices();
+        assert!(vertices.len() > old_count);
+        let mut weights = vec![f32::NAN; vertices.len()];
+        let export = super::super::Vector3ExportArray {
+            data: vertices.as_ptr(),
+            length: i32::try_from(vertices.len()).unwrap(),
+        };
+        // The handle and both disjoint buffers remain live for this call.
+        assert_eq!(
+            unsafe {
+                CopyTerrainGravelCoverage((&raw const island).cast(), export, weights.as_mut_ptr())
+            },
+            1,
+        );
+        assert!(weights.iter().all(|weight| (0. ..=1.).contains(weight)));
+        assert!(weights[painted] > 0.98);
+        assert!(weights.last().unwrap().abs() < f32::EPSILON);
+    }
+
     #[test]
     fn invalid_clearance_does_not_modify_an_island() {
         let mut island = Island::shared_forest_fixture(crate::ForestOptions::default());

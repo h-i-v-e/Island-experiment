@@ -14,16 +14,16 @@ namespace Motu.Islands
         private Mesh mesh;
         private Material material;
         private MeshRenderer meshRenderer;
-        private float maximumHeight;
-        private bool fixedCoastalSeams;
+        private float sinkDepth;
+        private bool coastalStrip;
         private RenderTexture shelterLand;
         private OceanIslandShelterField shelterField;
 
-        internal void Initialize(IslandPreparedMesh prepared, float height,
+        internal void Initialize(IslandPreparedMesh prepared, float depth,
             IslandTerrainShape terrainShape = IslandTerrainShape.Island)
         {
-            maximumHeight = height;
-            fixedCoastalSeams = terrainShape == IslandTerrainShape.CoastalStrip;
+            sinkDepth = depth;
+            coastalStrip = terrainShape == IslandTerrainShape.CoastalStrip;
             if (prepared == null) return;
             var shader = Resources.Load<Shader>("IslandHorizon")
                 ?? throw new InvalidOperationException("The island horizon shader is unavailable.");
@@ -47,10 +47,10 @@ namespace Motu.Islands
         internal void SetViewPosition(Vector3 position, bool visible, float lod3DistanceMetres)
         {
             if (meshRenderer == null) return;
-            var distance = Vector3.Distance(position, transform.position);
-            var submersion = fixedCoastalSeams ? 0f : IslandRuntime.Lod3Submersion(distance, lod3DistanceMetres);
-            meshRenderer.transform.localPosition = Vector3.down * (maximumHeight * submersion);
-            meshRenderer.enabled = visible;
+            var distance = IslandRuntime.HorizonDistance(transform, position, coastalStrip);
+            var submersion = IslandRuntime.Lod3Submersion(distance, lod3DistanceMetres);
+            meshRenderer.transform.position = transform.position - Vector3.up * (sinkDepth * submersion);
+            meshRenderer.enabled = visible && (!coastalStrip || submersion < 1f);
         }
 
         private void OnDestroy()

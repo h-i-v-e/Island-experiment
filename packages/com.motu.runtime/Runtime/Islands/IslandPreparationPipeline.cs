@@ -45,7 +45,8 @@ namespace Motu.Islands
                 request.CoastalStripOptions, request.TownRecipeJson, request.TownSeed, request.TownDependencies,
                 request.VillageRecipeJson, request.Profile.Towns.roadsEnabled && request.Profile.Towns.connectSettlements,
                 request.Profile.Towns.roadsideFieldWind * (request.CoastalInlandSouth ? -1f : 1f),
-                request.SettlementNameCorpus, request.RoadsideDecorationPrefabs, reportProgress);
+                request.SettlementNameCorpus, request.RoadsideDecorationPrefabs, reportProgress,
+                request.StartingHarbourRequested);
         }
 
         internal static IslandPreparedData PrepareIsland(
@@ -68,7 +69,7 @@ namespace Motu.Islands
             string townRecipeJson = null, ulong townSeed = 0UL, TownDependencyData[] townDependencies = null,
             string villageRecipeJson = null, bool connectSettlements = true, Vector2? roadsideFieldWind = null,
             string settlementNameCorpus = null, TownRoadDecorationPrefab[] roadsidePrefabs = null,
-            Action<float> reportProgress = null)
+            Action<float> reportProgress = null, bool startingHarbour = false)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var handle = LoadOrGenerateNative(islandSeed, options, forestOptions, reedOptions,
@@ -81,7 +82,7 @@ namespace Motu.Islands
                 // Snapshots hold base terrain. Finish town grading and clearance before deriving terrain or decorations.
                 var town = TownNative.Prepare(handle, townRecipeJson, townSeed, townDependencies, villageRecipeJson,
                     connectSettlements, coastalStripOptions.HasValue, roadsideFieldWind, settlementNameCorpus,
-                    coastalStripOptions?.sectionCount ?? 0, roadsidePrefabs);
+                    coastalStripOptions?.sectionCount ?? 0, roadsidePrefabs, startingHarbour);
                 var wheat = IslandPreparedWheat.Prepare(town, townSeed, worldSize, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 reportProgress?.Invoke(.42f);
@@ -107,8 +108,9 @@ namespace Motu.Islands
                 var navigationMesh = prepareNavigation ? PrepareNavigationMesh(handle, worldSize) : null;
                 cancellationToken.ThrowIfCancellationRequested();
                 var lod3 = PrepareLod3(handle, worldSize);
-                var horizonPath = !string.IsNullOrEmpty(town?.roads_json)
-                    ? IslandHorizonCache.TownRoadPathFor(snapshotPath, townRecipeJson, townSeed, villageRecipeJson)
+                var horizonPath = startingHarbour || !string.IsNullOrEmpty(town?.roads_json)
+                    ? IslandHorizonCache.TownRoadPathFor(snapshotPath, townRecipeJson, townSeed, villageRecipeJson,
+                        startingHarbour)
                     : snapshotPath;
                 IslandHorizonCache.TrySave(horizonPath, lod3, snapshotCacheBudgetBytes, snapshotPath);
                 cancellationToken.ThrowIfCancellationRequested();

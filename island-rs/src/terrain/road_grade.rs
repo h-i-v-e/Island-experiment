@@ -118,16 +118,18 @@ impl Island {
                     location.cmpge(min).all() && location.cmple(max).all()
                 })
         };
+        let index = TriangleIndex::new(&mesh);
         let lods = simplify_graded_lods(
             &mesh,
+            &index,
             &self.coarser_lods,
+            &self.river_mesh,
             &preserve,
             &|point| corridor.material_profile(point * ISLAND_WORLD_METRES),
             &|min, max| {
                 corridor.overlaps(min * ISLAND_WORLD_METRES, max * ISLAND_WORLD_METRES, false)
             },
         );
-        let index = TriangleIndex::new(&mesh);
         let bounds = [min, max].map(|point| point / ISLAND_WORLD_METRES);
         let mut terrain = Terrain::with_index(mesh, index);
         terrain.road_sampling_bounds = Some(bounds);
@@ -342,14 +344,14 @@ fn refinement_edges(mesh: &Mesh, corridor: &CorridorIndex) -> BTreeMap<(u32, u32
     edges
 }
 
-fn on_tile_edge(start: Vec2, end: Vec2) -> bool {
+pub(super) fn on_tile_edge(start: Vec2, end: Vec2) -> bool {
     (start.x == 0. && end.x == 0.)
         || (start.y == 0. && end.y == 0.)
         || (start.x >= ISLAND_WORLD_METRES && end.x >= ISLAND_WORLD_METRES)
         || (start.y >= ISLAND_WORLD_METRES && end.y >= ISLAND_WORLD_METRES)
 }
 
-fn extend_field<T>(values: &mut Vec<T>, splits: &[EdgeSplitStencil])
+pub(super) fn extend_field<T>(values: &mut Vec<T>, splits: &[EdgeSplitStencil])
 where
     T: Copy + Add<Output = T> + Mul<f32, Output = T>,
 {

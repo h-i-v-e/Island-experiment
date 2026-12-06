@@ -94,6 +94,7 @@ namespace Motu.Editor
             internal void Focus(Vector3 position) => Pool.SetPlayerPosition(position, Index.CellAt(position));
             internal AudioSource[] Sources => Root.GetComponentsInChildren<AudioSource>(true);
             internal AudioSource[] Playing => Sources.Where(source => source.isPlaying).ToArray();
+            internal float FullVolume => profile.Volume;
             internal ParticleSystem[] Sprays => Root.GetComponentsInChildren<ParticleSystem>(true);
             public void Dispose()
             {
@@ -128,6 +129,22 @@ namespace Motu.Editor
             falls.Focus(Vector3.right);
             Assert.That(falls.Playing, Is.EquivalentTo(originalSources));
             Assert.That(playing[0].time, Is.GreaterThanOrEqualTo(.29f), "Small player movements must not restart the loop.");
+        }
+
+        [TestCase(0f,  2f,  6f, 0f)]
+        [TestCase(1f,  2f,  6f, .1f)]
+        [TestCase(5f,  2f, .5f, .5f)]
+        [TestCase(5f,  2f,  6f, .5f)]
+        [TestCase(9.9f, 2f, 6f, .99f)]
+        [TestCase(10f, 2f, .5f, 1f)]
+        [TestCase(20f, 2f,  6f, 1f)]
+        [TestCase(12f, -7f, 6f, .5f)]
+        public void LoopVolumeFollowsTheDropToTheImpactSurface(float drop, float baseHeight,
+            float halfWidth, float expectedFraction)
+        {
+            using var falls = new Falls(1, drop, baseHeight, halfWidth);
+            falls.Focus(Vector3.zero);
+            Assert.That(falls.Playing.Single().volume, Is.EqualTo(falls.FullVolume * expectedFraction).Within(.00001f));
         }
 
         [UnityTest]

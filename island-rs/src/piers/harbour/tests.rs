@@ -1,0 +1,243 @@
+use super::*;
+use crate::piers::{build_pier_meshes, find_coastal_pier};
+use std::collections::HashMap;
+
+const BOUNDS: [Vec2; 2] = [Vec2::new(-125., -240.), Vec2::new(125., 65.)];
+const SEA: f32 = 0.;
+
+fn coast(point: Vec2) -> Option<f32> {
+    Some(if point.y < 0. {
+        (point.y * 0.095).max(-14.)
+    } else {
+        point.y * 0.15
+    })
+}
+
+fn harbour() -> HarbourPlan {
+    find_coastal_harbour(0., SEA, BOUNDS, &coast, &|_| true, Some)
+        .expect("shallow shelving beach fits the harbour")
+}
+
+#[test]
+fn reuses_the_landfall_with_a_shorter_straight_explorer_berth() {
+    let plan = harbour();
+    assert_eq!(plan, harbour());
+    let layout = plan.layout;
+    let old = find_coastal_pier(0., SEA, BOUNDS, &coast, &|_| true, Some).unwrap();
+    assert!(old.shore.distance(layout.shore) < 0.02);
+    assert!(layout.shore.distance(layout.end) + 30. < old.shore.distance(old.end));
+    assert_eq!(layout.axis, Vec2::NEG_Y);
+    assert_eq!(layout.berth.heading, -layout.axis);
+    assert!(
+        (layout.berth.approach - layout.berth.position)
+            .truncate()
+            .normalize()
+            .dot(layout.axis)
+            > 0.999
+    );
+    for y in stations(plan.mouth - 12., plan.mouth + 14., 1.) {
+        for x in [-CHANNEL_HALF_WIDTH, 0., CHANNEL_HALF_WIDTH] {
+            assert!(plan.depth(x, y) >= MIN_DEPTH);
+            assert!(plan.clear_of_walls(Vec2::new(x, y)));
+        }
+    }
+    let dredged = |point| Some(plan.bed_height(point, coast(point)?));
+    let meshes = build_pier_meshes(&layout, &dredged).unwrap();
+    let berth = plan.frame.local(layout.berth.position.truncate()).y;
+    let deck_end = plan.frame.local(layout.end).y;
+    assert!((deck_end - berth - 19.).abs() < 0.01);
+    let [bow_fitting, stern_fitting] = meshes
+        .metal
+        .vertices
+        .iter()
+        .map(|point| plan.frame.local(point.truncate()).y)
+        .fold(
+            [f32::INFINITY, f32::NEG_INFINITY],
+            |[first, last], station| [first.min(station), last.max(station)],
+        );
+    assert!(bow_fitting < berth - 17.);
+    assert!((berth + 17. ..deck_end).contains(&stern_fitting));
+    assert!(
+        meshes
+            .navigation
+            .vertices
+            .iter()
+            .any(|vertex| { (plan.frame.local(vertex.truncate()).y - deck_end).abs() < 0.01 })
+    );
+}
+
+#[test]
+fn next_harbour_site_is_ranked_by_distance_to_the_existing_landfall() {
+    let bounds = [Vec2::new(-124., BOUNDS[0].y), Vec2::new(124., BOUNDS[1].y)];
+    let bent_coast = |point: Vec2| {
+        let shore_y = point.x * if point.x < 0. { 0.15 } else { 0.02 };
+        coast(point - Vec2::Y * shore_y)
+    };
+    let old = find_coastal_pier(0., SEA, bounds, &bent_coast, &|_| true, Some).unwrap();
+    assert!(old.shore.x.abs() < 0.01);
+    let harbour = find_coastal_harbour(0., SEA, bounds, &bent_coast, &|_| true, |plan| {
+        (plan.layout.shore.distance(old.shore) > 1.).then_some(plan)
+    })
+    .unwrap();
+    // Those sites tie in easting distance, but the positive one is closer in 2D.
+    assert!((harbour.layout.shore.x - 2.).abs() < 0.01);
+}
+
+#[test]
+fn berth_cut_supports_the_shallow_corner_and_rejects_dry_support() {
+    let plan = harbour();
+    let corner = plan.frame.point(-7., plan.berth_start);
+    let survey_height = |point: Vec2| {
+        coast(point).map(|height| height.max((-0.136 - point.distance(corner) * 0.14).min(0.)))
+    };
+    assert!(plan.wet_envelope(&Survey {
+        sea_level: SEA,
+        bounds: BOUNDS,
+        sample: &survey_height
+    }));
+    for offset in [Vec2::ZERO, Vec2::new(0.8, 1.5), Vec2::new(-0.8, 1.5)] {
+        let point = corner + offset;
+        assert!(plan.bed_height(point, survey_height(point).unwrap()) <= -BERTH_SUPPORT_DEPTH);
+    }
+    let outside_bow = plan.frame.point(-8.7, plan.berth_start - 1.);
+    let dry_support = |point: Vec2| {
+        if point.distance(outside_bow) < 0.8 {
+            Some(0.11)
+        } else {
+            survey_height(point)
+        }
+    };
+    assert!(!plan.wet_envelope(&Survey {
+        sea_level: SEA,
+        bounds: BOUNDS,
+        sample: &dry_support
+    }));
+}
+
+#[test]
+fn swept_hull_and_rowboat_have_room_to_back_out_turn_and_depart() {
+    // The controller surveys a 34 × 12 m rectangle. The 5.3 × 2.05 m tender
+    // leads by up to 22.5 m before settling on a 19.5 m turning orbit.
+    let plan = harbour();
+    let turn = plan.frame.local(plan.layout.berth.approach.truncate());
+    let mooring = plan.frame.local(plan.layout.berth.position.truncate());
+    for y in stations(mooring.y, plan.mouth + 12., 1.) {
+        for point in [Vec2::new(-6., y + 17.), Vec2::new(6., y - 17.)] {
+            assert!(plan.clear_of_walls(point));
+            assert!(plan.depth(point.x, point.y) >= MIN_DEPTH);
+        }
+    }
+    for angle in 0..=36_u16 {
+        let (sin, cos) = (f32::from(angle) * 10.).to_radians().sin_cos();
+        let heading = Vec2::new(sin, cos);
+        for [across, along] in [[-6., -17.], [6., -17.], [-6., 17.], [6., 17.]] {
+            let corner = heading * along + heading.perp() * across;
+            let point = turn + corner + corner.normalize() * 2.2;
+            assert!(plan.clear_of_walls(point));
+            assert!(plan.depth(point.x, point.y) >= MIN_DEPTH);
+            assert!(point.y - plan.frame.local(plan.layout.end).y > 0.);
+        }
+        let tender = turn + heading * TURNING_RADIUS;
+        assert!(plan.clear_of_walls(tender));
+        assert!(plan.depth(tender.x, tender.y) >= MIN_DEPTH);
+    }
+}
+
+#[test]
+fn cut_extends_through_a_shoal_beyond_the_mouth_into_deep_open_water() {
+    let shelf = |point: Vec2| {
+        if (-149. ..=-130.).contains(&point.y) {
+            Some(-0.5)
+        } else {
+            coast(point)
+        }
+    };
+    let plan = find_coastal_harbour(0., SEA, BOUNDS, &shelf, &|_| true, Some).unwrap();
+    assert!(plan.natural_water >= 149.);
+    assert!(plan.bed_height(Vec2::new(plan.frame.origin.x, -140.), -0.5) <= -DREDGED_DEPTH + 0.01);
+    let open_sea = plan.frame.point(0., plan.natural_water + EXIT_BLEND + 1.);
+    assert!((plan.bed_height(open_sea, -8.) + 8.).abs() < f32::EPSILON);
+    let shore = plan.frame.point(0., -5.);
+    assert!((plan.bed_height(shore, 1.) - 1.).abs() < f32::EPSILON);
+    let deep_in_harbour = plan.layout.berth.approach.truncate();
+    assert!((plan.bed_height(deep_in_harbour, -12.) + 12.).abs() < f32::EPSILON);
+}
+
+#[test]
+fn shelter_fades_around_the_wall_and_out_through_the_mouth() {
+    let plan = harbour();
+    assert!(plan.wave_suppression(plan.layout.berth.position.truncate()) > 0.999);
+    assert!(plan.wave_suppression(plan.layout.berth.approach.truncate()) > 0.999);
+    let east_wall = plan.frame.point(plan.walls[1].easting_at(70.) + 5., 70.);
+    assert!(plan.wave_suppression(east_wall) < 0.001);
+    let mut sheltered = 1.;
+    for along in stations(plan.mouth - 12., plan.mouth + 15., 1.) {
+        let wave = plan.wave_suppression(plan.frame.point(0., along));
+        assert!((0. ..=sheltered).contains(&wave));
+        sheltered = wave;
+    }
+    assert!(sheltered < 0.001);
+}
+
+#[test]
+fn walls_embed_in_the_ground_with_closed_caps_and_finite_uvs() {
+    let plan = harbour();
+    let dredged = |point| Some(plan.bed_height(point, coast(point)?));
+    let mesh = plan.wall_mesh(&dredged).unwrap();
+    assert_eq!(mesh.vertices.len(), mesh.normals.len());
+    assert_eq!(mesh.vertices.len(), mesh.uv.len());
+    assert!(mesh.uv.iter().all(|uv| uv.is_finite()));
+    assert!(mesh.normals.iter().all(|normal| normal.is_normalized()));
+    let mouth_half_width = mesh
+        .vertices
+        .iter()
+        .map(|vertex| plan.frame.local(vertex.truncate()).x.abs())
+        .fold(f32::INFINITY, f32::min);
+    assert!(mouth_half_width >= 17.);
+    let mut edges = HashMap::new();
+    for &triangle in mesh.triangles.as_chunks::<3>().0 {
+        let vertices = triangle.map(|i| mesh.vertices[i as usize]);
+        let geometric = (vertices[1] - vertices[0])
+            .cross(vertices[2] - vertices[0])
+            .normalize();
+        assert!(geometric.dot(mesh.normals[triangle[0] as usize]) > 0.999);
+        for (start, end) in [(0, 1), (1, 2), (2, 0)] {
+            let mut key = [vertices[start], vertices[end]].map(|v| v.to_array().map(f32::to_bits));
+            key.sort_unstable();
+            *edges.entry(key).or_insert(0_u16) += 1;
+        }
+    }
+    assert!(edges.values().all(|&uses| uses == 2));
+    assert!(
+        mesh.vertices
+            .iter()
+            .all(|point| inside(point.truncate(), BOUNDS))
+    );
+    for clearance in plan.wall_clearances() {
+        clearance.validate().unwrap();
+        let centre = Vec2::from_array(clearance.centre);
+        assert!(mesh.vertices.iter().any(|point| {
+            point.truncate().distance(centre) < 10. && point.z < coast(point.truncate()).unwrap()
+        }));
+    }
+}
+
+#[test]
+fn refuses_a_breakwater_or_bed_cut_that_crosses_the_tile_boundary() {
+    let east_west = [Vec2::new(-30., BOUNDS[0].y), Vec2::new(30., BOUNDS[1].y)];
+    let north_south = [Vec2::new(BOUNDS[0].x, -120.), BOUNDS[1]];
+    for bounds in [east_west, north_south] {
+        assert!(find_coastal_harbour(0., SEA, bounds, &coast, &|_| true, Some).is_none());
+    }
+}
+
+impl HarbourPlan {
+    fn depth(&self, x: f32, y: f32) -> f32 {
+        let point = self.frame.point(x, y);
+        self.sea() - self.bed_height(point, coast(point).unwrap())
+    }
+
+    fn clear_of_walls(&self, point: Vec2) -> bool {
+        self.walls.iter().all(|wall| wall.distance_to(point) >= 4.)
+    }
+}

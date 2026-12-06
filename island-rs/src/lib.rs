@@ -26,6 +26,7 @@ mod reeds;
 mod rivers;
 mod rng;
 pub mod roads;
+pub mod sailor;
 mod sea_mask;
 mod settlement_names;
 mod sky;

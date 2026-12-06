@@ -166,6 +166,10 @@ namespace Motu.Streaming
             }
         }
 
+        // Standing-water faces use the negative native lake chart.
+        private static bool IsStandingWaterTriangle(Vector2[] uv, int a, int b, int c) =>
+            uv[a].x < -.5f && uv[b].x < -.5f && uv[c].x < -.5f;
+
         internal sealed class ReflectionLakeTile
         {
             private readonly MeshRenderer renderer;
@@ -185,8 +189,7 @@ namespace Motu.Streaming
                     var a = mesh.triangles[i];
                     var b = mesh.triangles[i + 1];
                     var c = mesh.triangles[i + 2];
-                    // Standing-water faces use the negative native lake chart.
-                    if (mesh.uv[a].x >= -.5f || mesh.uv[b].x >= -.5f || mesh.uv[c].x >= -.5f)
+                    if (!IsStandingWaterTriangle(mesh.uv, a, b, c))
                         continue;
                     var p = mesh.vertices[a];
                     var q = mesh.vertices[b];

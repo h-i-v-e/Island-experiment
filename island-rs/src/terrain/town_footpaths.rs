@@ -2,7 +2,7 @@
 use super::{
     Island, Terrain, TriangleIndex, road_grade::segment_distance_squared, triangle_bin_bounds,
 };
-use crate::{DecorationClearance, ISLAND_WORLD_METRES, Mesh, Vec2};
+use crate::{DecorationClearance, ISLAND_WORLD_METRES, Mesh, Vec2, mesh::EdgeSplitStencil};
 use serde::{Deserialize, Serialize};
 use std::{
     cmp::Ordering,
@@ -55,7 +55,7 @@ impl Island {
             .iter()
             .try_for_each(DecorationClearance::validate)?;
         let terrain = &mut self.terrain;
-        let mut marked = BTreeSet::new();
+        let mut weights = BTreeMap::new();
         let mut wear = Vec::new();
         if terrain.has_road_coverage() {
             for route in feet
@@ -63,11 +63,11 @@ impl Island {
                 .filter_map(|foot| trace(terrain, *foot, foundations))
             {
                 wear.extend(footpath_wear(terrain.vertices(), &route));
-                marked.extend(route);
+                weights.extend(route.into_iter().map(|id| (id, 1.)));
             }
         }
-        let count = marked.len();
-        terrain.footpaths = FootpathPaint::new(terrain.mesh(), &terrain.triangle_index, marked);
+        let count = weights.len();
+        terrain.footpaths = FootpathPaint::new(terrain.mesh(), &terrain.triangle_index, weights);
         self.clear_shrubs(&wear);
         self.wear_settlement_ground(&wear);
         Ok(count)
@@ -136,12 +136,12 @@ impl Island {
     pub(crate) fn install_pier_access(&mut self, access: PierAccess) {
         let terrain = &mut self.terrain;
         let wear: Vec<_> = footpath_wear(terrain.vertices(), &access.0).collect();
-        let mut marked = terrain
+        let mut weights = terrain
             .footpaths
             .take()
-            .map_or_else(BTreeSet::new, |paint| paint.vertices);
-        marked.extend(access.0);
-        terrain.footpaths = FootpathPaint::new(terrain.mesh(), &terrain.triangle_index, marked);
+            .map_or_else(BTreeMap::new, |paint| paint.weights);
+        weights.extend(access.0.into_iter().map(|id| (id, 1.)));
+        terrain.footpaths = FootpathPaint::new(terrain.mesh(), &terrain.triangle_index, weights);
         self.clear_shrubs(&wear);
         self.wear_settlement_ground(&wear);
     }
@@ -226,23 +226,55 @@ fn walkable_landing(
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FootpathPaint {
-    vertices: BTreeSet<usize>,
+    weights: BTreeMap<usize, f32>,
     bins: Vec<bool>,
 }
 
 impl FootpathPaint {
+    #[cfg(test)]
     pub(super) fn contains_vertex(&self, index: usize) -> bool {
-        self.vertices.contains(&index)
+        self.weights.contains_key(&index)
     }
 
-    fn new(mesh: &Mesh, index: &TriangleIndex, vertices: BTreeSet<usize>) -> Option<Self> {
-        if vertices.is_empty() {
+    pub(super) fn vertex_weight(&self, index: usize) -> f32 {
+        self.weights.get(&index).copied().unwrap_or(0.)
+    }
+
+    fn new(mesh: &Mesh, index: &TriangleIndex, weights: BTreeMap<usize, f32>) -> Option<Self> {
+        if weights.is_empty() {
             return None;
         }
+        let bins = Self::coverage_bins(mesh, index, &weights);
+        Some(Self { weights, bins })
+    }
+
+    pub(super) fn rebind(
+        &mut self,
+        mesh: &Mesh,
+        index: &TriangleIndex,
+        splits: &[EdgeSplitStencil],
+    ) {
+        // A split subdivides the original barycentric paint field. Process the
+        // stencils in creation order because later splits can reuse new vertices.
+        for split in splits {
+            let [a, b] = split.edge.map(|id| self.vertex_weight(id as usize));
+            let weight = (b - a).mul_add(split.interpolation, a);
+            if weight > 0. {
+                self.weights.insert(split.vertex as usize, weight);
+            }
+        }
+        self.bins = Self::coverage_bins(mesh, index, &self.weights);
+    }
+
+    fn coverage_bins(
+        mesh: &Mesh,
+        index: &TriangleIndex,
+        weights: &BTreeMap<usize, f32>,
+    ) -> Vec<bool> {
         let dimension = index.dimension;
         let mut bins = vec![false; dimension * dimension];
         for face in mesh.triangles.chunks_exact(3) {
-            if !face.iter().any(|&id| vertices.contains(&(id as usize))) {
+            if !face.iter().any(|&id| weights.contains_key(&(id as usize))) {
                 continue;
             }
             let (x0, x1, y0, y1) = triangle_bin_bounds(mesh, face, dimension);
@@ -250,7 +282,7 @@ impl FootpathPaint {
                 bins[y * dimension + x0..=y * dimension + x1].fill(true);
             }
         }
-        Some(Self { vertices, bins })
+        bins
     }
 
     fn coverage(&self, terrain: &Terrain, point: Vec2) -> f32 {
@@ -264,8 +296,7 @@ impl FootpathPaint {
                 let marked_weight: f32 = triangle
                     .into_iter()
                     .zip(weights)
-                    .filter(|(id, _)| self.vertices.contains(id))
-                    .map(|(_, weight)| weight)
+                    .map(|(id, weight)| self.vertex_weight(id) * weight)
                     .sum();
                 marked_weight.clamp(0., 1.)
             })
@@ -516,9 +547,38 @@ fn shortest_path(
 mod tests {
     use super::*;
     use crate::{
-        ForestOptions, River, RiverNode,
+        ForestOptions, River, RiverNode, Vec3,
         roads::{RoadNetwork, RoadStation, RoadStrip},
     };
+
+    #[test]
+    fn subdividing_a_painted_triangle_keeps_its_fractional_gravel_coverage() {
+        let mesh = Mesh {
+            vertices: vec![Vec3::ZERO, Vec3::X, Vec3::Y],
+            triangles: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let mut terrain = Terrain::new(mesh);
+        terrain.footpaths = FootpathPaint::new(
+            terrain.mesh(),
+            &terrain.triangle_index,
+            BTreeMap::from([(0, 1.)]),
+        );
+        let xy = Vec2::new(0.25, 0.125);
+        let original = terrain.footpath_coverage_at(xy);
+        assert!((original - 0.625).abs() < f32::EPSILON);
+
+        let mut splits = terrain.mesh.split_edges(&BTreeMap::from([((0, 1), 0.5)]));
+        splits.extend(terrain.mesh.split_edges(&BTreeMap::from([((0, 3), 0.5)])));
+        terrain.triangle_index = TriangleIndex::new(&terrain.mesh);
+        terrain
+            .footpaths
+            .as_mut()
+            .unwrap()
+            .rebind(&terrain.mesh, &terrain.triangle_index, &splits);
+        assert!((terrain.footpath_coverage_at(xy) - original).abs() < f32::EPSILON);
+        assert!((terrain.footpath_coverage_at(Vec2::new(0.25, 0.)) - 0.75).abs() < f32::EPSILON);
+    }
 
     #[test]
     fn pier_access_follows_dry_terrain_and_keeps_existing_stair_paint() {
@@ -574,7 +634,7 @@ mod tests {
         island.rivers.clear();
 
         let terrain = island.terrain();
-        let original_paint = terrain.footpaths.as_ref().unwrap().vertices.clone();
+        let original_paint = terrain.footpaths.as_ref().unwrap().weights.clone();
         let geometry = (terrain.vertex_count(), terrain.triangle_count());
         let access = island
             .find_pier_access(landing, &[])
@@ -586,8 +646,8 @@ mod tests {
         island.install_pier_access(access);
         let terrain = island.terrain();
         assert_eq!(geometry, (terrain.vertex_count(), terrain.triangle_count()));
-        let marked = &terrain.footpaths.as_ref().unwrap().vertices;
-        assert!(original_paint.is_subset(marked));
+        let marked = &terrain.footpaths.as_ref().unwrap().weights;
+        assert!(original_paint.keys().all(|id| marked.contains_key(id)));
         assert!(marked.len() > original_paint.len());
         assert!(terrain.footpath_coverage_at(start) > 0.98);
     }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.IO;
 using System.Linq;
 using Motu.Islands;
@@ -7,6 +8,7 @@ using Motu.Towns;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEditor;
+using UnityEngine.TestTools;
 using Object = UnityEngine.Object;
 
 namespace Motu.Tests
@@ -351,6 +353,118 @@ namespace Motu.Tests
         }
 
         [Test]
+        public void EitherLeafSwingsBothHalvesOfAPairedDoor()
+        {
+            var port = new GameObject("Port hinge").AddComponent<TownDoor>();
+            var starboard = new GameObject("Starboard hinge").AddComponent<TownDoor>();
+            try
+            {
+                ConfigureLeaf(port, starboard, 105f);
+                ConfigureLeaf(starboard, port, -105f);
+
+                port.Toggle();
+                Assert.That(port.IsOpen && starboard.IsOpen, Is.True);
+                Assert.That(Quaternion.Angle(port.transform.localRotation, Quaternion.Euler(0, 105f, 0)), Is.LessThan(.01f));
+                Assert.That(Quaternion.Angle(starboard.transform.localRotation, Quaternion.Euler(0, -105f, 0)), Is.LessThan(.01f));
+
+                starboard.Toggle();
+                Assert.That(port.IsOpen || starboard.IsOpen, Is.False);
+                Assert.That(port.transform.localRotation, Is.EqualTo(Quaternion.identity));
+                Assert.That(starboard.transform.localRotation, Is.EqualTo(Quaternion.identity));
+            }
+            finally
+            {
+                Object.DestroyImmediate(port.gameObject);
+                Object.DestroyImmediate(starboard.gameObject);
+            }
+        }
+
+        [UnityTest, Timeout(60000)]
+        public IEnumerator AnimatedDoorReversesFromEitherLeafAndCarriesItsColliders()
+        {
+            yield return new EnterPlayMode();
+            var ship = new GameObject("Moving deck");
+            var port = new GameObject("Port").AddComponent<TownDoor>();
+            var starboard = new GameObject("Starboard").AddComponent<TownDoor>();
+            float previousStep = Time.captureDeltaTime;
+            try
+            {
+                Time.captureDeltaTime = 1f / 60f;
+                port.transform.SetParent(ship.transform, false);
+                starboard.transform.SetParent(ship.transform, false);
+                starboard.transform.localPosition = Vector3.right * 1.4f;
+                ConfigureLeaf(port, starboard, 105f, .55f);
+                ConfigureLeaf(starboard, port, -105f, .55f);
+                var left = port.gameObject.AddComponent<BoxCollider>();
+                var right = starboard.gameObject.AddComponent<BoxCollider>();
+                left.size = right.size = new Vector3(.7f, 1.8f, .05f);
+                left.center = new Vector3(.35f, .9f, 0f);
+                right.center = new Vector3(-.35f, .9f, 0f);
+
+                float Angle() => Mathf.DeltaAngle(0f, port.transform.localEulerAngles.y);
+                void CheckPose()
+                {
+                    Assert.That(Mathf.DeltaAngle(0f, starboard.transform.localEulerAngles.y), Is.EqualTo(-Angle()).Within(.01f));
+                    foreach (var leaf in new[] { left, right })
+                    {
+                        var origin = leaf.transform.TransformPoint(leaf.center + Vector3.forward * .5f);
+                        Assert.That(leaf.Raycast(new Ray(origin, -leaf.transform.forward), out var hit, 1f), Is.True);
+                        Assert.That(hit.distance, Is.EqualTo(.475f).Within(.002f));
+                    }
+                }
+
+                port.Toggle();
+                Assert.That(port.IsOpen && starboard.IsOpen, Is.True);
+                Assert.That(Angle(), Is.EqualTo(0f));
+                ship.transform.SetPositionAndRotation(new Vector3(8f, 3f, -7f), Quaternion.Euler(4f, 23f, -5f));
+                float until = Time.time + .275f;
+                while (Time.time < until) yield return null;
+                float openingAngle = Angle();
+                Assert.That(openingAngle, Is.InRange(38f, 68f));
+                CheckPose();
+
+                starboard.Toggle();
+                Assert.That(port.IsOpen || starboard.IsOpen, Is.False);
+                Assert.That(Angle(), Is.EqualTo(openingAngle).Within(.001f));
+                until = Time.time + .15f;
+                while (Time.time < until) yield return null;
+                float closingAngle = Angle();
+                Assert.That(closingAngle, Is.InRange(1f, openingAngle - 1f));
+                CheckPose();
+
+                port.Toggle();
+                Assert.That(Angle(), Is.EqualTo(closingAngle).Within(.001f));
+                until = Time.time + .60f;
+                while (Time.time < until) yield return null;
+                Assert.That(Angle(), Is.EqualTo(105f).Within(.001f));
+                CheckPose();
+
+                starboard.Toggle();
+                until = Time.time + .15f;
+                while (Time.time < until) yield return null;
+                Assert.That(Angle(), Is.InRange(1f, 100f));
+                port.SetOpen(false);
+                Assert.That(Angle(), Is.EqualTo(0f).Within(.001f));
+                CheckPose();
+            }
+            finally
+            {
+                Time.captureDeltaTime = previousStep;
+                Object.DestroyImmediate(ship);
+            }
+            yield return new ExitPlayMode();
+        }
+
+        private static void ConfigureLeaf(TownDoor hinge, TownDoor other, float degrees, float seconds = 0f)
+        {
+            var data = new SerializedObject(hinge);
+            data.FindProperty("swingDegrees").floatValue = degrees;
+            data.FindProperty("swingSeconds").floatValue = seconds;
+            data.FindProperty("pairedLeaf").objectReferenceValue = other;
+            data.ApplyModifiedPropertiesWithoutUndo();
+        }
+
+        [Test]
         public void WeatheredTownMaterialsFollowTheirIslandDirtColour()
         {
             var owner = new GameObject("Town weathering palette test");
@@ -393,7 +507,7 @@ namespace Motu.Tests
                     var expected = (Vector4)(QualitySettings.activeColorSpace == ColorSpace.Linear ? dirt.linear : dirt);
                     var materials = Weathered(town);
                     Assert.That(materials.Select(material => material.name),
-                        Is.EquivalentTo(new[] { "church wall", "Town foundation", "Town pier timber" }));
+                        Is.EquivalentTo(new[] { "church wall", "Town foundation", "Town pier timber", "Town pier stone" }));
                     foreach (var material in materials)
                         Assert.That(material.GetVector("_Grub1"), Is.EqualTo(expected), material.name);
                 }
@@ -404,6 +518,10 @@ namespace Motu.Tests
                     Is.EqualTo(new Vector4(.07f, .05f, .03f, 1f)));
                 Assert.That(previewMaterials.Single(material => material.name == "Town pier timber").GetVector("_Grub1"),
                     Is.EqualTo(new Vector4(.082f, .059f, .037f, 1f)));
+                var support = previewMaterials.Single(material => material.name == "Town foundation");
+                var pierStone = previewMaterials.Single(material => material.name == "Town pier stone");
+                for (var index = 0; index < 5; index++)
+                    Assert.That(pierStone.GetVector("_Grub" + index), Is.EqualTo(support.GetVector("_Grub" + index)));
             }
             finally { Object.DestroyImmediate(owner); }
         }

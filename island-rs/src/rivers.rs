@@ -410,7 +410,7 @@ impl RiverNetwork {
         seed: u64,
         excluded: &[bool],
         inherited_sources: &[Vec2],
-        lake_terrain: Option<&Mesh>,
+        lake_terrain: Option<(&Mesh, &[bool])>,
     ) -> Self {
         debug_assert_eq!(ocean.len(), mesh.vertices.len());
         let perimeter = mesh.perimeter_mask();
@@ -431,8 +431,16 @@ impl RiverNetwork {
         let (mut rivers, mut join_vertices) =
             tracing::trace_drainage(mesh, &drainage, &flow, &catchment_areas, &sources, &ocean);
         let mut lakes = lakes::Lakes::default();
-        if let Some(terrain) = lake_terrain {
-            let proposed = lakes::detect(terrain, adjacency, &rivers, &ocean, excluded, &perimeter);
+        if let Some((terrain, lake_excluded)) = lake_terrain {
+            let proposed = lakes::detect(
+                terrain,
+                adjacency,
+                &rivers,
+                &ocean,
+                excluded,
+                lake_excluded,
+                &perimeter,
+            );
             if !proposed.lakes.is_empty()
                 && let Some(connected) =
                     lake_routes::connect(terrain, adjacency, &drainage, &ocean, &proposed)

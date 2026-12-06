@@ -176,8 +176,7 @@ impl<'a> Surface<'a> {
         let stone = indices.map(|i| environment[i].y - 0.55);
         let rock = indices.map(|i| (material[i].x - 0.93).min(0.20 - material[i].y));
         let paint = terrain.footpaths.as_ref();
-        let footpath =
-            indices.map(|i| f32::from(paint.is_some_and(|paint| paint.contains_vertex(i))) - 0.35);
+        let footpath = indices.map(|i| paint.map_or(0., |paint| paint.vertex_weight(i)) - 0.35);
         [wet, river_bed, forest, stone, rock, footpath]
             .into_iter()
             .any(|margins| intersects_marked_triangle(quad, points, margins))
@@ -236,12 +235,11 @@ impl<'a> Surface<'a> {
                 vertices.map(|vertex| MIN_PROP_HEIGHT_METRES - vertex.z * ISLAND_WORLD_METRES);
             let bed = indices.map(|i| self.island.material.values[i].z - 0.35);
             let path = indices.map(|i| {
-                f32::from(
-                    terrain
-                        .footpaths
-                        .as_ref()
-                        .is_some_and(|paint| paint.contains_vertex(i)),
-                ) - 0.35
+                terrain
+                    .footpaths
+                    .as_ref()
+                    .map_or(0., |paint| paint.vertex_weight(i))
+                    - 0.35
             });
             if normal.z.abs() < MIN_PROP_UP
                 || intersects_marked_triangle(quad, points, submerged)

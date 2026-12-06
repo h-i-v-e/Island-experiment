@@ -33,12 +33,13 @@ namespace Motu.Islands
         public int TopCoastRow => ArchipelagoRadius;
         public int BottomCoastRow => -ArchipelagoRadius;
         public Vector2Int StartingCell => new Vector2Int(0, BottomCoastRow + 1);
+        public Vector2Int StartingHarbourCell => new Vector2Int(StartingCell.x, BottomCoastRow);
         public Vector3 StartingPosition(float y = 0f) => IslandWorldManager.CellCentre(StartingCell, y);
 
         public float GetSunLatitudeDegrees(float worldZ)
         {
             var radiusMetres = ArchipelagoRadius * IslandWorldManager.IslandSizeMetres;
-            return Mathf.Lerp(0f, 80f, Mathf.InverseLerp(-radiusMetres, radiusMetres, worldZ));
+            return Mathf.Lerp(-45f, 80f, Mathf.InverseLerp(-radiusMetres, radiusMetres, worldZ));
         }
 
         [Tooltip("Coherent world-grid frequency used for island existence and height.")]
@@ -136,7 +137,6 @@ namespace Motu.Islands
             if (y < BottomCoastRow || y > TopCoastRow) return false;
             if (y == BottomCoastRow || y == TopCoastRow) return true;
             var x = CanonicalX(islandGridPosition.x);
-            if (x == 0 && y == StartingCell.y) return false;
             var sample = PeriodicNoise(x, y, noiseScaleCoarse, (uint)seed) * 0.25f +
                 PeriodicNoise(x, y, noiseScaleFine, unchecked((uint)seed * 3u)) * 0.75f;
             return sample >= islandThreshold;
@@ -191,7 +191,8 @@ namespace Motu.Islands
                 reedSettings, fernSettings, renderingSettings, new IslandDebugSettings(),
                 caveSettings, navigationSettings, coastalTowns);
             return IslandGenerationRequest.FromOwnedProfile(coastSeed, cell, profile,
-                CreateIslandMaterialColours(random), coastalInlandSouth: inlandSouth);
+                CreateIslandMaterialColours(random), coastalInlandSouth: inlandSouth,
+                startingHarbour: cell == StartingHarbourCell);
         }
 
         private int CanonicalX(int x)

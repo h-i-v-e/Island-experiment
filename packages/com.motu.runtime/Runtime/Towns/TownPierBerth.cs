@@ -5,12 +5,14 @@ namespace Motu.Towns
     /// <summary>Surveyed arrival and docking points for a capital pier.</summary>
     public sealed class TownPierBerth : MonoBehaviour
     {
-        [SerializeField] private string pierId;
+        [SerializeField] private string pierId, settlementName;
         [SerializeField] private Vector3 berth, approach, heading, landhead, deckEnd, walkway;
         [SerializeField] private float minimumDepth, length, width;
         [SerializeField] private bool accessConnected;
 
         public string PierId => pierId;
+        /// <summary>Generated name of the settlement served by this pier, when one exists.</summary>
+        public string SettlementName => settlementName;
         /// <summary>Centre of the moored hull at mean sea level, in world space.</summary>
         public Vector3 Position => transform.TransformPoint(berth);
         /// <summary>Centre of the offshore turning area at mean sea level, in world space.</summary>
@@ -30,6 +32,7 @@ namespace Motu.Towns
         internal void Configure(TownCapitalPier pier, Vector3 origin)
         {
             pierId = pier.id;
+            settlementName = pier.settlement?.name;
             berth = TownRenderer.Vector(pier.berth.position) - origin;
             approach = TownRenderer.Vector(pier.berth.approach) - origin;
             heading = TownRenderer.HorizontalDirection(pier.berth.heading);

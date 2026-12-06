@@ -37,6 +37,11 @@ namespace Motu.Towns
             public float[] mouth;
         }
 
+        [Serializable] private sealed class CoastalPierRequest : PierRequest
+        {
+            public bool harbour;
+        }
+
         [Serializable] private sealed class CapitalPierReport
         {
             public TownCapitalPier pier;
@@ -63,7 +68,12 @@ namespace Motu.Towns
                 if (report == IntPtr.Zero) throw Error("Paved capital pier export", GetLastCoastalTownError());
                 ReadCapitalPier(town, report);
             }
-            if (town.pier != null) return;
+            if (town.pier != null)
+            {
+                town.pier.settlement = Array.Find(town.settlements ?? Array.Empty<TownSettlement>(),
+                    settlement => settlement?.kind == "capital");
+                return;
+            }
             town.pier_layout_json = null;
             PrepareSettlementPier(town,
                 settlement => PrepareSettlementPierReport(island, town, settlement, seed),
@@ -90,7 +100,10 @@ namespace Motu.Towns
                 var report = prepare(settlement);
                 if (report == null) return false;
                 ApplyCapitalPierReport(town, report, site);
-                return town.pier != null;
+                if (town.pier == null) return false;
+                // The same settlement receives its generated name during cart-track planning.
+                town.pier.settlement = settlement;
+                return true;
             }
         }
 
@@ -107,24 +120,34 @@ namespace Motu.Towns
             return PreparePierReport(island, town, request, PrepareCoastalCapitalPier);
         }
 
-        private static string PrepareCoastalPierReport(IntPtr island, TownPreparedData town, float[] centre, ulong seed)
+        private static string PrepareCoastalPierReport(IntPtr island, TownPreparedData town, float[] centre, ulong seed,
+            bool harbour = false)
         {
             const float midpoint = TownRenderer.NativeWorldSizeMetres * .5f;
-            var request = new PierRequest
+            var request = new CoastalPierRequest
             {
                 centre = centre ?? new[] { midpoint, midpoint },
                 blockers = town.routing_blockers ?? Array.Empty<TownTrackBlocker>(),
                 seed = seed,
+                harbour = harbour,
             };
             return PreparePierReport(island, town, request, PrepareCoastalFallbackPier);
         }
 
-        private static TownPreparedData PrepareCoastalPierWithoutTowns(IntPtr island, ulong seed)
+        private static TownPreparedData PrepareCoastalPierWithoutTowns(IntPtr island, ulong seed, bool harbour)
         {
             var town = new TownPreparedData();
-            var report = PrepareCoastalPierReport(island, town, null, seed);
-            if (report != null) ApplyCapitalPierReport(town, report, TownPierSite.Coast);
+            PrepareOpenCoastPier(island, town, seed, harbour);
             return town.pier != null ? town : null;
+        }
+
+        private static void PrepareOpenCoastPier(IntPtr island, TownPreparedData town, ulong seed, bool harbour)
+        {
+            var report = PrepareCoastalPierReport(island, town, null, seed, harbour);
+            if (report == null) return;
+            ApplyCapitalPierReport(town, report, TownPierSite.Coast, requireHarbourWall: harbour);
+            if (harbour && town.pier == null)
+                Debug.LogWarning($"Starting harbour unavailable ({town.pierDiagnostic ?? "no surveyed berth"}).");
         }
 
         private static string PreparePierReport(IntPtr island, TownPreparedData town, PierRequest request,
@@ -158,14 +181,21 @@ namespace Motu.Towns
         }
 
         internal static void ApplyCapitalPierReport(TownPreparedData town, string json,
-            TownPierSite site = TownPierSite.Capital)
+            TownPierSite site = TownPierSite.Capital, bool requireHarbourWall = false)
         {
             var plan = JsonUtility.FromJson<CapitalPierReport>(json);
             // JsonUtility can materialize a null pier and its nested clearance as empty objects.
             var pier = plan?.pier;
             town.pier = !string.IsNullOrEmpty(pier?.id) && pier.berth != null ? pier : null;
-            if (town.pier != null) town.pier.site = site;
             town.pierDiagnostic = plan?.reason;
+            if (town.pier == null) return;
+            if (requireHarbourWall && !pier.HasWall)
+            {
+                town.pier = null;
+                town.pierDiagnostic = "starting_harbour_wall_missing";
+                return;
+            }
+            pier.site = site;
         }
     }
 }

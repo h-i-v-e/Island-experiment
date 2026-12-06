@@ -173,6 +173,7 @@ namespace Motu.Streaming
         private bool meshEdgesVisible;
         internal TileGroup lod2Group;
         private GameObject riverRoot;
+        private TileGroup lakeOverviewGroup;
         private GameObject riverRockRoot;
         internal GameObject colliderRoot;
         private WaterfallMistPool waterfallMistPool;
@@ -335,6 +336,7 @@ namespace Motu.Streaming
             waterfallMistPool = mistRoot.AddComponent<WaterfallMistPool>();
             waterfallMistPool.Initialize(waterfallFeet, worldSize, showRivers);
             riverRoot.SetActive(showRivers);
+            lakeOverviewGroup = await CreateLakeOverviewAsync(cancellationToken, installationBudget);
             riverRockRoot = new GameObject("Stones and Boulders");
             riverRockRoot.transform.SetParent(transform, false);
             riverRockRoot.SetActive(showRocks);
@@ -557,9 +559,9 @@ namespace Motu.Streaming
             currentLod1 = InvalidCell;
             requestedLod2 = InvalidCell;
             requestedLod1 = InvalidCell;
-            foreach (var group in riverGroups.Values)
+            foreach (var key in riverGroups.Keys)
             {
-                group.root?.SetActive(false);
+                SetRiverGroupActive(key, false);
             }
             foreach (var group in riverRockGroups.Values)
             {
@@ -686,6 +688,8 @@ namespace Motu.Streaming
                 DestroyGroup(group);
             }
             riverGroups.Clear();
+            DestroyGroup(lakeOverviewGroup);
+            lakeOverviewGroup = null;
             foreach (var group in riverRockGroups.Values)
             {
                 DestroyGroup(group);

@@ -6,16 +6,16 @@
 
 use std::thread;
 
-use crate::{ISLAND_WORLD_METRES, Terrain};
+use crate::{ISLAND_WORLD_METRES, Terrain, Vec2};
 
 pub(crate) const SEA_MASK_DEPTH_METRES: f32 = 10.0;
 // Keep the shader decode in SeaMaskCommon.cginc in sync with this RGBA8 contract.
-const LAND_DISTANCE_RANGE_METRES: f32 = 128.0;
+pub(crate) const LAND_DISTANCE_RANGE_METRES: f32 = 128.0;
 
 /// Interleaved linear RGBA8 data. R contains the land/shallow-water wave mask,
-/// G contains distance from land normalized over 128 metres, B contains
-/// finalized river-bed and accumulated submerged river-carve coverage, and A is reserved at full
-/// strength.
+/// G contains distance from land normalized over 128 metres, B contains wave
+/// suppression from riverbeds, submerged river-carve coverage and sheltered harbours,
+/// and A is reserved at full strength.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeaMask {
     width: u32,
@@ -44,6 +44,7 @@ pub(crate) fn bake_sea_mask(
     terrain: &Terrain,
     distance_to_land: &[f32],
     wave_suppression: &[f32],
+    shelter: &(impl Fn(Vec2) -> f32 + Sync),
     width: u32,
     height: u32,
 ) -> Option<SeaMask> {
@@ -62,9 +63,12 @@ pub(crate) fn bake_sea_mask(
     let mut rgba = vec![0_u8; byte_count];
     let thread_count = mask_thread_count(pixel_count, height as usize);
     bake_with_threads(
-        terrain,
-        distance_to_land,
-        wave_suppression,
+        MaskSources {
+            terrain,
+            distance_to_land,
+            river_suppression: wave_suppression,
+            shelter,
+        },
         width,
         height,
         thread_count,
@@ -77,10 +81,16 @@ pub(crate) fn bake_sea_mask(
     })
 }
 
+#[derive(Clone, Copy)]
+struct MaskSources<'a> {
+    terrain: &'a Terrain,
+    distance_to_land: &'a [f32],
+    river_suppression: &'a [f32],
+    shelter: &'a (dyn Fn(Vec2) -> f32 + Sync),
+}
+
 fn bake_with_threads(
-    terrain: &Terrain,
-    distance_to_land: &[f32],
-    wave_suppression: &[f32],
+    sources: MaskSources<'_>,
     width: u32,
     height: u32,
     thread_count: usize,
@@ -95,29 +105,19 @@ fn bake_with_threads(
         {
             let start_y = chunk * rows_per_chunk;
             scope.spawn(move || {
-                bake_rows(
-                    terrain,
-                    distance_to_land,
-                    wave_suppression,
-                    width,
-                    height,
-                    start_y,
-                    rows,
-                );
+                bake_rows(sources, width, height, start_y, rows);
             });
         }
     });
 }
 
-fn bake_rows(
-    terrain: &Terrain,
-    distance_to_land: &[f32],
-    wave_suppression: &[f32],
-    width: u32,
-    height: u32,
-    start_y: usize,
-    rows: &mut [u8],
-) {
+fn bake_rows(sources: MaskSources<'_>, width: u32, height: u32, start_y: usize, rows: &mut [u8]) {
+    let MaskSources {
+        terrain,
+        distance_to_land,
+        river_suppression,
+        shelter,
+    } = sources;
     let width_usize = width as usize;
     for (local_y, row) in rows.chunks_exact_mut(width_usize * 4).enumerate() {
         let y = start_y + local_y;
@@ -132,7 +132,9 @@ fn bake_rows(
             }
             let land_distance = terrain.sample_vertex_scalar(distance_to_land, u, v);
             pixel[1] = quantize(land_distance_weight(land_distance));
-            pixel[2] = quantize(terrain.sample_vertex_scalar(wave_suppression, u, v));
+            let river = terrain.sample_vertex_scalar(river_suppression, u, v);
+            let basin = shelter(Vec2::new(u, v) * ISLAND_WORLD_METRES);
+            pixel[2] = quantize(river.max(basin));
         }
     }
 }
@@ -192,7 +194,8 @@ mod tests {
     fn mask_channels_have_the_exact_interleaved_contract() {
         let terrain = flat_terrain(-10.0 / ISLAND_WORLD_METRES);
         let sixty_four_metres = 64.0 / ISLAND_WORLD_METRES;
-        let mask = bake_sea_mask(&terrain, &[sixty_four_metres; 4], &[0.0; 4], 1, 1).unwrap();
+        let mask =
+            bake_sea_mask(&terrain, &[sixty_four_metres; 4], &[0.0; 4], &|_| 0., 1, 1).unwrap();
         assert_eq!(mask.width(), 1);
         assert_eq!(mask.height(), 1);
         assert_eq!(mask.rgba(), [0, 128, 0, 255]);
@@ -201,14 +204,14 @@ mod tests {
     #[test]
     fn above_sea_terrain_suppresses_land_distance() {
         let terrain = flat_terrain(0.01);
-        let mask = bake_sea_mask(&terrain, &[1.0; 4], &[1.0; 4], 1, 1).unwrap();
+        let mask = bake_sea_mask(&terrain, &[1.0; 4], &[1.0; 4], &|_| 0., 1, 1).unwrap();
         assert_eq!(mask.rgba(), [255, 0, 0, 255]);
     }
 
     #[test]
     fn submerged_river_carve_is_exported_in_blue() {
         let terrain = flat_terrain(-10.0 / ISLAND_WORLD_METRES);
-        let mask = bake_sea_mask(&terrain, &[0.0; 4], &[1.0; 4], 1, 1).unwrap();
+        let mask = bake_sea_mask(&terrain, &[0.0; 4], &[1.0; 4], &|_| 0., 1, 1).unwrap();
         assert_eq!(mask.rgba(), [0, 0, 255, 255]);
     }
 
@@ -233,28 +236,16 @@ mod tests {
     #[test]
     fn serial_and_threaded_bakes_match() {
         let terrain = flat_terrain(-2.5 / ISLAND_WORLD_METRES);
-        let distance_to_land = [0.0, 0.005, 0.01, 0.02];
-        let wave_suppression = [0.0, 0.25, 0.75, 1.0];
+        let sources = MaskSources {
+            terrain: &terrain,
+            distance_to_land: &[0.0, 0.005, 0.01, 0.02],
+            river_suppression: &[0.0, 0.25, 0.75, 1.0],
+            shelter: &|_| 0.,
+        };
         let mut serial = vec![0_u8; 128 * 128 * 4];
         let mut threaded = serial.clone();
-        bake_with_threads(
-            &terrain,
-            &distance_to_land,
-            &wave_suppression,
-            128,
-            128,
-            1,
-            &mut serial,
-        );
-        bake_with_threads(
-            &terrain,
-            &distance_to_land,
-            &wave_suppression,
-            128,
-            128,
-            4,
-            &mut threaded,
-        );
+        bake_with_threads(sources, 128, 128, 1, &mut serial);
+        bake_with_threads(sources, 128, 128, 4, &mut threaded);
         assert_eq!(serial, threaded);
     }
 }

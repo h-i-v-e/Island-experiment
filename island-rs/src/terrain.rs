@@ -52,6 +52,7 @@ mod generation;
 mod generation_method;
 #[cfg(feature = "gpu-generation")]
 mod gpu_generation;
+mod harbour;
 mod lod;
 mod material;
 pub(crate) mod road_decorations;

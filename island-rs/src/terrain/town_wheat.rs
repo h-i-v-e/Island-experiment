@@ -151,9 +151,8 @@ impl<'a> FieldSurface<'a> {
         let wet = vertices.map(|vertex| MIN_HEIGHT - vertex.z);
         let steep = cross.z != 0. && cross.z.abs() < cross.length() * MIN_UP_NORMAL;
         let footpath = self.terrain.footpaths.as_ref().map(|paint| {
-            face_indices(mesh, face).map(|index| {
-                f32::from(u8::from(paint.contains_vertex(index))) - FOOTPATH_MIN_MARKED_WEIGHT
-            })
+            face_indices(mesh, face)
+                .map(|index| paint.vertex_weight(index) - FOOTPATH_MIN_MARKED_WEIGHT)
         });
         let points = vertices.map(world_xy);
         (steep && cell.intersects_polygon(&points))

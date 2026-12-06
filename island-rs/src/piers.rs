@@ -1,9 +1,11 @@
 //! Fits piers and navigable berths to the resident coastal terrain.
 
+mod harbour;
 mod mesh;
 #[cfg(test)]
 mod planning_tests;
 
+pub(crate) use harbour::{BreakwaterPlan, HarbourPlan, find_coastal_harbour};
 pub use mesh::{PierMeshes, PierPropPoint, build_pier_meshes};
 
 use crate::{DecorationClearance, Vec2, Vec3};
@@ -90,6 +92,26 @@ pub fn survey_piers(
     shoreline_allowed: &impl Fn(Vec2) -> bool,
     limit: usize,
 ) -> Vec<PierLayout> {
+    survey_piers_where(
+        capital,
+        sea_level,
+        bounds,
+        sample,
+        shoreline_allowed,
+        limit,
+        |_| true,
+    )
+}
+
+pub(crate) fn survey_piers_where(
+    capital: Vec2,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    sample: &impl Fn(Vec2) -> Option<f32>,
+    shoreline_allowed: &impl Fn(Vec2) -> bool,
+    limit: usize,
+    accept: impl Fn(&PierLayout) -> bool,
+) -> Vec<PierLayout> {
     let [min, max] = bounds;
     if !sea_level.is_finite()
         || !min.is_finite()
@@ -134,7 +156,7 @@ pub fn survey_piers(
         {
             continue;
         }
-        if let Some(layout) = survey.fit_site(shore, shoreline_allowed) {
+        if let Some(layout) = survey.fit_site(shore, shoreline_allowed).filter(&accept) {
             layouts.push(layout);
         }
     }
@@ -151,12 +173,20 @@ pub(crate) fn find_coastal_pier<T>(
     shoreline_allowed: &impl Fn(Vec2) -> bool,
     mut build: impl FnMut(PierLayout) -> Option<T>,
 ) -> Option<T> {
-    let [min, max] = bounds;
     let survey = Survey {
         sea_level,
         bounds,
         sample,
     };
+    survey.coastal_shores(preferred_x).find_map(|shore| {
+        if !shoreline_allowed(shore) {
+            return None;
+        }
+        build(survey.fit_site(shore, shoreline_allowed)?)
+    })
+}
+
+fn coastal_eastings(preferred_x: f32, [min, max]: [Vec2; 2]) -> Vec<f32> {
     let mut eastings: Vec<_> = stations(min.x, max.x, SHORE_STEP)
         .chain(std::iter::once(preferred_x))
         .collect();
@@ -167,14 +197,7 @@ pub(crate) fn find_coastal_pier<T>(
             .then_with(|| a.total_cmp(b))
     });
     eastings.dedup();
-    eastings.into_iter().find_map(|x| {
-        // Start at the ocean end to avoid picking the shore of an inland basin.
-        let shore = survey.shore(x, min.y, max.y)?;
-        if !shoreline_allowed(shore) {
-            return None;
-        }
-        build(survey.fit_site(shore, shoreline_allowed)?)
-    })
+    eastings
 }
 
 struct Survey<'a, F> {
@@ -184,6 +207,14 @@ struct Survey<'a, F> {
 }
 
 impl<F: Fn(Vec2) -> Option<f32>> Survey<'_, F> {
+    fn coastal_shores(&self, preferred_x: f32) -> impl Iterator<Item = Vec2> {
+        let [min, max] = self.bounds;
+        // Start at the ocean end to avoid picking the shore of an inland basin.
+        coastal_eastings(preferred_x, self.bounds)
+            .into_iter()
+            .filter_map(move |x| self.shore(x, min.y, max.y))
+    }
+
     fn height(&self, point: Vec2) -> Option<f32> {
         if !inside(point, self.bounds) {
             return None;

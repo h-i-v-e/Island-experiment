@@ -499,20 +499,17 @@ namespace Motu.World
         internal static float CoastalDetailDistance(IslandGenerationSettings generation, Vector3 relative)
         {
             var size = generation.WorldSizeMetres;
-            var halfSize = size * .5f;
             // Bay relief is bounded above before the extra watershed ridge.
             // The shallow-water floor retains full fine noise; include its
             // amplitude and room for staged displacement/deposition below sea.
             var fieldBound = 1f + .30f * generation.ContinentalNoiseStrength + 2f * generation.DetailNoiseStrength
                 + Mathf.Abs(generation.LandMassOffset);
-            var maximum = generation.MaximumHeightMetres
-                + generation.CoastalSeamRidgeHeightMetres + size * .25f;
+            var maximum = IslandRuntime.HorizonSinkDepth(generation);
             var minimum = -generation.MaximumHeightMetres * fieldBound * .28f
                 - size * (Mathf.Sqrt(2f) * generation.SeabedDepthDistanceRatio + .25f);
-            var x = Mathf.Max(Mathf.Abs(relative.x) - halfSize, 0f);
-            var z = Mathf.Max(Mathf.Abs(relative.z) - halfSize, 0f);
-            var y = relative.y < minimum ? minimum - relative.y : Mathf.Max(relative.y - maximum, 0f);
-            return Mathf.Sqrt(x * x + y * y + z * z);
+            var outside = IslandRuntime.OffsetOutsideCoastalSection(relative);
+            outside.y = relative.y < minimum ? minimum - relative.y : Mathf.Max(relative.y - maximum, 0f);
+            return outside.magnitude;
         }
 
         private bool WantsDetailedIsland(IslandRuntimeEntry entry) =>
@@ -526,6 +523,16 @@ namespace Motu.World
         private bool NeedsGeneration(IslandRuntimeEntry entry) => entry.Horizon == null
             || (WantsDetailedIsland(entry) && (entry.Generator == null || !entry.Generator.HasRuntime));
 
+        private bool IsBeyondCoastalHorizon(IslandRuntimeEntry entry, Vector3 viewer)
+        {
+            if (entry.GenerationRequest.Generation.TerrainShape != IslandTerrainShape.CoastalStrip) return false;
+            var centre = CellCentre(entry.Descriptor.WorldCell);
+            var distance = Lod3DistanceMetres + IslandRuntime.Lod3SubmersionRangeMetres;
+            var distanceSquared = distance * distance;
+            return IslandRuntime.OffsetOutsideCoastalSection(viewer - centre).sqrMagnitude >= distanceSquared
+                && IslandRuntime.OffsetOutsideCoastalSection(projectedGenerationPosition - centre).sqrMagnitude >= distanceSquared;
+        }
+
         private void UpdateResidencyAndFocus(Vector3 worldPosition)
         {
             var updateTownLods = townLods.BeginUpdate();
@@ -537,7 +544,7 @@ namespace Motu.World
                     entry.Descriptor) > EffectiveUnloadRadius()
                     && DistanceFromIslandEdge(DistanceToDescriptor(entry.Descriptor, projectedGenerationPosition),
                         entry.Descriptor) > EffectiveUnloadRadius();
-                if (beyondRetention && !entry.Generating)
+                if (!entry.Generating && (beyondRetention || IsBeyondCoastalHorizon(entry, worldPosition)))
                 {
                     if (focusedIsland == generator) focusedIsland = null;
                     generator?.Clear();
@@ -555,7 +562,9 @@ namespace Motu.World
                     else
                     {
                         generator.Runtime.SetViewPosition(worldPosition);
-                        if (updateTownLods) townLods.Consider(generator.Runtime.Town, worldPosition);
+                        var town = generator.Runtime.Town;
+                        if (updateTownLods && town != null && town.isActiveAndEnabled)
+                            townLods.Consider(town, worldPosition);
                         // An adjacent island can already be visible before the
                         // viewer crosses its grid boundary. Start its bounded
                         // terrain/collision neighborhood at that approach too.
@@ -585,8 +594,8 @@ namespace Motu.World
             try
             {
                 var horizon = root.AddComponent<IslandHorizonRenderer>();
-                horizon.Initialize(mesh, entry.GenerationRequest.Generation.MaximumHeightMetres,
-                    entry.GenerationRequest.Generation.TerrainShape);
+                var generation = entry.GenerationRequest.Generation;
+                horizon.Initialize(mesh, IslandRuntime.HorizonSinkDepth(generation), generation.TerrainShape);
                 horizon.SetViewPosition(lastQueryPosition, true, Lod3DistanceMetres);
                 if (entry.Horizon != null) entry.Horizon.gameObject.SetActive(false);
                 DestroyHorizon(entry);

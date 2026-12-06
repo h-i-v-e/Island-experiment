@@ -272,7 +272,7 @@ impl DetailMapBaker<'_> {
                     self.target,
                     self.target_index,
                     point,
-                    self.surface.high_detail.road_precision_at(point),
+                    self.surface.high_detail.surface_precision_at(point),
                 );
                 *sample = SurfaceSample {
                     position: Vec3::new(u, v, elevation),

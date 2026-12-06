@@ -367,13 +367,21 @@ impl CoastalStripField {
         excluded
     }
 
-    pub fn final_river_exclusions(self, mesh: &Mesh, adjacency: &super::Adjacency) -> Vec<bool> {
-        let mut excluded = self.river_exclusions(mesh, adjacency);
-        // Leave an apron for channel banks and spill lakes below the cliff.
-        for (point, excluded) in mesh.vertices.iter().zip(&mut excluded) {
-            *excluded |= point.y >= INLAND_RIVER_LIMIT;
-        }
-        excluded
+    pub fn final_water_exclusions(
+        self,
+        mesh: &Mesh,
+        adjacency: &super::Adjacency,
+    ) -> (Vec<bool>, Vec<bool>) {
+        let lake_excluded = self.river_exclusions(mesh, adjacency);
+        // Keep river channels below the inland apron. Standing water can
+        // reach its natural shore there without carving a channel.
+        let channel_excluded = mesh
+            .vertices
+            .iter()
+            .zip(&lake_excluded)
+            .map(|(point, &excluded)| excluded || point.y >= INLAND_RIVER_LIMIT)
+            .collect();
+        (channel_excluded, lake_excluded)
     }
 
     pub fn is_pinned(point: Vec3) -> bool {

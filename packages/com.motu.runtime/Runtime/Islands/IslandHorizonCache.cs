@@ -19,9 +19,11 @@ namespace Motu.Islands
         internal static string PathFor(string snapshotPath) => string.IsNullOrEmpty(snapshotPath)
             ? null : Path.ChangeExtension(snapshotPath, Extension);
 
-        internal static string TownRoadPathFor(string snapshotPath, string townRecipe, ulong townSeed, string villageRecipe = null)
+        internal static string TownRoadPathFor(string snapshotPath, string townRecipe, ulong townSeed,
+            string villageRecipe = null, bool startingHarbour = false)
         {
-            if (string.IsNullOrEmpty(snapshotPath) || string.IsNullOrEmpty(townRecipe)) return null;
+            if (string.IsNullOrEmpty(snapshotPath) || (!startingHarbour && string.IsNullOrEmpty(townRecipe)))
+                return null;
             using var bytes = new MemoryStream();
             using (var writer = new BinaryWriter(bytes, Encoding.UTF8, true))
             {
@@ -29,8 +31,9 @@ namespace Motu.Islands
                 writer.Write(TownRoadRevision);
                 writer.Write(Path.GetFileNameWithoutExtension(snapshotPath));
                 writer.Write(townSeed);
-                writer.Write(townRecipe);
+                writer.Write(townRecipe ?? string.Empty);
                 writer.Write(villageRecipe ?? string.Empty);
+                if (startingHarbour) writer.Write(startingHarbour);
             }
             using var sha = SHA256.Create();
             var key = BitConverter.ToString(sha.ComputeHash(bytes.ToArray())).Replace("-", "").ToLowerInvariant();
