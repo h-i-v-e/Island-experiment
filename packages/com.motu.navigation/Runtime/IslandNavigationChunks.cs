@@ -22,20 +22,20 @@ namespace Motu.Navigation
             internal Vector2Int key;
             internal Bounds bounds;
             internal readonly List<MeshPart> parts = new List<MeshPart>();
-            internal bool hasGround;
+            internal bool hasGround, hasTownSupports;
         }
         internal readonly List<Chunk> chunks = new List<Chunk>();
         internal int sourceTriangles;
 
         internal static IslandNavigationChunks Prepare(IslandPreparedMesh terrain, IslandPreparedCaves caves,
             float size, float padding, float minimumHeight, bool excludeRiverBeds, CancellationToken cancellation,
-            IslandPreparedMesh[] townWalkways = null)
+            IslandPreparedMesh[] townWalkways = null, IslandPreparedMesh townSupports = null)
         {
             var result = new IslandNavigationChunks();
             var cells = new Dictionary<Vector2Int, Chunk>();
             var minimumY = float.PositiveInfinity;
             var maximumY = float.NegativeInfinity;
-            void Add(IslandPreparedMesh mesh, bool exclude)
+            void Add(IslandPreparedMesh mesh, bool exclude, bool fittedSupports = false)
             {
                 if (mesh == null) return;
                 result.sourceTriangles += mesh.triangles.Length / 3;
@@ -74,8 +74,10 @@ namespace Motu.Navigation
                             var lower = chunk.bounds.min; var upper = chunk.bounds.max;
                             lower.y = Mathf.Min(lower.y, min.y - 2f); upper.y = Mathf.Max(upper.y, max.y + 2f);
                             chunk.bounds.SetMinMax(lower, upper);
-                            chunk.hasGround |= max.y >= minimumHeight && max.x >= x * size && min.x < (x + 1) * size
+                            var touchesChunk = max.x >= x * size && min.x < (x + 1) * size
                                 && max.z >= z * size && min.z < (z + 1) * size;
+                            chunk.hasGround |= touchesChunk && max.y >= minimumHeight;
+                            chunk.hasTownSupports |= touchesChunk && fittedSupports;
                             if (!parts.TryGetValue(key, out var part))
                             {
                                 part = new MeshPart { mesh = mesh, excludeRiverBeds = exclude };
@@ -88,6 +90,7 @@ namespace Motu.Navigation
             Add(terrain, excludeRiverBeds);
             if (townWalkways != null)
                 foreach (var walkway in townWalkways) Add(walkway, false);
+            Add(townSupports, false, fittedSupports: true);
             if (caves != null)
                 foreach (var cave in caves.caves)
                     foreach (var mesh in cave.chunks) Add(mesh, false);

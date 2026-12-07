@@ -168,6 +168,7 @@ namespace Motu.Towns
         {
             var prototypes = new GameObject[data.prototypes.Length];
             var prototypeBounds = new Bounds[prototypes.Length];
+            var navigationPrototypes = new TownNavigationPrototype[prototypes.Length];
             Material churchStone = null;
             SharedPrototypes = prototypes;
             for (var index = 0; index < prototypes.Length; index++)
@@ -189,6 +190,9 @@ namespace Motu.Towns
                 var position = Position(instance.position, NativeWorldSizeMetres);
                 building.transform.localPosition = grouped ? position - parent.localPosition : position;
                 building.transform.localRotation = Quaternion.Euler(0f, -instance.yaw_radians * Mathf.Rad2Deg, 0f);
+                var navigationPrototype = navigationPrototypes[instance.prototype_index] ??=
+                    TownNavigationPrototype.From(data.prototypes[instance.prototype_index]);
+                navigationBuildings.Add(new TownNavigationBuilding(navigationPrototype, building.transform));
                 var decorations = building.GetComponent<TownDecorationAnchors>();
                 decorations?.ConfigurePlaced(decorationCatalogue, data.seed, building.name,
                     Vector(instance.position), useBuildingLodBudget);
@@ -233,7 +237,8 @@ namespace Motu.Towns
                 }
                 var support = AddMesh(transform, mesh, supportMaterial, mesh.name);
                 support.transform.localPosition = new Vector3(-NativeWorldSizeMetres * 0.5f, 0f, -NativeWorldSizeMetres * 0.5f);
-                support.AddComponent<MeshCollider>().sharedMesh = mesh;
+                NavigationSupports = support.AddComponent<MeshCollider>();
+                NavigationSupports.sharedMesh = mesh;
             }
         }
 

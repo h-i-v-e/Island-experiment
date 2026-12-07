@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using Motu.Interop;
 using Motu.Islands;
 using Motu.Settings;
+using Motu.Towns;
 using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.Profiling;
@@ -21,10 +22,11 @@ namespace Motu.Navigation
         public float radius, height, voxelSize;
         public int tileSize, chunkCount, completedChunks, peakChunkTriangles, peakChunkSources, maximumBuildWorkers;
         public float chunkSize;
-        public int seamLinks;
+        public int seamLinks, buildingPrototypes, buildingInstances, buildingLinks, fittedStairChunks;
         public long peakChunkSourceMeshBytes;
         public bool heightMesh, cancelled;
         public double sourceUploadMilliseconds, bakeMilliseconds, totalBuildMilliseconds, seamMilliseconds, registrationMilliseconds;
+        public double buildingMilliseconds;
         public long sourceMeshBufferBytes, navMeshReportedBytes;
         public long processResidentBaselineBytes, sampledProcessResidentPeakBytes;
         public bool processResidentMemoryAvailable;
@@ -47,6 +49,8 @@ namespace Motu.Navigation
         private static readonly Dictionary<Vector4, AgentType> AgentTypes = new Dictionary<Vector4, AgentType>();
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private IslandNavigationSources sources;
+        private TownRenderer town;
+        private IslandBuildingNavigation buildings;
         private NavMeshData data;
         private sealed class ChunkData
         {
@@ -230,13 +234,20 @@ namespace Motu.Navigation
                 Report.chunkSize = chunkWidth;
                 Report.maximumBuildWorkers = (int)build.maxJobWorkers;
                 // Collect static town geometry in the same local space as the terrain.
-                var town = GetComponentInParent<IslandRuntime>(true)?.Town;
+                town = GetComponentInParent<IslandRuntime>(true)?.Town;
                 var townWalkways = town?.CopyTownNavigationMeshes(transform);
+                var townSupports = town?.CopyTownNavigationSupports(transform);
+                if (town != null && town.NavigationBuildings.Count != 0)
+                    buildings = new IslandBuildingNavigation(town, transform);
                 var townLocalToNav = town == null ? Matrix4x4.identity
                     : transform.worldToLocalMatrix * town.transform.localToWorldMatrix;
                 var roadsideBoundaries = town?.RoadsideBoundaryNavigation;
-                var partition = await Task.Run(() => IslandNavigationChunks.Prepare(terrain, caves,
-                    chunkWidth, padding, settings.MinimumGroundHeight, settings.ExcludeRiverBeds, token, townWalkways), token);
+                var partition = await Task.Run(() =>
+                {
+                    buildings?.PrepareExteriorModifiers(townSupports, settings.MinimumGroundHeight, token);
+                    return IslandNavigationChunks.Prepare(terrain, caves, chunkWidth, padding,
+                        settings.MinimumGroundHeight, settings.ExcludeRiverBeds, token, townWalkways, townSupports);
+                }, token);
                 Report.sourceTriangles = partition.sourceTriangles;
                 Report.chunkCount = partition.chunks.Count;
                 foreach (var chunk in partition.chunks)
@@ -254,6 +265,7 @@ namespace Motu.Navigation
                     sources.AddWood(trunks, false); sources.AddWood(logs, true);
                     sources.AddBoulders(boulders);
                     sources.AddRoadsideBoundaries(roadsideBoundaries, townLocalToNav);
+                    buildings?.AddExteriorModifiers(sources);
                     sources.ExcludeSubmergedGround(settings.MinimumGroundHeight, settings.AgentRadius);
                     Report.sourceUploadMilliseconds += timer.Elapsed.TotalMilliseconds;
                     Report.sourceCount += sources.sources.Count;
@@ -265,8 +277,19 @@ namespace Motu.Navigation
                     var current = new ChunkData { data = data };
                     chunks.Add(current);
                     chunksByKey.Add(chunk.key, current);
+                    var chunkBuild = build;
+                    if (chunk.hasTownSupports && build.voxelSize > .10f)
+                    {
+                        // Preserve the chunk grid while resolving the narrow
+                        // rotated landings that disappear at the island voxel size.
+                        chunkBuild.voxelSize *= .5f;
+                        // Above 128, keep the tile size so each original tile
+                        // splits at its midpoint within the 256-voxel cap.
+                        if (chunkBuild.tileSize <= 128) chunkBuild.tileSize *= 2;
+                        Report.fittedStairChunks++;
+                    }
                     timer.Restart();
-                    operation = NavMeshBuilder.UpdateNavMeshDataAsync(data, build, sources.sources, chunk.bounds);
+                    operation = NavMeshBuilder.UpdateNavMeshDataAsync(data, chunkBuild, sources.sources, chunk.bounds);
                     while (!operation.isDone)
                     {
                         SampleMemory(process);
@@ -288,6 +311,9 @@ namespace Motu.Navigation
                     // Let deferred mesh destruction finish before the next upload.
                     await Task.Yield();
                 }
+                if (buildings != null)
+                    await buildings.BuildAsync(build, chunkWidth,
+                        key => chunksByKey.TryGetValue(key, out var chunk) ? chunk.data : null, Report, token);
                 token.ThrowIfCancellationRequested();
                 IsReady = true;
                 var registrationTimer = Stopwatch.StartNew();
@@ -408,18 +434,24 @@ namespace Motu.Navigation
         private void UpdateRegistration()
         {
             var wanted = !disposed && IsReady && registerWhenReady && isActiveAndEnabled;
-            if (!wanted) RemoveRegistration();
-            if (wanted)
-                foreach (var chunk in chunks)
-                    if (!chunk.instance.valid)
-                        chunk.instance = NavMesh.AddNavMeshData(chunk.data, transform.position, transform.rotation);
-            if (wanted && linkInstances.Count == 0)
+            if (!wanted)
+            {
+                RemoveRegistration();
+                return;
+            }
+            foreach (var chunk in chunks)
+                if (!chunk.instance.valid)
+                    chunk.instance = NavMesh.AddNavMeshData(chunk.data, transform.position, transform.rotation);
+            if (linkInstances.Count == 0)
                 foreach (var link in seamLinks)
                     linkInstances.Add(NavMesh.AddLink(link, transform.position, transform.rotation));
+            if (town != null && town.isActiveAndEnabled) buildings?.Register(transform);
+            else buildings?.Unregister();
         }
 
         private void RemoveRegistration()
         {
+            buildings?.Unregister();
             foreach (var link in linkInstances) if (NavMesh.IsLinkValid(link)) NavMesh.RemoveLink(link);
             linkInstances.Clear();
             foreach (var chunk in chunks)
@@ -456,6 +488,8 @@ namespace Motu.Navigation
             RemoveRegistration();
             foreach (var chunk in chunks) DestroyUnityObject(chunk.data);
             chunks.Clear(); chunksByKey.Clear(); seamLinks.Clear(); data = null;
+            buildings?.Dispose(); buildings = null;
+            town = null;
             if (ownsAgentType)
             {
                 var type = AgentTypes[agentKey];

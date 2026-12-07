@@ -24,6 +24,22 @@ namespace Motu.Towns
         private static Collider[] hits = new Collider[32];
         private static readonly List<TownDoor> nearby = new List<TownDoor>(8);
 
+        public static bool CrossesExteriorThreshold(PhysicsScene scene, Vector3 start, Vector3 end)
+        {
+            var centre = (start + end) * .5f + Vector3.up * .75f;
+            float radius = Vector3.Distance(start, end) * .5f + 1.2f;
+            int count = CollectNearby(scene, centre, radius);
+            bool crosses = false;
+            for (int i = 0; i < count; i++)
+            {
+                var hit = hits[i];
+                hits[i] = null;
+                if (!crosses && hit.TryGetComponent<TownDoor>(out var leaf) && leaf.isActiveAndEnabled)
+                    crosses = leaf.CrossesExteriorThreshold(start, end);
+            }
+            return crosses;
+        }
+
         public void Update(CharacterController actor)
         {
             if (actor == null || !actor.enabled || !actor.gameObject.activeInHierarchy)
@@ -67,12 +83,7 @@ namespace Motu.Towns
             // An open door's physical leaf can sit away from its sill. Include the hinge in the
             // broad phase, then use the actual closed threshold to decide who may pass.
             var centre = feet + Vector3.up * .75f;
-            int count = scene.OverlapSphere(centre, 3f, hits, Physics.AllLayers, QueryTriggerInteraction.Ignore);
-            while (count == hits.Length)
-            {
-                Array.Resize(ref hits, hits.Length * 2);
-                count = scene.OverlapSphere(centre, 3f, hits, Physics.AllLayers, QueryTriggerInteraction.Ignore);
-            }
+            int count = CollectNearby(scene, centre, 3f);
             for (int i = 0; i < count; i++)
             {
                 var hit = hits[i];
@@ -88,6 +99,17 @@ namespace Motu.Towns
                 door.Enter(this);
             }
             nearby.Clear();
+        }
+
+        private static int CollectNearby(PhysicsScene scene, Vector3 centre, float radius)
+        {
+            int count = scene.OverlapSphere(centre, radius, hits, Physics.AllLayers, QueryTriggerInteraction.Ignore);
+            while (count == hits.Length)
+            {
+                Array.Resize(ref hits, hits.Length * 2);
+                count = scene.OverlapSphere(centre, radius, hits, Physics.AllLayers, QueryTriggerInteraction.Ignore);
+            }
+            return count;
         }
 
         public void Clear()

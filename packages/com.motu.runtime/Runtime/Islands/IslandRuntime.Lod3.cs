@@ -127,7 +127,6 @@ namespace Motu.Islands
         private void ApplyLodVisibility()
         {
             TerrainStreamer?.RefreshPinnedColliders();
-            RefreshNavigationRegistration();
             var far = beyondLod3Distance || State == IslandRuntimeState.Dormant;
             // Cancel pending tile transitions before deactivating their coroutine owner.
             if (far && TerrainStreamer != null && TerrainStreamer.gameObject.activeSelf)
@@ -136,6 +135,7 @@ namespace Motu.Islands
             Caves?.gameObject.SetActive(!far);
             if (lod3CoastalStrip) Town?.gameObject.SetActive(!far);
             else Town?.SetRoadVisibility(!far);
+            RefreshNavigationRegistration();
             lod3Object?.SetActive(far && !lod3CoastSubmerged);
         }
 

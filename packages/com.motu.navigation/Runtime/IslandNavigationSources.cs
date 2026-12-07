@@ -29,7 +29,7 @@ namespace Motu.Navigation
             selection = expanded;
         }
 
-        private void AddModifier(NavMeshBuildSource source)
+        internal void AddModifier(NavMeshBuildSource source)
         {
             if (selection.HasValue)
             {

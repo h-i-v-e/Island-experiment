@@ -141,6 +141,37 @@ namespace Motu.Towns
 
         private bool NearLeaf(Vector3 feet, bool holding)
         {
+            if (!TryGetClosedFrame(out var frame, out var box)) return false;
+            var local = frame.inverse.MultiplyPoint3x4(feet);
+            float height = Mathf.Abs(local.y - box.min.y) * frame.MultiplyVector(Vector3.up).magnitude;
+            float side = (Mathf.Abs(local.x - box.center.x) - box.extents.x) * frame.MultiplyVector(Vector3.right).magnitude;
+            float depth = (Mathf.Abs(local.z - box.center.z) - box.extents.z) * frame.MultiplyVector(Vector3.forward).magnitude;
+            return height <= (holding ? 1.05f : .80f)
+                && side <= (holding ? .70f : .40f)
+                && depth <= (holding ? 2.15f : 1.65f);
+        }
+
+        internal bool CrossesExteriorThreshold(Vector3 start, Vector3 end)
+        {
+            if (!exterior || !TryGetClosedFrame(out var frame, out var box)) return false;
+            var worldToFrame = frame.inverse;
+            var from = worldToFrame.MultiplyPoint3x4(start);
+            var to = worldToFrame.MultiplyPoint3x4(end);
+            float fromDepth = from.z - box.center.z;
+            float toDepth = to.z - box.center.z;
+            if (Mathf.Abs(fromDepth - toDepth) < .001f || fromDepth * toDepth > 0f) return false;
+            var crossing = Vector3.Lerp(from, to, fromDepth / (fromDepth - toDepth));
+            float widthError = (Mathf.Abs(crossing.x - box.center.x) - box.extents.x)
+                * frame.MultiplyVector(Vector3.right).magnitude;
+            float heightError = Mathf.Abs(crossing.y - box.min.y) * frame.MultiplyVector(Vector3.up).magnitude;
+            // Paired leaves have a small seam between their closed collision boxes.
+            return widthError <= .05f && heightError <= .4f;
+        }
+
+        private bool TryGetClosedFrame(out Matrix4x4 frame, out Bounds box)
+        {
+            frame = default;
+            box = default;
             if (!leafBounds.HasValue)
             {
                 var sections = GetComponents<BoxCollider>();
@@ -151,17 +182,11 @@ namespace Motu.Towns
                 leafBounds = bounds;
             }
 
-            // Measure from the closed frame while the leaf swings and the building or ship moves.
-            var frame = Matrix4x4.TRS(transform.localPosition, Quaternion.Euler(0f, closedDegrees, 0f), transform.localScale);
+            // The threshold stays in the closed frame as the leaf rotates.
+            frame = Matrix4x4.TRS(transform.localPosition, Quaternion.Euler(0f, closedDegrees, 0f), transform.localScale);
             if (transform.parent != null) frame = transform.parent.localToWorldMatrix * frame;
-            var local = frame.inverse.MultiplyPoint3x4(feet);
-            var box = leafBounds.Value;
-            float height = Mathf.Abs(local.y - box.min.y) * frame.MultiplyVector(Vector3.up).magnitude;
-            float side = (Mathf.Abs(local.x - box.center.x) - box.extents.x) * frame.MultiplyVector(Vector3.right).magnitude;
-            float depth = (Mathf.Abs(local.z - box.center.z) - box.extents.z) * frame.MultiplyVector(Vector3.forward).magnitude;
-            return height <= (holding ? 1.05f : .80f)
-                && side <= (holding ? .70f : .40f)
-                && depth <= (holding ? 2.15f : 1.65f);
+            box = leafBounds.Value;
+            return true;
         }
 
         internal void Enter(TownDoorProximity actor)
