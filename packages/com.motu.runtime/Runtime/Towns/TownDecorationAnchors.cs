@@ -65,6 +65,20 @@ namespace Motu.Towns
 
         public IReadOnlyList<TownDecorationAnchor> Anchors => anchors;
 
+        internal string PlacedShopTheme
+        {
+            get
+            {
+                if (theme == null) return null;
+                foreach (var anchor in anchors)
+                {
+                    if (anchor.Label is not ("floor.shop-counter" or "floor.shop-display" or "wall.sign")) continue;
+                    if (theme.FindBinding(anchor.Label)?.prefabs?.Length > 0) return theme.name;
+                }
+                return null;
+            }
+        }
+
         internal void Import(TownDecorationAnchorData[] data)
         {
             anchors = new TownDecorationAnchor[data.Length];

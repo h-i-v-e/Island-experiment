@@ -146,6 +146,7 @@ namespace Motu.Towns
         private Transform[] BuildSettlementRoots(TownSettlement[] settlements)
         {
             var roots = new Transform[settlements.Length];
+            settlementAreas = new SettlementArea[settlements.Length];
             for (var index = 0; index < roots.Length; index++)
             {
                 var settlement = settlements[index];
@@ -157,7 +158,11 @@ namespace Motu.Towns
                 if (settlement.building_count > 0)
                 {
                     SettlementCount++;
-                    if (!string.IsNullOrWhiteSpace(settlement.name)) namedSettlements.Add((settlement.name, root.transform));
+                    if (!string.IsNullOrWhiteSpace(settlement.name))
+                    {
+                        namedSettlements.Add((settlement.name, root.transform));
+                        settlementAreas[index] = new SettlementArea(settlement.name, root.transform.localPosition);
+                    }
                 }
             }
             return roots;
@@ -199,6 +204,9 @@ namespace Motu.Towns
                 if (useBuildingLodBudget)
                     buildingLods.Add(new TownBuildingLod(building.GetComponent<LODGroup>(),
                         prototypeBounds[instance.prototype_index], decorations));
+                RecordLocation(building.transform, data.prototypes[instance.prototype_index],
+                    navigationPrototype, prototypeBounds[instance.prototype_index], decorations,
+                    grouped ? instance.settlement_index : -1);
                 building.SetActive(true);
                 BuildingCount++;
 

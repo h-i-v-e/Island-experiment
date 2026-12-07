@@ -41,13 +41,15 @@ namespace Motu.Towns
         internal readonly IReadOnlyList<Bounds> Geometry;
         // The union of these prototype-local X/Z rectangles is occupied at ground level.
         internal readonly IReadOnlyList<Rect> Footprint;
+        internal readonly IReadOnlyList<Rect> GroundSlabs;
         internal readonly IReadOnlyList<TownNavigationEntrance> Entrances;
 
-        private TownNavigationPrototype(List<Bounds> geometry, List<Rect> footprint,
+        private TownNavigationPrototype(List<Bounds> geometry, List<Rect> footprint, List<Rect> slabs,
             List<TownNavigationEntrance> entrances)
         {
             Geometry = geometry.AsReadOnly();
             Footprint = footprint.AsReadOnly();
+            GroundSlabs = slabs.AsReadOnly();
             Entrances = entrances.AsReadOnly();
         }
 
@@ -56,11 +58,12 @@ namespace Motu.Towns
             var geometry = new List<Bounds>();
             var seen = new HashSet<Bounds>();
             AddGeometry(source.colliders, geometry, seen, FloorY - GroundTolerance);
-            var footprint = GroundFootprint(geometry);
+            var slabs = GroundSlabsFor(geometry);
+            var footprint = GroundFootprint(geometry, slabs);
             // Support boxes above the slab add headroom/interior stair geometry. At ground level
             // the shell already has the actual floor, including the narrower extension slabs.
             AddGeometry(source.support_colliders, geometry, seen, FloorY + GroundTolerance);
-            return new TownNavigationPrototype(geometry, footprint, CollectEntrances(source));
+            return new TownNavigationPrototype(geometry, footprint, slabs, CollectEntrances(source));
         }
 
         private static void AddGeometry(TownBox[] boxes, List<Bounds> geometry, HashSet<Bounds> seen, float minimumTop)
@@ -77,12 +80,18 @@ namespace Motu.Towns
             }
         }
 
-        private static List<Rect> GroundFootprint(List<Bounds> geometry)
+        private static List<Rect> GroundSlabsFor(List<Bounds> geometry)
         {
-            var footprint = new List<Rect>();
+            var slabs = new List<Rect>();
             foreach (var box in geometry)
                 if (box.min.y < FloorY - GroundTolerance && Mathf.Abs(box.max.y - FloorY) <= GroundTolerance)
-                    AddFootprint(footprint, box);
+                    AddFootprint(slabs, box);
+            return slabs;
+        }
+
+        private static List<Rect> GroundFootprint(List<Bounds> geometry, List<Rect> slabs)
+        {
+            var footprint = new List<Rect>(slabs);
             // Include protruding ground-level structure such as the church's buttress piers.
             foreach (var box in geometry)
                 if (box.min.y <= FloorY + GroundTolerance && box.max.y > FloorY + GroundTolerance)
