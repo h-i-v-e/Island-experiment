@@ -34,6 +34,23 @@ namespace Motu.Navigation
         public string failure;
     }
 
+    /// <summary>A point on a live building's entrance-floor navigation mesh.</summary>
+    public readonly struct TownBuildingNavigationPoint
+    {
+        public Transform Building { get; }
+        public Transform Settlement { get; }
+        public Vector3 Position { get; }
+        public TownBuildingKey Key { get; }
+
+        internal TownBuildingNavigationPoint(Transform building, Transform settlement, Vector3 position, TownBuildingKey key)
+        {
+            Building = building;
+            Settlement = settlement;
+            Position = position;
+            Key = key;
+        }
+    }
+
     [ExecuteAlways]
     public sealed class IslandNavigation : MonoBehaviour, IIslandNavigation
     {
@@ -49,6 +66,7 @@ namespace Motu.Navigation
         private static readonly Dictionary<Vector4, AgentType> AgentTypes = new Dictionary<Vector4, AgentType>();
         private readonly CancellationTokenSource lifetime = new CancellationTokenSource();
         private IslandNavigationSources sources;
+        private IslandRuntime island;
         private TownRenderer town;
         private IslandBuildingNavigation buildings;
         private NavMeshData data;
@@ -80,6 +98,57 @@ namespace Motu.Navigation
         public NavMeshData Data => chunks.Count == 0 ? null : chunks[0].data;
         public int ChunkCount => chunks.Count;
         public Task BuildCompletion { get; private set; }
+
+        /// <summary>Whether this streamed island has active town navigation for new trips.</summary>
+        public bool HasActiveTownNavigation => HasRegisteredTownNavigation && island.State == IslandRuntimeState.Active;
+
+        private bool HasResidentTown => island != null && town != null && town.isActiveAndEnabled
+            && island.State is (IslandRuntimeState.Active or IslandRuntimeState.Dormant);
+
+        private bool HasRegisteredTownNavigation => HasResidentTown && buildings != null && IsRegistered;
+
+        private NavMeshQueryFilter TownBuildingFilter => new NavMeshQueryFilter
+        {
+            agentTypeID = AgentTypeId,
+            areaMask = 1,
+        };
+
+        /// <summary>Append one verified entrance-floor point for each eligible building.</summary>
+        public void GetActiveTownBuildings(List<TownBuildingNavigationPoint> results)
+        {
+            if (results == null) throw new ArgumentNullException(nameof(results));
+            if (HasActiveTownNavigation) buildings.AddActivePoints(TownBuildingFilter, results);
+        }
+
+        /// <summary>Append eligible building points for an existing trip, including navigation retained by actor pins.</summary>
+        public void GetRegisteredTownBuildings(List<TownBuildingNavigationPoint> results)
+        {
+            if (results == null) throw new ArgumentNullException(nameof(results));
+            if (HasRegisteredTownNavigation) buildings.AddActivePoints(TownBuildingFilter, results);
+        }
+
+        /// <summary>Return the current entrance-floor point for this live building instance.</summary>
+        public bool TryGetTownBuildingPoint(Transform building, out TownBuildingNavigationPoint point)
+        {
+            point = default;
+            return HasRegisteredTownNavigation && buildings.TryGetActivePoint(building, TownBuildingFilter, out point);
+        }
+
+        /// <summary>Find the building containing the actor's feet, including floors without navigation.</summary>
+        public bool TryGetTownBuildingContaining(Vector3 feet, out Transform building)
+        {
+            building = null;
+            return HasResidentTown && (island.State == IslandRuntimeState.Active || IsRegistered)
+                && town.TryGetBuildingContaining(feet, out building, out _);
+        }
+
+        /// <summary>Find the generated building at the actor's feet, including retained inactive geometry.</summary>
+        public bool TryGetTownBuildingContaining(Vector3 feet, out Transform building, out TownBuildingKey key)
+        {
+            building = null;
+            key = default;
+            return town != null && town.TryGetBuildingContaining(feet, out building, out key, includeInactive: true);
+        }
 
         internal void StartBuild(IslandPreparedMesh terrain, IslandPreparedForestData forest,
             IslandPreparedBoulderCollider[][] boulders, IslandPreparedCaves caves,
@@ -234,7 +303,8 @@ namespace Motu.Navigation
                 Report.chunkSize = chunkWidth;
                 Report.maximumBuildWorkers = (int)build.maxJobWorkers;
                 // Collect static town geometry in the same local space as the terrain.
-                town = GetComponentInParent<IslandRuntime>(true)?.Town;
+                island = GetComponentInParent<IslandRuntime>(true);
+                town = island?.Town;
                 var townWalkways = town?.CopyTownNavigationMeshes(transform);
                 var townSupports = town?.CopyTownNavigationSupports(transform);
                 if (town != null && town.NavigationBuildings.Count != 0)
@@ -490,6 +560,7 @@ namespace Motu.Navigation
             chunks.Clear(); chunksByKey.Clear(); seamLinks.Clear(); data = null;
             buildings?.Dispose(); buildings = null;
             town = null;
+            island = null;
             if (ownsAgentType)
             {
                 var type = AgentTypes[agentKey];

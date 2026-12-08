@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Motu.Islands;
 using Motu.Rendering;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -182,8 +183,11 @@ namespace Motu.Towns
             var grouped = settlementRoots.Length > 0;
             var sawInspectionBuilding = false;
             var sawInspectionFrontage = false;
-            foreach (var instance in data.instances ?? Array.Empty<TownInstance>())
+            var islandId = GetComponentInParent<IslandRuntime>(true)?.Descriptor.IslandId;
+            var instances = data.instances ?? Array.Empty<TownInstance>();
+            for (var index = 0; index < instances.Length; index++)
             {
+                var instance = instances[index];
                 if ((uint)instance.prototype_index >= (uint)prototypes.Length)
                     throw new InvalidOperationException("The native town refers to an invalid building prototype.");
                 if (grouped && (uint)instance.settlement_index >= (uint)settlementRoots.Length)
@@ -197,7 +201,9 @@ namespace Motu.Towns
                 building.transform.localRotation = Quaternion.Euler(0f, -instance.yaw_radians * Mathf.Rad2Deg, 0f);
                 var navigationPrototype = navigationPrototypes[instance.prototype_index] ??=
                     TownNavigationPrototype.From(data.prototypes[instance.prototype_index]);
-                navigationBuildings.Add(new TownNavigationBuilding(navigationPrototype, building.transform));
+                // Native placement order and the island descriptor survive streaming rebuilds.
+                var key = islandId == null ? default : new TownBuildingKey(islandId, data.seed, index);
+                navigationBuildings.Add(new TownNavigationBuilding(navigationPrototype, building.transform, parent, key));
                 var decorations = building.GetComponent<TownDecorationAnchors>();
                 decorations?.ConfigurePlaced(decorationCatalogue, data.seed, building.name,
                     Vector(instance.position), useBuildingLodBudget);
@@ -206,7 +212,7 @@ namespace Motu.Towns
                         prototypeBounds[instance.prototype_index], decorations));
                 RecordLocation(building.transform, data.prototypes[instance.prototype_index],
                     navigationPrototype, prototypeBounds[instance.prototype_index], decorations,
-                    grouped ? instance.settlement_index : -1);
+                    grouped ? instance.settlement_index : -1, key);
                 building.SetActive(true);
                 BuildingCount++;
 

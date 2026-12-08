@@ -25,6 +25,7 @@ use crate::forest::{
 use crate::reeds::{ReedMeshTile, ReedMeshes, ReedOptions, ReedSurface, generate_reeds};
 use crate::rivers::{
     LakeWater, RiverGenerationSettings, WaterfallFoot, encode_bank_distance_preserving,
+    generate_river_rock_mesh,
 };
 
 const SEA_PROXIMITY_FULL_STRENGTH_METRES: f32 = 2.0;
@@ -41,6 +42,7 @@ pub struct Island {
     pub(super) material: TerrainMaterialField,
     pub(super) environment: TerrainEnvironmentField,
     pub(super) coarser_lods: [Mesh; 2],
+    pub(super) estuary_locks: Vec<[u32; 2]>,
     pub(super) rivers: Vec<River>,
     pub(super) harbour: Option<crate::piers::HarbourPlan>,
     pub(super) breakwater: Option<crate::piers::BreakwaterPlan>,
@@ -63,12 +65,11 @@ pub(super) struct FinalRiverGeneration {
     pub(super) lod0: Mesh,
     pub(super) material: SurfaceMaterial,
     pub(super) rivers: Vec<River>,
-    pub(super) river_mesh: Mesh,
-    lake_water: Option<LakeWater>,
+    lake_water: LakeWater,
     pub(super) river_bed: Vec<bool>,
     water_bed: Vec<bool>,
     pub(super) submerged_river_carve: Vec<f32>,
-    pub(super) river_rock_mesh: Mesh,
+    river_coverage: Vec<u8>,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
 }
 
@@ -302,7 +303,6 @@ pub(super) fn generate_final_rivers(
         let parts = network.into_parts_with_waterfall_failures(
             &mut attempt_lod0,
             &mut attempt_material,
-            seed,
             lake_shore.as_ref(),
         );
         let rejected_before = rejected_waterfall_vertices.len();
@@ -318,16 +318,156 @@ pub(super) fn generate_final_rivers(
                 lod0: attempt_lod0,
                 material: attempt_material,
                 rivers: parts.rivers,
-                river_mesh: parts.river_mesh,
                 lake_water: parts.lake_water,
                 river_bed: parts.river_bed,
                 water_bed: parts.water_bed,
                 submerged_river_carve,
-                river_rock_mesh: parts.river_rock_mesh,
+                river_coverage: parts.river_coverage,
                 waterfall_feet: parts.waterfall_feet,
             });
         }
     }
+}
+
+fn finish_river_terrain(
+    finished: &mut FinalRiverGeneration,
+    coast: Option<CoastalStripField>,
+    seabed_depth_ratio: f32,
+) -> Vec<f32> {
+    let FinalRiverGeneration {
+        lod0,
+        material,
+        river_bed,
+        water_bed,
+        submerged_river_carve,
+        ..
+    } = finished;
+    if let Some(field) = coast {
+        let splits = field.add_blend_support(lod0);
+        material.extend_after_edge_splits(&splits);
+        for split in splits {
+            let [a, b] = split.edge.map(|vertex| vertex as usize);
+            river_bed.push(river_bed[a] || river_bed[b]);
+            water_bed.push(water_bed[a] || water_bed[b]);
+            submerged_river_carve.push(
+                (submerged_river_carve[b] - submerged_river_carve[a])
+                    .mul_add(split.interpolation, submerged_river_carve[a]),
+            );
+        }
+    }
+    optimize_finished_terrain_surface(lod0, material, river_bed);
+    if let Some(field) = coast {
+        // Rivers avoid the boundary collar. Blend before measuring the
+        // shoreline so wave and shore queries use the resulting land mask.
+        field.blend_boundary_heights(lod0);
+    }
+    // Seabed deepening preserves the shoreline, so keep these distances for the sea mask.
+    let distance_to_land = measure_distance_to_land(lod0, coast);
+    {
+        let _timer = StageTimer::new("terrain.deepen_seabed");
+        if coast.is_some() {
+            let pinned: Vec<_> = lod0
+                .vertices
+                .iter()
+                .map(|&p| material.is_pinned(p))
+                .collect();
+            for (index, vertex) in lod0.vertices.iter_mut().enumerate() {
+                if !pinned[index] && vertex.z < 0.0 && distance_to_land[index].is_finite() {
+                    let weight = 1.0
+                        - super::coastal_strip::CoastalStripField::pin_weight(vertex.truncate());
+                    vertex.z -= distance_to_land[index] * seabed_depth_ratio * weight;
+                }
+            }
+        } else {
+            deepen_seabed(lod0, &distance_to_land, seabed_depth_ratio);
+        }
+    }
+    distance_to_land
+}
+
+fn measure_distance_to_land(lod0: &Mesh, coast: Option<CoastalStripField>) -> Vec<f32> {
+    let _timer = StageTimer::new("sea_mask.distance_to_land");
+    let land: Vec<_> = lod0.vertices.iter().map(|vertex| vertex.z >= 0.0).collect();
+    let mut distances = graph_distances(lod0, &lod0.adjacency(), &land);
+    if let Some(field) = coast {
+        for (distance, &position) in distances.iter_mut().zip(&lod0.vertices) {
+            if CoastalStripField::is_pinned(position) {
+                *distance = field.boundary_distance_to_land(position.truncate());
+            }
+        }
+    }
+    distances
+}
+
+fn finish_lake_banks(
+    finished: &mut FinalRiverGeneration,
+    coast: Option<CoastalStripField>,
+) -> Vec<bool> {
+    if !finished.lake_water.has_lakes() {
+        return finished.lake_water.finish_banks(
+            &mut finished.lod0,
+            &finished.rivers,
+            coast.is_some(),
+            &[],
+        );
+    }
+    let protected = coast.map_or_else(
+        || finished.lod0.perimeter_mask(),
+        |_| {
+            finished
+                .lod0
+                .vertices
+                .iter()
+                .map(|&point| {
+                    CoastalStripField::is_pinned(point)
+                        || (1.0 - point.y) * ISLAND_WORLD_METRES <= REAR_BLEND_METRES
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    finished.lake_water.finish_banks(
+        &mut finished.lod0,
+        &finished.rivers,
+        coast.is_some(),
+        &protected,
+    )
+}
+
+fn estuary_lock_keys(mesh: &Mesh, estuary: &[bool]) -> Vec<[u32; 2]> {
+    if estuary.is_empty() {
+        return Vec::new();
+    }
+    let mut locked = vec![false; mesh.vertices.len()];
+    for face in mesh.triangles.chunks_exact(3) {
+        if face.iter().any(|&index| {
+            estuary.get(index as usize) == Some(&true)
+                && mesh.vertices[index as usize].z >= -2.0 / ISLAND_WORLD_METRES
+        }) {
+            for &index in face {
+                locked[index as usize] = true;
+            }
+        }
+    }
+    let mut keys: Vec<_> = mesh
+        .vertices
+        .iter()
+        .zip(locked)
+        .filter(|&(_, lock)| lock)
+        .map(|(point, _)| point.truncate().to_array().map(f32::to_bits))
+        .collect();
+    keys.sort_unstable();
+    keys.dedup();
+    keys
+}
+
+fn regrade_estuary_outlets(terrain: &mut Mesh, estuary: &[bool], coastal_strip: bool) -> bool {
+    if !LakeWater::lower_estuary_bed(terrain, estuary) {
+        return false;
+    }
+    // River work can open the connection to sea in the finished mesh. Only
+    // replay against the original mesh if that connection exists there too.
+    let ocean = LakeWater::open_ocean(terrain, &terrain.adjacency(), coastal_strip);
+    ocean.iter().zip(estuary).all(|(&sea, &cut)| !cut || sea)
 }
 
 impl Island {
@@ -666,94 +806,78 @@ impl Island {
         let (mut lod1, material) = refine_lod1_again(&lod1, material, context, &mut scratch)?;
         let (lod0, material) = generate_broad_lod0(&lod1, material, context, &mut scratch)?;
         let (lod0, material) = generate_detail_lod0(lod0, material, context, &mut scratch)?;
+        let mut river_terrain = lod0;
+        let mut remaining_outlet_regrades = 2;
+        let mut estuary_vertices = Vec::new();
+        let (finished, distance_to_land) = loop {
+            let mut finished = generate_final_rivers(
+                seed,
+                &river_terrain,
+                &material,
+                context.river_source_rule,
+                options.river_channel_settings(),
+                context.coastal_strip,
+                &scratch.river_sources,
+            )?;
+            let mut distance_to_land = finish_river_terrain(
+                &mut finished,
+                context.coastal_strip,
+                options.seabed_depth_distance_ratio,
+            );
+            let restored_bed = LakeWater::lower_estuary_bed(&mut finished.lod0, &estuary_vertices);
+            let estuary = finish_lake_banks(&mut finished, context.coastal_strip);
+            if !estuary.is_empty() {
+                // Run the ordinary river-mouth grading against the new shoreline.
+                // The added coastal support vertices are regenerated on this pass.
+                if remaining_outlet_regrades > 0
+                    && regrade_estuary_outlets(
+                        &mut river_terrain,
+                        &estuary,
+                        context.coastal_strip.is_some(),
+                    )
+                {
+                    remaining_outlet_regrades -= 1;
+                    estuary_vertices.resize(river_terrain.vertices.len(), false);
+                    for (retained, lowered) in estuary_vertices.iter_mut().zip(estuary) {
+                        *retained |= lowered;
+                    }
+                    continue;
+                }
+                estuary_vertices.resize(finished.lod0.vertices.len(), false);
+                for (retained, lowered) in estuary_vertices.iter_mut().zip(estuary) {
+                    *retained |= lowered;
+                }
+            }
+            if restored_bed || !estuary_vertices.is_empty() {
+                distance_to_land = measure_distance_to_land(&finished.lod0, context.coastal_strip);
+                let adjacency = finished.lod0.adjacency();
+                let ocean = LakeWater::open_ocean(
+                    &finished.lod0,
+                    &adjacency,
+                    context.coastal_strip.is_some(),
+                );
+                finished.material.set_sea_proximity(sea_proximity_strengths(
+                    &finished.lod0,
+                    &adjacency,
+                    &ocean,
+                ));
+            }
+            break (finished, distance_to_land);
+        };
         let FinalRiverGeneration {
             mut lod0,
-            mut material,
+            material,
             rivers,
-            mut river_mesh,
             lake_water,
             mut river_bed,
             mut water_bed,
-            mut submerged_river_carve,
-            mut river_rock_mesh,
+            submerged_river_carve,
+            mut river_coverage,
             waterfall_feet,
-        } = generate_final_rivers(
-            seed,
-            &lod0,
-            &material,
-            context.river_source_rule,
-            options.river_channel_settings(),
-            context.coastal_strip,
-            &scratch.river_sources,
-        )?;
-        if let Some(field) = context.coastal_strip {
-            let splits = field.add_blend_support(&mut lod0);
-            material.extend_after_edge_splits(&splits);
-            for split in splits {
-                let [a, b] = split.edge.map(|vertex| vertex as usize);
-                river_bed.push(river_bed[a] || river_bed[b]);
-                water_bed.push(water_bed[a] || water_bed[b]);
-                submerged_river_carve.push(
-                    (submerged_river_carve[b] - submerged_river_carve[a])
-                        .mul_add(split.interpolation, submerged_river_carve[a]),
-                );
-            }
-        }
-        optimize_finished_terrain_surface(&mut lod0, &mut material, &river_bed);
-        if let Some(field) = context.coastal_strip {
-            // Rivers avoid the boundary collar. Blend before measuring the
-            // shoreline so wave and shore queries use the resulting land mask.
-            field.blend_boundary_heights(&mut lod0);
-        }
-        // Reuse this horizontal distance field for the sea mask. Subsequent
-        // seabed deepening preserves horizontal positions and the land mask.
-        let mut distance_to_land = {
-            let _timer = StageTimer::new("sea_mask.distance_to_land");
-            let land: Vec<bool> = lod0.vertices.iter().map(|vertex| vertex.z >= 0.0).collect();
-            graph_distances(&lod0, &lod0.adjacency(), &land)
-        };
-        if let Some(field) = context.coastal_strip {
-            for (distance, &position) in distance_to_land.iter_mut().zip(&lod0.vertices) {
-                if super::coastal_strip::CoastalStripField::is_pinned(position) {
-                    *distance = field.boundary_distance_to_land(position.truncate());
-                }
-            }
-        }
-        {
-            let _timer = StageTimer::new("terrain.deepen_seabed");
-            if context.coastal_strip.is_some() {
-                let pinned: Vec<_> = lod0
-                    .vertices
-                    .iter()
-                    .map(|&p| material.is_pinned(p))
-                    .collect();
-                for (index, vertex) in lod0.vertices.iter_mut().enumerate() {
-                    if !pinned[index] && vertex.z < 0.0 && distance_to_land[index].is_finite() {
-                        let weight = 1.0
-                            - super::coastal_strip::CoastalStripField::pin_weight(
-                                vertex.truncate(),
-                            );
-                        vertex.z -=
-                            distance_to_land[index] * options.seabed_depth_distance_ratio * weight;
-                    }
-                }
-            } else {
-                deepen_seabed(
-                    &mut lod0,
-                    &distance_to_land,
-                    options.seabed_depth_distance_ratio,
-                );
-            }
-        }
-        let (lake_mesh, lake_shore) = lake_water.map_or_else(
-            || (Mesh::default(), Vec::new()),
-            |lake_water| {
-                let (river, lake, shore) =
-                    lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed);
-                river_mesh = river;
-                (lake, shore)
-            },
-        );
+        } = finished;
+        let (mut river_mesh, lake_mesh, lake_shore) =
+            lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed);
+        let estuary_locks = estuary_lock_keys(&lod0, &estuary_vertices);
         let lod0_index = {
             let _timer = StageTimer::new("lod.simplify");
             if let Some(field) = context.coastal_strip {
@@ -764,6 +888,7 @@ impl Island {
                     field,
                     &lake_shore,
                     [&river_mesh, &lake_mesh],
+                    &estuary_locks,
                 )
             } else {
                 regenerate_lods(
@@ -772,6 +897,7 @@ impl Island {
                     &mut lod2,
                     &lake_shore,
                     [&river_mesh, &lake_mesh],
+                    &estuary_locks,
                 )
             }
         };
@@ -818,6 +944,10 @@ impl Island {
             },
         )?;
         append_lake_water(&mut river_mesh, lake_mesh);
+        // River coverage is recorded before the lake cut. Place the stones on
+        // the final terrain, shared by the rendered mesh and collision surface.
+        river_coverage.resize(terrain.vertex_count(), 0);
+        let mut river_rock_mesh = generate_river_rock_mesh(seed, terrain.mesh(), &river_coverage);
         let (mut decorations, mut settled_rocks) =
             Decorations::generate(seed, &terrain, options.terrain_size as usize * 4, method)?;
         settled_rocks.retain(|rock| {
@@ -940,6 +1070,7 @@ impl Island {
             material,
             environment,
             coarser_lods: [lod1, lod2],
+            estuary_locks,
             rivers,
             harbour: None,
             breakwater: None,
@@ -1002,8 +1133,9 @@ impl Island {
     /// Produces one unsliced LOD3 silhouette from LOD2, retaining the ocean floor cutoff.
     #[must_use]
     pub fn horizon_mesh(&self) -> Mesh {
-        let mut mesh = super::lod::simplify_horizon_mesh(&self.coarser_lods[1])
-            .clipped_above(TERRAIN_RENDER_FLOOR);
+        let mut mesh =
+            super::lod::simplify_horizon_mesh(&self.coarser_lods[1], &self.estuary_locks)
+                .clipped_above(TERRAIN_RENDER_FLOOR);
         // The horizon shader consumes positions only.
         mesh.normals.clear();
         mesh.uv.clear();

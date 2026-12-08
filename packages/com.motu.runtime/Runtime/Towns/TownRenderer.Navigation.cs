@@ -23,11 +23,16 @@ namespace Motu.Towns
     {
         internal readonly TownNavigationPrototype Prototype;
         internal readonly Transform Frame;
+        internal readonly Transform Settlement;
+        internal readonly TownBuildingKey Key;
 
-        internal TownNavigationBuilding(TownNavigationPrototype prototype, Transform frame)
+        internal TownNavigationBuilding(TownNavigationPrototype prototype, Transform frame, Transform settlement,
+            TownBuildingKey key)
         {
             Prototype = prototype;
             Frame = frame;
+            Settlement = settlement;
+            Key = key;
         }
     }
 

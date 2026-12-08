@@ -4,6 +4,7 @@ use super::{Island, c_char, c_void, coastal_bridges::MeshPayload, coastal_town::
 use crate::{
     DecorationClearance, ISLAND_WORLD_METRES, Vec2, Vec3,
     piers::{PierBerth, PierLayout, PierPropPoint},
+    roads::RoadNetwork,
     terrain::town_pier::CapitalPier,
 };
 use serde::{Deserialize, Serialize};
@@ -61,10 +62,12 @@ struct Berth<'a> {
     min_depth: f32,
     length: f32,
     width: f32,
+    #[serde(skip_serializing_if = "<[f32]>::is_empty")]
+    channel_waypoints: &'a [f32],
 }
 
-impl<'a> From<&'a PierBerth> for Berth<'a> {
-    fn from(berth: &'a PierBerth) -> Self {
+impl<'a> Berth<'a> {
+    fn new(berth: &'a PierBerth, channel_waypoints: &'a [f32]) -> Self {
         Self {
             position: &berth.position,
             approach: &berth.approach,
@@ -72,6 +75,7 @@ impl<'a> From<&'a PierBerth> for Berth<'a> {
             min_depth: berth.min_depth,
             length: berth.length,
             width: berth.width,
+            channel_waypoints,
         }
     }
 }
@@ -88,7 +92,7 @@ impl<'a> PreparedPier<'a> {
             deck_height: layout.deck_height,
             width: layout.width,
             berth_side: layout.berth_side,
-            berth: Berth::from(&layout.berth),
+            berth: Berth::new(&layout.berth, &pier.channel_waypoints),
             clearance: pier.clearance,
             access_connected: pier.access_connected,
             timber: MeshPayload::from(&meshes.timber),
@@ -130,6 +134,50 @@ pub unsafe extern "C" fn PrepareCoastalFallbackPier(
     json: *const c_char,
 ) -> *mut c_char {
     unsafe { prepare_pier(handle, json, true) }
+}
+
+/// Connect an already installed starting pier to the finished town roads.
+/// Returns 1 for a connected landing, 0 when there is no route, and -1 on error.
+///
+/// # Safety
+/// The handle must reference an exclusively borrowed island. The request is a
+/// readable NUL-terminated UTF-8 buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ConnectStartingHarbourAccess(
+    handle: *mut c_void,
+    json: *const c_char,
+) -> i32 {
+    let (Some(island), false) = (unsafe { handle.cast::<Island>().as_mut() }, json.is_null())
+    else {
+        error("starting harbour access needs a live island and a request");
+        return -1;
+    };
+    let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
+    let connect = |island: &mut Island| -> Result<bool, String> {
+        if bytes.len() > 4 * 1024 * 1024 {
+            return Err("pier access request exceeds 4 MiB".into());
+        }
+        let request: Request =
+            serde_json::from_slice(bytes).map_err(|reason| reason.to_string())?;
+        if !request.harbour || request.blockers.len() > 8192 {
+            return Err("invalid starting harbour access request".into());
+        }
+        request
+            .blockers
+            .iter()
+            .try_for_each(DecorationClearance::validate)?;
+        Ok(island.connect_starting_harbour_access(&request.blockers))
+    };
+    match connect(island) {
+        Ok(connected) => {
+            error("");
+            i32::from(connected)
+        }
+        Err(reason) => {
+            error(&reason);
+            -1
+        }
+    }
 }
 
 unsafe fn prepare_pier(handle: *mut c_void, json: *const c_char, whole_coast: bool) -> *mut c_char {
@@ -248,6 +296,75 @@ pub unsafe extern "C" fn ExportPavedCapitalPier(
         pier: pier.as_ref().map(|pier| PreparedPier::new(pier, seed)),
         reason,
     })
+}
+
+/// Installs a proposed town grade and the pier that uses it together.
+/// Returns 1 on success, -1 when the candidate cannot be built, and 0 on invalid input.
+/// Free a successful report with `FreeCoastalTownJson`.
+///
+/// # Safety
+/// The island must be exclusively borrowed; both inputs must be NUL-terminated,
+/// and the report must point to a writable output slot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CommitCoastalTownHarbour(
+    handle: *mut c_void,
+    roads_json: *const c_char,
+    layout_json: *const c_char,
+    seed: u64,
+    report: *mut *mut c_char,
+) -> i32 {
+    let Some(report) = (unsafe { report.as_mut() }) else {
+        error("town harbour requires a report output");
+        return 0;
+    };
+    *report = ptr::null_mut();
+    let (Some(island), false, false) = (
+        unsafe { handle.cast::<Island>().as_mut() },
+        roads_json.is_null(),
+        layout_json.is_null(),
+    ) else {
+        error("town harbour requires a live island, roads and a surveyed layout");
+        return 0;
+    };
+    let roads_bytes = unsafe { CStr::from_ptr(roads_json) }.to_bytes();
+    let layout_bytes = unsafe { CStr::from_ptr(layout_json) }.to_bytes();
+    if roads_bytes.len() > 16 * 1024 * 1024 || layout_bytes.len() > 64 * 1024 {
+        error("town harbour request exceeds its size limit");
+        return 0;
+    }
+    let roads = match serde_json::from_slice::<RoadNetwork>(roads_bytes) {
+        Ok(roads) => roads,
+        Err(reason) => {
+            error(&reason.to_string());
+            return 0;
+        }
+    };
+    let layout = match serde_json::from_slice::<PierLayout>(layout_bytes) {
+        Ok(layout) => layout,
+        Err(reason) => {
+            error(&reason.to_string());
+            return 0;
+        }
+    };
+    match island
+        .with_town_road_candidate(&roads, |candidate| Ok(candidate.paved_capital_pier(layout)))
+    {
+        Ok(Some(pier)) => {
+            *report = export_json(&Report {
+                pier: Some(PreparedPier::new(&pier, seed)),
+                reason: "",
+            });
+            i32::from(!report.is_null())
+        }
+        Ok(None) => {
+            error("the proposed pier and its channel do not fit the graded town");
+            -1
+        }
+        Err(reason) => {
+            error(&reason);
+            -1
+        }
+    }
 }
 
 fn export_json(value: &impl Serialize) -> *mut c_char {

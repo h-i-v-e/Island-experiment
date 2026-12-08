@@ -154,6 +154,55 @@ namespace Motu.Tests
         }
 
         [UnityTest]
+        public IEnumerator MovingRiggingDoesNotHideRainButTheCabinRoofDoes()
+        {
+            RequireUrp();
+            using var fixture = new Fixture();
+            fixture.Camera.transform.position = new Vector3(0, 12, -50);
+            var rigging = new GameObject("Overhead rigging");
+            var spar = rigging.AddComponent<BoxCollider>();
+            var cabin = new GameObject("Cabin roof");
+            var roof = cabin.AddComponent<BoxCollider>();
+            roof.enabled = false;
+            try
+            {
+                yield return null;
+                var dry = fixture.Render(0, 0, Vector3.zero);
+                rigging.transform.position = fixture.Camera.transform.position + new Vector3(2, 8, 0);
+                spar.size = new Vector3(.18f, .18f, 8);
+                Physics.SyncTransforms();
+                var exposed = fixture.Render(1, 0, Vector3.zero);
+                AssertVisible(dry, exposed, "On the exposed deck");
+
+                rigging.transform.position -= Vector3.right * 2;
+                Physics.SyncTransforms();
+                var beneathRigging = fixture.Render(1, 0, Vector3.zero);
+                Assert.That(MeanDifference(exposed, beneathRigging), Is.LessThan(1f / 255),
+                    "Narrow overhead rigging moving over the same view must not switch off the rain curtain.");
+
+                rigging.transform.rotation = Quaternion.Euler(0, 0, 80);
+                spar.size = new Vector3(8, .18f, 8);
+                Physics.SyncTransforms();
+                Assert.That(MeanDifference(exposed, fixture.Render(1, 0, Vector3.zero)), Is.LessThan(1f / 255),
+                    "Nearly vertical canvas must not shelter the camera even when every roof ray hits it.");
+
+                cabin.transform.position = fixture.Camera.transform.position + Vector3.up * 2;
+                roof.size = new Vector3(6, .18f, 8);
+                roof.enabled = true;
+                Physics.SyncTransforms();
+                var beneathRoof = fixture.Render(1, 0, Vector3.zero);
+                Assert.That(MeanDifference(dry, beneathRoof), Is.LessThan(1f / 255),
+                    "A solid cabin roof must still keep the camera dry.");
+
+                cabin.transform.position -= Vector3.right * 5;
+                Physics.SyncTransforms();
+                Assert.That(MeanDifference(exposed, fixture.Render(1, 0, Vector3.zero)), Is.LessThan(1f / 255),
+                    "Rain must be visible again on moving out from under the roof.");
+            }
+            finally { Object.DestroyImmediate(rigging); Object.DestroyImmediate(cabin); }
+        }
+
+        [UnityTest]
         public IEnumerator RainCurtainLeansDownwindAndLeansFurtherInStrongerWind()
         {
             RequireUrp();

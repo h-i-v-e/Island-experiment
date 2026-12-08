@@ -4,6 +4,30 @@ using UnityEngine;
 
 namespace Motu.Towns
 {
+    /// <summary>Identifies a generated building placement across reconstructions of its island.</summary>
+    public readonly struct TownBuildingKey : IEquatable<TownBuildingKey>
+    {
+        private readonly string islandId;
+        private readonly string townSeed;
+        private readonly int placementIndex;
+
+        public bool IsValid => islandId != null;
+
+        internal TownBuildingKey(string islandId, string townSeed, int placementIndex)
+        {
+            this.islandId = islandId;
+            this.townSeed = townSeed;
+            this.placementIndex = placementIndex;
+        }
+
+        public bool Equals(TownBuildingKey other) => islandId == other.islandId
+            && townSeed == other.townSeed && placementIndex == other.placementIndex;
+        public override bool Equals(object value) => value is TownBuildingKey other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(islandId, townSeed, placementIndex);
+        public static bool operator ==(TownBuildingKey left, TownBuildingKey right) => left.Equals(right);
+        public static bool operator !=(TownBuildingKey left, TownBuildingKey right) => !left.Equals(right);
+    }
+
     public sealed partial class TownRenderer
     {
         private SettlementArea[] settlementAreas = Array.Empty<SettlementArea>();
@@ -41,15 +65,17 @@ namespace Motu.Towns
             internal readonly IReadOnlyList<Rect> Slabs;
             internal readonly SettlementArea Settlement;
             internal readonly string Use;
+            internal readonly TownBuildingKey Key;
 
             internal LocatedBuilding(Transform frame, Bounds shell, IReadOnlyList<Rect> slabs,
-                SettlementArea settlement, string use)
+                SettlementArea settlement, string use, TownBuildingKey key)
             {
                 Frame = frame;
                 Shell = shell;
                 Slabs = slabs;
                 Settlement = settlement;
                 Use = use;
+                Key = key;
             }
 
             internal bool Contains(Vector3 position)
@@ -64,7 +90,7 @@ namespace Motu.Towns
         }
 
         private void RecordLocation(Transform frame, TownPrototype source, TownNavigationPrototype navigation,
-            Bounds shell, TownDecorationAnchors decorations, int settlementIndex)
+            Bounds shell, TownDecorationAnchors decorations, int settlementIndex, TownBuildingKey key)
         {
             var settlement = settlementIndex >= 0 ? settlementAreas[settlementIndex] : null;
             if (settlement != null)
@@ -80,7 +106,7 @@ namespace Motu.Towns
 
             if (navigation.GroundSlabs.Count != 0)
                 locatedBuildings.Add(new LocatedBuilding(frame, shell, navigation.GroundSlabs, settlement,
-                    BuildingUse(source, decorations?.PlacedShopTheme)));
+                    BuildingUse(source, decorations?.PlacedShopTheme), key));
         }
 
         /// <summary>Find the settlement and building containing a point at an actor's feet.</summary>
@@ -88,10 +114,8 @@ namespace Motu.Towns
         {
             settlementName = null;
             buildingUse = null;
-            foreach (var building in locatedBuildings)
+            if (TryFindLocatedBuilding(position, out var building))
             {
-                if (building.Frame == null || !building.Frame.gameObject.activeInHierarchy || !building.Contains(position))
-                    continue;
                 settlementName = building.Settlement?.Name;
                 buildingUse = building.Use;
                 return true;
@@ -109,6 +133,28 @@ namespace Motu.Towns
                 settlementName = area.Name;
             }
             return settlementName != null;
+        }
+
+        internal bool TryGetBuildingContaining(Vector3 feet, out Transform building, out TownBuildingKey key,
+            bool includeInactive = false)
+        {
+            var found = TryFindLocatedBuilding(feet, out var location, includeInactive);
+            building = location.Frame;
+            key = location.Key;
+            return found;
+        }
+
+        private bool TryFindLocatedBuilding(Vector3 feet, out LocatedBuilding location, bool includeInactive = false)
+        {
+            foreach (var building in locatedBuildings)
+            {
+                if (building.Frame == null || (!includeInactive && !building.Frame.gameObject.activeInHierarchy)
+                    || !building.Contains(feet)) continue;
+                location = building;
+                return true;
+            }
+            location = default;
+            return false;
         }
 
         private static string BuildingUse(TownPrototype source, string theme)

@@ -50,7 +50,7 @@ pub(super) fn water_height(
 #[derive(Clone, Copy)]
 struct Corner {
     id: u32,
-    fields: [f32; 2],
+    fields: [f32; 3],
 }
 
 pub(super) fn water_heights(
@@ -88,7 +88,21 @@ pub(super) fn build_with_heights(
     heights: &[f32],
     uv: &[Vec2],
 ) -> Mesh {
-    build_water_faces(terrain, coverage, heights, uv, &[], &[], &mut [])
+    build_water_faces(
+        terrain,
+        coverage,
+        heights,
+        uv,
+        WaterFaceMasks::default(),
+        &mut [],
+    )
+}
+
+#[derive(Default)]
+pub(super) struct WaterFaceMasks<'a> {
+    pub(super) excluded: &'a [bool],
+    pub(super) joins: &'a [bool],
+    pub(super) ocean: &'a [bool],
 }
 
 pub(super) fn build_water_faces(
@@ -96,8 +110,7 @@ pub(super) fn build_water_faces(
     coverage: &[u8],
     heights: &[f32],
     uv: &[Vec2],
-    excluded_faces: &[bool],
-    join_faces: &[bool],
+    masks: WaterFaceMasks<'_>,
     water_bed: &mut [bool],
 ) -> Mesh {
     let mut out = Mesh::default();
@@ -108,17 +121,21 @@ pub(super) fn build_water_faces(
         .zip(&terrain.vertices)
         .map(|(&water, bed)| {
             // One global snap for all incident faces prevents endpoint slivers.
-            [water - bed.z, water].map(|v| if v.abs() < 1.0e-9 { 0.0 } else { v })
+            [water - bed.z, water, bed.z].map(|v| if v.abs() < 1.0e-9 { 0.0 } else { v })
         })
         .collect();
     let mut polygon = Vec::with_capacity(6);
     let mut clipped = Vec::with_capacity(6);
     for (face_index, face) in terrain.triangles.chunks_exact(3).enumerate() {
-        if excluded_faces.get(face_index).copied().unwrap_or(false)
-            || (!join_faces.get(face_index).copied().unwrap_or(false)
+        let coast = face
+            .iter()
+            .any(|&index| masks.ocean.get(index as usize) == Some(&true));
+        if masks.excluded.get(face_index).copied().unwrap_or(false)
+            || (!masks.joins.get(face_index).copied().unwrap_or(false)
                 && face.iter().any(|&i| coverage[i as usize] == 0))
             || face.iter().all(|&i| fields[i as usize][0] <= 0.0)
             || face.iter().all(|&i| fields[i as usize][1] <= 0.0)
+            || (coast && face.iter().all(|&i| fields[i as usize][2] <= 0.0))
         {
             continue;
         }
@@ -135,7 +152,9 @@ pub(super) fn build_water_faces(
                 fields: fields[i],
             });
         }
-        for plane in 0..2 {
+        // The last plane is the final seabed, independent of the river height.
+        // It only applies where the terrain is actually connected to the sea.
+        for plane in 0..if coast { 3 } else { 2 } {
             clipped.clear();
             for i in 0..polygon.len() {
                 let a = polygon[i];
@@ -274,12 +293,48 @@ mod tests {
             &[1; 4],
             &[0.02; 4],
             &[Vec2::ZERO; 4],
-            &[],
-            &[],
+            WaterFaceMasks::default(),
             &mut bed,
         );
         assert!(!water.triangles.is_empty());
         assert_eq!(bed, [true, true, true, false]);
+    }
+
+    #[test]
+    fn estuary_river_surface_stops_at_the_seabed_contour() {
+        let terrain = Mesh {
+            vertices: vec![
+                Vec3::new(-1., 0., -0.02),
+                Vec3::new(1., 0., 0.02),
+                Vec3::new(-1., 1., -0.02),
+                Vec3::new(1., 1., 0.02),
+            ],
+            triangles: vec![0, 1, 2, 1, 3, 2],
+            ..Mesh::default()
+        };
+        let build = |ocean| {
+            build_water_faces(
+                &terrain,
+                &[1; 4],
+                &[0.05; 4],
+                &[Vec2::ZERO; 4],
+                WaterFaceMasks {
+                    ocean,
+                    ..WaterFaceMasks::default()
+                },
+                &mut [],
+            )
+        };
+        let coast = build(&[true, false, true, false]);
+        assert!(!coast.triangles.is_empty());
+        assert!(coast.vertices.iter().all(|point| point.x >= 0.0));
+        assert!(
+            coast
+                .vertices
+                .iter()
+                .any(|point| point.x == 0.0 && point.z > 0.0)
+        );
+        assert!(build(&[]).vertices.iter().any(|point| point.x < 0.0));
     }
 
     #[test]

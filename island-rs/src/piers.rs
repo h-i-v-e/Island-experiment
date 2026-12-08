@@ -1,11 +1,17 @@
 //! Fits piers and navigable berths to the resident coastal terrain.
 
+mod berth_works;
+mod channel;
 mod harbour;
 mod mesh;
 #[cfg(test)]
 mod planning_tests;
 
-pub(crate) use harbour::{BreakwaterPlan, HarbourPlan, find_coastal_harbour};
+pub(crate) use berth_works::{
+    PierBasin, PierWorks, certify_berth, find_coastal_work_pier, survey_piers_with_works,
+};
+pub(crate) use channel::{DredgedChannel, plan_channel};
+pub(crate) use harbour::{BreakwaterPlan, HarbourPlan, find_coastal_harbour_with_works};
 pub use mesh::{PierMeshes, PierPropPoint, build_pier_meshes};
 
 use crate::{DecorationClearance, Vec2, Vec3};
@@ -112,6 +118,26 @@ pub(crate) fn survey_piers_where(
     limit: usize,
     accept: impl Fn(&PierLayout) -> bool,
 ) -> Vec<PierLayout> {
+    survey_pier_landings(
+        capital,
+        sea_level,
+        bounds,
+        sample,
+        shoreline_allowed,
+        limit,
+        |survey, shore| survey.fit_site(shore, shoreline_allowed).filter(&accept),
+    )
+}
+
+fn survey_pier_landings<F: Fn(Vec2) -> Option<f32>>(
+    capital: Vec2,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    sample: &F,
+    shoreline_allowed: &impl Fn(Vec2) -> bool,
+    limit: usize,
+    mut fit: impl FnMut(&Survey<'_, F>, Vec2) -> Option<PierLayout>,
+) -> Vec<PierLayout> {
     let [min, max] = bounds;
     if !sea_level.is_finite()
         || !min.is_finite()
@@ -156,7 +182,7 @@ pub(crate) fn survey_piers_where(
         {
             continue;
         }
-        if let Some(layout) = survey.fit_site(shore, shoreline_allowed).filter(&accept) {
+        if let Some(layout) = fit(&survey, shore) {
             layouts.push(layout);
         }
     }
@@ -250,12 +276,17 @@ impl<F: Fn(Vec2) -> Option<f32>> Survey<'_, F> {
         shore: Vec2,
         shoreline_allowed: &impl Fn(Vec2) -> bool,
     ) -> Option<PierLayout> {
-        let axes = [0_f32, 12., -12., 24., -24., 36., -36.].map(|angle| {
-            let (x, y) = angle.to_radians().sin_cos();
-            Vec2::new(x, -y)
-        });
+        self.fit_site_with(shore, shoreline_allowed, true)
+    }
+
+    fn fit_site_with(
+        &self,
+        shore: Vec2,
+        shoreline_allowed: &impl Fn(Vec2) -> bool,
+        require_straight_exit: bool,
+    ) -> Option<PierLayout> {
         let mut best: Option<(f32, PierLayout)> = None;
-        for axis in axes {
+        for axis in seaward_axes() {
             let limit = best.map_or(MAX_PIER_LENGTH, |(length, _)| length - DEPTH_STEP);
             if limit < BERTH_LENGTH {
                 break;
@@ -272,7 +303,9 @@ impl<F: Fn(Vec2) -> Option<f32>> Survey<'_, F> {
                 });
                 let lateral =
                     axis.perp() * (side * (DECK_WIDTH * 0.5 + FENDER_GAP + BERTH_WIDTH * 0.5));
-                if let Some((length, berth)) = self.fit_berth(shore + lateral, axis, limit) {
+                if let Some((length, berth)) =
+                    self.fit_berth(shore + lateral, axis, limit, require_straight_exit)
+                {
                     best = Some((
                         length,
                         PierLayout {
@@ -348,7 +381,13 @@ impl<F: Fn(Vec2) -> Option<f32>> Survey<'_, F> {
         (clear >= BERTH_LENGTH).then_some(clear)
     }
 
-    fn fit_berth(&self, origin: Vec2, axis: Vec2, limit: f32) -> Option<(f32, PierBerth)> {
+    fn fit_berth(
+        &self,
+        origin: Vec2,
+        axis: Vec2,
+        limit: f32,
+        require_straight_exit: bool,
+    ) -> Option<(f32, PierBerth)> {
         if limit < BERTH_LENGTH {
             return None;
         }
@@ -366,7 +405,11 @@ impl<F: Fn(Vec2) -> Option<f32>> Survey<'_, F> {
             }
             let position = origin + axis * (distance - BERTH_LENGTH * 0.5);
             let approach = row + axis * (TURN_RADIUS + 3.);
-            if !self.clear_approach(row, approach, axis) {
+            if if require_straight_exit {
+                !self.clear_approach(row, approach, axis)
+            } else {
+                !self.clear_basin(row, approach, axis)
+            } {
                 continue;
             }
             let min_depth = stations(-BERTH_LENGTH * 0.5, BERTH_LENGTH * 0.5, DEPTH_STEP)
@@ -397,29 +440,34 @@ impl<F: Fn(Vec2) -> Option<f32>> Survey<'_, F> {
         })
     }
 
-    fn clear_approach(&self, berth_end: Vec2, turn: Vec2, axis: Vec2) -> bool {
+    fn clear_basin(&self, berth_end: Vec2, turn: Vec2, axis: Vec2) -> bool {
         let across = axis.perp();
-        let channel = stations(0., TURN_RADIUS + 3., DEPTH_STEP).all(|distance| {
+        stations(0., TURN_RADIUS + 3., DEPTH_STEP).all(|distance| {
             self.deep_row(berth_end + axis * distance, across, BERTH_WIDTH * 0.5)
                 .is_some()
-        });
-        let turn_clear = || {
-            stations(-TURN_RADIUS, TURN_RADIUS, DEPTH_STEP).all(|along| {
-                let half_width = (TURN_RADIUS * TURN_RADIUS - along * along).sqrt();
-                self.deep_row(turn + axis * along, across, half_width)
-                    .is_some()
-            })
-        };
+        }) && stations(-TURN_RADIUS, TURN_RADIUS, DEPTH_STEP).all(|along| {
+            let half_width = (TURN_RADIUS * TURN_RADIUS - along * along).sqrt();
+            self.deep_row(turn + axis * along, across, half_width)
+                .is_some()
+        })
+    }
+
+    fn clear_approach(&self, berth_end: Vec2, turn: Vec2, axis: Vec2) -> bool {
         // Continue to the open edge of this coastal section. This rejects a
         // deep patch of water sealed behind a reef or headland.
-        let open_ocean = || {
-            stations(self.bounds[0].y, turn.y, DEPTH_STEP).all(|y| {
+        self.clear_basin(berth_end, turn, axis)
+            && stations(self.bounds[0].y, turn.y, DEPTH_STEP).all(|y| {
                 self.deep_row(Vec2::new(turn.x, y), Vec2::X, BERTH_WIDTH * 0.5)
                     .is_some()
             })
-        };
-        channel && turn_clear() && open_ocean()
     }
+}
+
+fn seaward_axes() -> [Vec2; 7] {
+    [0_f32, 12., -12., 24., -24., 36., -36.].map(|angle| {
+        let (x, y) = angle.to_radians().sin_cos();
+        Vec2::new(x, -y)
+    })
 }
 
 fn inside(point: Vec2, [min, max]: [Vec2; 2]) -> bool {

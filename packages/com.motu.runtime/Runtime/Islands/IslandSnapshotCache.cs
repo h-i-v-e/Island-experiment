@@ -10,8 +10,8 @@ namespace Motu.Islands
 {
     internal static class IslandSnapshotCache
     {
-        // Coastal lakes can flood into the inland channel buffer.
-        private const int CacheKeySchemaVersion = 41;
+        // River stones use the finished lake and estuary terrain.
+        private const int CacheKeySchemaVersion = 44;
         private const string SnapshotExtension = ".motusnapshot";
 
         internal static string CacheDirectory

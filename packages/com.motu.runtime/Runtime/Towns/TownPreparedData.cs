@@ -214,7 +214,7 @@ namespace Motu.Towns
     }
     [Serializable] internal sealed class TownPierBerthDefinition
     {
-        public float[] position, approach, heading;
+        public float[] position, approach, heading, channel_waypoints;
         public float min_depth, length, width;
     }
     [Serializable] internal sealed class TownPierPropPointData

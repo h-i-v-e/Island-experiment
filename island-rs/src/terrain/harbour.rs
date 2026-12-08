@@ -1,4 +1,4 @@
-//! Local seabed earthworks for the starting harbour.
+//! Staged seabed earthworks for coastal berths and approach channels.
 
 use std::collections::BTreeMap;
 
@@ -9,18 +9,112 @@ use super::{
     lod::simplify_graded_lods,
     road_grade::{extend_field, on_tile_edge},
 };
-use crate::{ISLAND_WORLD_METRES, Mesh, Vec2, mesh::EdgeSplitStencil, piers::HarbourPlan};
+use crate::{
+    ISLAND_WORLD_METRES, Mesh, Vec2,
+    mesh::EdgeSplitStencil,
+    piers::{DredgedChannel, HarbourPlan, PierBasin},
+};
 
 const MAX_EDGE_METRES: f32 = 2.0;
 const MAX_ADDED_VERTICES: usize = 40_000;
+const MAX_CHANNEL_CUT_METRES: f32 = 6.5;
+const MAX_CHANNEL_CUT_CUBIC_METRES: f64 = 30_000.0;
+
+type BedSounding<'a> = dyn Fn(Vec2) -> Option<f32> + 'a;
+
+struct Excavation<'a> {
+    basin: Option<(&'a HarbourPlan, [Vec2; 2])>,
+    channel: Option<(&'a DredgedChannel, [Vec2; 2])>,
+    pier_basin: Option<(PierBasin, [Vec2; 2])>,
+}
+
+impl<'a> Excavation<'a> {
+    fn new(
+        basin: Option<&'a HarbourPlan>,
+        channel: Option<&'a DredgedChannel>,
+        pier_basin: Option<PierBasin>,
+    ) -> Self {
+        Self {
+            basin: basin.map(|plan| (plan, plan.excavation_bounds())),
+            channel: channel.and_then(|plan| plan.excavation_bounds().map(|bounds| (plan, bounds))),
+            pier_basin: pier_basin.map(|plan| (plan, plan.excavation_bounds())),
+        }
+    }
+
+    fn bounds(&self) -> impl Iterator<Item = [Vec2; 2]> {
+        [
+            self.basin.map(|(_, bounds)| bounds),
+            self.channel.map(|(_, bounds)| bounds),
+            self.pier_basin.map(|(_, bounds)| bounds),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
+    fn overlaps(&self, min: Vec2, max: Vec2, padding: f32) -> bool {
+        self.basin
+            .is_some_and(|(_, bounds)| overlaps(padded(bounds, padding), min, max))
+            || self
+                .pier_basin
+                .is_some_and(|(_, bounds)| overlaps(padded(bounds, padding), min, max))
+            || self.channel.is_some_and(|(channel, bounds)| {
+                overlaps(padded(bounds, padding), min, max)
+                    && channel.excavation_overlaps(min, max, padding)
+            })
+    }
+}
 
 impl Island {
     /// Locally refines the resident mesh and cuts the planned navigable basin.
     /// Prepare the basin after any town roads and before exporting terrain or cart tracks.
-    pub(crate) fn excavate_harbour(&mut self, plan: HarbourPlan) -> Result<(), String> {
-        if let Some(previous) = self.harbour {
-            return if previous == plan {
-                Ok(())
+    #[cfg(test)]
+    fn excavate_harbour(&mut self, plan: HarbourPlan) -> Result<(), String> {
+        self.excavate_harbour_channel(plan, None, |_| Some(()))?;
+        Ok(())
+    }
+
+    /// Certify the harbour and its optional approach against one staged collision mesh.
+    pub(crate) fn excavate_harbour_channel<T>(
+        &mut self,
+        plan: HarbourPlan,
+        channel: Option<&DredgedChannel>,
+        validate: impl FnOnce(&BedSounding<'_>) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        self.prepare_dredged_bed(Some(plan), channel, None, validate)
+    }
+
+    /// Certify a pier channel, including any local berth and turning-area cuts.
+    pub(crate) fn excavate_pier_channel<T>(
+        &mut self,
+        channel: &DredgedChannel,
+        basin: Option<PierBasin>,
+        validate: impl FnOnce(&BedSounding<'_>) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        self.prepare_dredged_bed(None, Some(channel), basin, validate)
+    }
+
+    fn prepare_dredged_bed<T>(
+        &mut self,
+        basin: Option<HarbourPlan>,
+        channel: Option<&DredgedChannel>,
+        pier_basin: Option<PierBasin>,
+        validate: impl FnOnce(&BedSounding<'_>) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        let validate = |terrain: &Terrain| {
+            let sample = |point| {
+                terrain
+                    .sample_accurate_surface(point / ISLAND_WORLD_METRES)
+                    .map(|hit| hit.position.z * ISLAND_WORLD_METRES)
+            };
+            if channel.is_some_and(|channel| !channel.certify(&sample)) {
+                return None;
+            }
+            validate(&sample)
+        };
+
+        if self.harbour.is_some() || self.terrain.harbour_sampling_bounds.is_some() {
+            return if self.harbour == basin {
+                Ok(validate(&self.terrain))
             } else {
                 Err("a different harbour has already been prepared on this island".into())
             };
@@ -30,27 +124,51 @@ impl Island {
         }
 
         let _timer = crate::profiling::StageTimer::new("terrain.excavate_harbour");
-        let bounds = plan.excavation_bounds();
-        let [min, max] = bounds;
-        if !min.is_finite()
-            || !max.is_finite()
-            || !min.cmplt(max).all()
-            || min.min_element() <= 0.0
-            || max.max_element() >= ISLAND_WORLD_METRES
-        {
+        let excavation = Excavation::new(basin.as_ref(), channel, pier_basin);
+        if excavation.bounds().any(|[min, max]| {
+            !min.is_finite()
+                || !max.is_finite()
+                || !min.cmplt(max).all()
+                || min.min_element() <= 0.0
+                || max.max_element() >= ISLAND_WORLD_METRES
+        }) {
             return Err("harbour excavation must stay inside this island tile".into());
         }
 
-        // Refine against a working copy so a budget or road conflict leaves
-        // the current collision surface and its sidecars intact.
-        let (mut mesh, splits) = refine_basin(self.terrain.mesh(), bounds)?;
-        let changed = cut_bed(&mut mesh, &plan, bounds, &self.terrain)?;
-        if !changed {
-            self.harbour = Some(plan);
-            return Ok(());
+        // Keep the working topology detached until the final soundings are accepted.
+        let mut working = None;
+        if excavation.bounds().next().is_some() {
+            let (mut mesh, splits) = refine_bed(self.terrain.mesh(), &excavation)?;
+            if cut_bed(&mut mesh, &excavation, self)? {
+                let index = TriangleIndex::new(&mesh);
+                working = Some((Terrain::with_index(mesh, index), splits));
+            }
         }
 
-        let precision_bounds = padded(bounds, MAX_EDGE_METRES);
+        let soundings = working
+            .as_ref()
+            .map_or(&self.terrain, |(terrain, _)| terrain);
+        let Some(result) = validate(soundings) else {
+            return Ok(None);
+        };
+        if let Some((terrain, splits)) = working {
+            self.install_dredged_bed(terrain, &splits, &excavation);
+        }
+        self.harbour = basin;
+        Ok(Some(result))
+    }
+
+    fn install_dredged_bed(
+        &mut self,
+        terrain: Terrain,
+        splits: &[EdgeSplitStencil],
+        excavation: &Excavation<'_>,
+    ) {
+        let Terrain {
+            mut mesh,
+            triangle_index: index,
+            ..
+        } = terrain;
         mesh.calculate_normals();
         for ((normal, point), &previous) in mesh
             .normals
@@ -59,13 +177,13 @@ impl Island {
             .zip(&self.terrain.mesh().normals)
         {
             let xy = point.truncate() * ISLAND_WORLD_METRES;
-            if !contains(precision_bounds, xy) || CoastalStripField::is_pinned(*point) {
+            if CoastalStripField::is_pinned(*point) || !excavation.overlaps(xy, xy, MAX_EDGE_METRES)
+            {
                 *normal = previous;
             }
         }
 
         let protected = self.town_protected_terrain();
-        let index = TriangleIndex::new(&mesh);
         let lods = simplify_graded_lods(
             &mesh,
             &index,
@@ -74,6 +192,7 @@ impl Island {
             &|point| {
                 let xy = point.truncate() * ISLAND_WORLD_METRES;
                 CoastalStripField::is_blend_vertex(point)
+                    || super::lod::is_estuary_vertex(point, &self.estuary_locks)
                     || protected.iter().any(|area| {
                         contains([Vec2::from_array(area.min), Vec2::from_array(area.max)], xy)
                     })
@@ -81,7 +200,8 @@ impl Island {
             &|point| self.terrain.road_coverage_at(point),
             &|min, max| {
                 let [min, max] = [min, max].map(|xy| xy * ISLAND_WORLD_METRES);
-                overlaps(bounds, min, max) || self.terrain.road_corridor_overlaps(min, max)
+                excavation.overlaps(min, max, MAX_EDGE_METRES)
+                    || self.terrain.road_corridor_overlaps(min, max)
             },
         );
         let land = mesh
@@ -91,79 +211,82 @@ impl Island {
             .collect::<Vec<_>>();
         let new_shore_distances = graph_distances(&mesh, &mesh.adjacency(), &land);
 
-        extend_field(&mut self.material.values, &splits);
-        extend_field(&mut self.environment.values, &splits);
-        extend_field(&mut self.submerged_river_carve, &splits);
+        extend_field(&mut self.material.values, splits);
+        extend_field(&mut self.environment.values, splits);
+        extend_field(&mut self.submerged_river_carve, splits);
         if !self.terrain.disturbed_ground.is_empty() {
-            extend_field(&mut self.terrain.disturbed_ground, &splits);
+            extend_field(&mut self.terrain.disturbed_ground, splits);
         }
         if let Some(footpaths) = &mut self.terrain.footpaths {
-            footpaths.rebind(&mesh, &index, &splits);
+            footpaths.rebind(&mesh, &index, splits);
         }
-        extend_field(&mut self.distance_to_land, &splits);
-        self.update_harbour_shore_distances(&mesh, bounds, new_shore_distances);
-        self.terrain.harbour_sampling_bounds =
-            Some(precision_bounds.map(|p| p / ISLAND_WORLD_METRES));
+        extend_field(&mut self.distance_to_land, splits);
+        self.update_harbour_shore_distances(&mesh, excavation, new_shore_distances);
+        self.terrain.harbour_sampling_bounds = excavation
+            .bounds()
+            .reduce(|[min, max], [next_min, next_max]| [min.min(next_min), max.max(next_max)])
+            .map(|bounds| padded(bounds, MAX_EDGE_METRES).map(|p| p / ISLAND_WORLD_METRES));
         self.terrain.mesh = mesh;
         self.terrain.triangle_index = index;
         self.coarser_lods = lods;
-        self.harbour = Some(plan);
         #[cfg(feature = "surface-atlas")]
         {
             self.surface_atlases = super::surface_atlas::SurfaceAtlasCache::default();
         }
-        Ok(())
     }
 
     fn update_harbour_shore_distances(
         &mut self,
         mesh: &Mesh,
-        bounds: [Vec2; 2],
+        excavation: &Excavation<'_>,
         distances: Vec<f32>,
     ) {
         // Keep the neighbouring tiles' seam distances. Beyond the mask's
         // distance range a path through this basin cannot affect its value.
-        let shore_bounds = padded(bounds, crate::sea_mask::LAND_DISTANCE_RANGE_METRES);
+        let reach = crate::sea_mask::LAND_DISTANCE_RANGE_METRES;
         for ((previous, &point), distance) in self
             .distance_to_land
             .iter_mut()
             .zip(&mesh.vertices)
             .zip(distances)
         {
-            if !CoastalStripField::is_pinned(point)
-                && contains(shore_bounds, point.truncate() * ISLAND_WORLD_METRES)
-            {
+            let xy = point.truncate() * ISLAND_WORLD_METRES;
+            if !CoastalStripField::is_pinned(point) && excavation.overlaps(xy, xy, reach) {
                 *previous = distance;
             }
         }
     }
 }
 
-fn refine_basin(source: &Mesh, bounds: [Vec2; 2]) -> Result<(Mesh, Vec<EdgeSplitStencil>), String> {
+fn refine_bed(
+    source: &Mesh,
+    excavation: &Excavation<'_>,
+) -> Result<(Mesh, Vec<EdgeSplitStencil>), String> {
     let mut mesh = source.clone();
     let mut splits = Vec::new();
     loop {
-        let edges = refinement_edges(&mesh, bounds);
+        let edges = refinement_edges(&mesh, excavation, MAX_ADDED_VERTICES - splits.len())?;
         if edges.is_empty() {
             return Ok((mesh, splits));
-        }
-        if splits.len() + edges.len() > MAX_ADDED_VERTICES {
-            return Err("harbour excavation exceeded the localized refinement budget".into());
         }
         splits.extend(mesh.split_edges(&edges));
     }
 }
 
-fn refinement_edges(mesh: &Mesh, bounds: [Vec2; 2]) -> BTreeMap<(u32, u32), f32> {
+fn refinement_edges(
+    mesh: &Mesh,
+    excavation: &Excavation<'_>,
+    budget: usize,
+) -> Result<BTreeMap<(u32, u32), f32>, String> {
     let mut edges = BTreeMap::new();
     for face in mesh.triangles.chunks_exact(3) {
         let indices = [face[0], face[1], face[2]];
         let points = indices.map(|id| mesh.vertices[id as usize].truncate() * ISLAND_WORLD_METRES);
         let [first, second, third] = points;
-        if !overlaps(
-            bounds,
+        if !excavation.overlaps(
             first.min(second).min(third),
             first.max(second).max(third),
+            MAX_EDGE_METRES,
         ) {
             continue;
         }
@@ -172,39 +295,91 @@ fn refinement_edges(mesh: &Mesh, bounds: [Vec2; 2]) -> BTreeMap<(u32, u32), f32>
             if start.distance_squared(end) > MAX_EDGE_METRES.powi(2) && !on_tile_edge(start, end) {
                 let [first, second] = [indices[from], indices[to]];
                 edges.insert((first.min(second), first.max(second)), 0.5);
+                if edges.len() > budget {
+                    return Err(
+                        "harbour excavation exceeded the localized refinement budget".into(),
+                    );
+                }
             }
         }
     }
-    edges
+    Ok(edges)
 }
 
-fn cut_bed(
-    mesh: &mut Mesh,
-    plan: &HarbourPlan,
-    bounds: [Vec2; 2],
-    terrain: &Terrain,
-) -> Result<bool, String> {
+fn cut_bed(mesh: &mut Mesh, excavation: &Excavation<'_>, island: &Island) -> Result<bool, String> {
     let mut changed = false;
-    for vertex in &mut mesh.vertices {
+    let mut extra_cuts = (excavation.channel.is_some() || excavation.pier_basin.is_some())
+        .then(|| vec![0.0; mesh.vertices.len()]);
+    for (index, vertex) in mesh.vertices.iter_mut().enumerate() {
         let xy = vertex.truncate() * ISLAND_WORLD_METRES;
-        if !contains(bounds, xy) {
-            continue;
-        }
         let previous = vertex.z * ISLAND_WORLD_METRES;
-        let cut = plan.bed_height(xy, previous);
-        if !cut.is_finite() {
+        let basin_bed = excavation
+            .basin
+            .filter(|&(_, bounds)| contains(bounds, xy))
+            .map_or(previous, |(plan, _)| plan.bed_height(xy, previous));
+        let channel_bed = excavation
+            .channel
+            .filter(|&(_, bounds)| contains(bounds, xy))
+            .map_or(previous, |(channel, _)| channel.bed_height(xy, previous));
+        let pier_bed = excavation
+            .pier_basin
+            .filter(|&(_, bounds)| contains(bounds, xy))
+            .map_or(previous, |(plan, _)| plan.bed_height(xy, previous));
+        if !basin_bed.is_finite() || !channel_bed.is_finite() || !pier_bed.is_finite() {
             return Err("harbour excavation produced an invalid depth".into());
         }
+        let supplementary_bed = channel_bed.min(pier_bed);
+        let cut = basin_bed.min(supplementary_bed);
         if cut >= previous {
             continue;
         }
-        if terrain.paved_road_overlaps(xy, xy) {
-            return Err("harbour excavation crosses paved terrain".into());
+        if CoastalStripField::is_pinned(*vertex) || island.terrain.paved_road_overlaps(xy, xy) {
+            return Err("harbour excavation crosses paved terrain or a tile seam".into());
+        }
+        if let Some(cuts) = &mut extra_cuts {
+            if previous - supplementary_bed > MAX_CHANNEL_CUT_METRES + 0.001 {
+                return Err("harbour channel exceeded the maximum cut depth".into());
+            }
+            cuts[index] = basin_bed - cut;
         }
         vertex.z = cut / ISLAND_WORLD_METRES;
         changed = true;
     }
+    if let Some(cuts) = extra_cuts {
+        check_supplementary_cut(mesh, &cuts, island)?;
+    }
     Ok(changed)
+}
+
+fn check_supplementary_cut(mesh: &Mesh, cuts: &[f32], island: &Island) -> Result<(), String> {
+    let protected = island.town_protected_terrain();
+    let mut volume = 0.0;
+    for face in mesh.triangles.chunks_exact(3) {
+        let ids = [face[0], face[1], face[2]].map(|id| id as usize);
+        let mean_cut = ids.map(|id| f64::from(cuts[id])).iter().sum::<f64>() / 3.0;
+        if mean_cut <= 0.0 {
+            continue;
+        }
+        let [a, b, c] = ids.map(|id| mesh.vertices[id].truncate() * ISLAND_WORLD_METRES);
+        let [min, max] = [a.min(b).min(c), a.max(b).max(c)];
+        if island.terrain.paved_road_overlaps(min, max)
+            || protected.iter().any(|area| {
+                overlaps(
+                    [Vec2::from_array(area.min), Vec2::from_array(area.max)],
+                    min,
+                    max,
+                )
+            })
+        {
+            return Err("harbour channel excavation crosses protected terrain".into());
+        }
+        let area = (b - a).as_dvec2().perp_dot((c - a).as_dvec2()).abs() * 0.5;
+        volume += area * mean_cut;
+        if volume > MAX_CHANNEL_CUT_CUBIC_METRES {
+            return Err("harbour channel exceeded the excavation volume budget".into());
+        }
+    }
+    Ok(())
 }
 
 fn padded([min, max]: [Vec2; 2], metres: f32) -> [Vec2; 2] {
@@ -222,15 +397,22 @@ fn overlaps([min, max]: [Vec2; 2], area_min: Vec2, area_max: Vec2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ForestOptions, Vec4, piers::find_coastal_harbour};
+    use crate::{
+        ForestOptions, Vec4,
+        piers::{find_coastal_harbour_with_works, plan_channel},
+    };
 
     impl Island {
         pub(crate) fn shallow_harbour_fixture() -> Self {
+            Self::harbour_fixture(|y| ((y - 650.0) * 0.09).max(-9.0))
+        }
+
+        fn harbour_fixture(height_at: impl Fn(f32) -> f32) -> Self {
             const INTERVALS: u32 = 40;
             let mut island = Island::shared_forest_fixture(ForestOptions::default());
             let mut mesh = Mesh::default();
             for y in 0..=INTERVALS {
-                let height = ((y as f32 * 50.0 - 650.0) * 0.09).max(-9.0);
+                let height = height_at(y as f32 * 50.0);
                 for x in 0..=INTERVALS {
                     let point = Vec2::new(x as f32, y as f32) / INTERVALS as f32;
                     mesh.vertices
@@ -267,26 +449,125 @@ mod tests {
         }
     }
 
+    fn survey_fixture_basin(x: f32, terrain: &Terrain) -> HarbourPlan {
+        find_coastal_harbour_with_works(
+            x,
+            0.0,
+            [Vec2::splat(2.0), Vec2::splat(ISLAND_WORLD_METRES - 2.0)],
+            &|xy| {
+                terrain
+                    .sample_accurate_surface(xy / ISLAND_WORLD_METRES)
+                    .map(|hit| hit.position.z * ISLAND_WORLD_METRES)
+            },
+            &|_| true,
+            &|_| true,
+            |plan, _| Some(plan),
+        )
+        .expect("harbour fits the shallow synthetic coast")
+    }
+
+    #[test]
+    fn rejected_soundings_leave_the_resident_mesh_and_sidecars_intact() {
+        let mut island = Island::shallow_harbour_fixture();
+        let plan = survey_fixture_basin(1_000.0, island.terrain());
+        let berth = plan.layout.berth.position.truncate();
+        let original = island.terrain.clone();
+        let before = original
+            .sample_accurate_surface(berth / ISLAND_WORLD_METRES)
+            .unwrap()
+            .position
+            .z
+            * ISLAND_WORLD_METRES;
+        let result = island
+            .excavate_harbour_channel(plan, None, |height| {
+                let staged = height(berth).unwrap();
+                assert!(staged < before - 0.5);
+                assert!(staged <= -plan.layout.berth.min_depth);
+                None::<()>
+            })
+            .unwrap();
+        assert_eq!(result, None);
+        assert_eq!(island.terrain, original);
+        assert_eq!(island.lod(1), Some(original.mesh()));
+        assert_eq!(island.lod(2), Some(original.mesh()));
+        assert_eq!(island.material.values.len(), original.vertex_count());
+        assert_eq!(island.distance_to_land.len(), original.vertex_count());
+        assert!(island.harbour.is_none());
+    }
+
+    #[test]
+    fn channel_cuts_a_wet_shelf_into_the_resident_mesh_and_both_lods() {
+        let mut island = Island::harbour_fixture(|y| {
+            if (275.0..=325.0).contains(&y) {
+                -3.0
+            } else {
+                ((y - 650.0) * 0.09).max(-9.0)
+            }
+        });
+        let bounds = [Vec2::ZERO, Vec2::splat(ISLAND_WORLD_METRES)];
+        let start = Vec2::new(1000.0, 400.0);
+        let channel = plan_channel(
+            start,
+            -Vec2::Y,
+            0.0,
+            bounds,
+            &|point| {
+                island
+                    .terrain()
+                    .sample_accurate_surface(point / ISLAND_WORLD_METRES)
+                    .map(|hit| hit.position.z * ISLAND_WORLD_METRES)
+            },
+            &|point| point.y > 30.0,
+        )
+        .expect("a shallow shelf can be cut without touching the seaward seam");
+        assert!(channel.excavation_bounds().is_some());
+
+        let centre = Vec2::new(start.x, 300.0);
+        let outside = (centre + Vec2::X * 80.0) / ISLAND_WORLD_METRES;
+        let outside_before = island.terrain.sample_height_map(outside.x, outside.y);
+        let sea_edge = Vec2::new(centre.x / ISLAND_WORLD_METRES, 0.0);
+        let edge_before = island.terrain.sample_height_map(sea_edge.x, sea_edge.y);
+        let bed = island
+            .excavate_pier_channel(&channel, None, |sample| sample(centre))
+            .unwrap()
+            .expect("the refined route has safe depth");
+        assert!(bed <= -5.0);
+        assert_eq!(
+            island
+                .terrain
+                .sample_height_map(outside.x, outside.y)
+                .to_bits(),
+            outside_before.to_bits()
+        );
+        assert_eq!(
+            island
+                .terrain
+                .sample_height_map(sea_edge.x, sea_edge.y)
+                .to_bits(),
+            edge_before.to_bits()
+        );
+
+        for lod in [1, 2] {
+            let mesh = island.lod(lod).unwrap();
+            let index = TriangleIndex::new(mesh);
+            let (height, _) = super::super::sampling::mesh_surface(
+                mesh,
+                &index,
+                centre / ISLAND_WORLD_METRES,
+                true,
+            );
+            assert!(
+                (height * ISLAND_WORLD_METRES - bed).abs() < 0.001,
+                "LOD {lod}"
+            );
+        }
+    }
+
     #[test]
     fn excavation_reaches_accurate_collision_and_render_lods_and_suppresses_waves() {
         let mut island = Island::shallow_harbour_fixture();
-        let cutter = |x, terrain: &Terrain| {
-            find_coastal_harbour(
-                x,
-                0.0,
-                [Vec2::splat(2.0), Vec2::splat(ISLAND_WORLD_METRES - 2.0)],
-                &|xy| {
-                    terrain
-                        .sample_accurate_surface(xy / ISLAND_WORLD_METRES)
-                        .map(|hit| hit.position.z * ISLAND_WORLD_METRES)
-                },
-                &|_| true,
-                Some,
-            )
-            .expect("harbour fits the shallow synthetic coast")
-        };
-        let plan = cutter(1_000.0, island.terrain());
-        let another_plan = cutter(1_300.0, island.terrain());
+        let plan = survey_fixture_basin(1_000.0, island.terrain());
+        let another_plan = survey_fixture_basin(1_300.0, island.terrain());
         let berth = plan.layout.berth.position.truncate() / ISLAND_WORLD_METRES;
         let before = island.terrain().sample_height_map(berth.x, berth.y);
         let seam = Vec2::new(0.0, berth.y);

@@ -9,7 +9,8 @@ namespace Motu.Towns
 {
     internal static partial class TownNative
     {
-        internal const int ApiVersion = 2;
+        internal const int ApiVersion = 3;
+        private const int TownPackageSchemaVersion = 2;
         private const int RoadGeometryRejected = -1;
 
         [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
@@ -64,6 +65,13 @@ namespace Motu.Towns
                 return startingHarbour ? PrepareCoastalPierWithoutTowns(island, tileSeed, startingHarbour) : null;
             if (GetCoastalTownApiVersion() != ApiVersion)
                 throw new InvalidOperationException("The native coastal town libraries do not match this package. Install the matching libraries and restart Unity.");
+            TownPreparedData startingPier = null;
+            if (startingHarbour)
+            {
+                // Export the town survey after reserving the starting berth and its approach.
+                startingPier = new TownPreparedData();
+                PrepareOpenCoastPier(island, startingPier, tileSeed, harbour: true, reportMissing: false);
+            }
             var input = ExportCoastalTownInputJson(island, tileSeed);
             if (input == IntPtr.Zero) throw Error("Coastal town terrain export", GetLastCoastalTownError());
             string inputJson;
@@ -71,34 +79,26 @@ namespace Motu.Towns
             finally { FreeCoastalTownJson(input); }
             var pierCandidates = connectCoastalSeams && !startingHarbour
                 ? SurveyPierCandidates(island, inputJson, villageRecipeJson != null) : null;
-            // Grade only the final network. A sampled height grid can miss a rock or an
-            // undercut at the landing that the precise island surface exposes.
-            TownPreparedData Plan(string candidates) => PlanPavedBridges(inputJson,
-                inputWithExclusions => Generate(recipeJson, inputWithExclusions, dependencies, villageRecipeJson, candidates),
+            TownPreparedData Plan(string candidates, List<PierCandidateLanding> excluded) => PlanPavedBridges(inputJson,
+                inputWithExclusions => Generate(recipeJson, inputWithExclusions, dependencies, villageRecipeJson,
+                    candidates, excluded),
                 town => FitBridges(island, PavedCrossings(town), town.roads_json));
-            int Grade(TownPreparedData town) => string.IsNullOrEmpty(town.roads_json)
-                ? 1 : ApplyCoastalTownRoadsJson(island, town.roads_json);
-            var result = Plan(pierCandidates);
-            var status = Grade(result);
-            if (status == RoadGeometryRejected && !string.IsNullOrEmpty(result.pier_layout_json))
+            var result = PrepareTownRoads(island, tileSeed, pierCandidates, Plan);
+            if (result == null)
             {
-                // A failed grade leaves the resident terrain intact for a fresh layout.
-                result = Plan(null);
-                status = Grade(result);
+                if (startingPier != null)
+                {
+                    ReportMissingStartingHarbour(startingPier);
+                    return startingPier.pier != null ? startingPier : null;
+                }
+                return connectCoastalSeams ? PrepareCoastalPierWithoutTowns(island, tileSeed, harbour: false) : null;
             }
-            if (status == RoadGeometryRejected)
-            {
-                Debug.LogWarning("Coastal settlements omitted after native road grading rejected the network: "
-                    + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
-                return connectCoastalSeams ? PrepareCoastalPierWithoutTowns(island, tileSeed, startingHarbour) : null;
-            }
-            if (status != 1) throw Error("Town road grading", GetLastCoastalTownError());
             if (!string.IsNullOrEmpty(result.roads_json) && (result.stair_feet?.Length ?? 0) > 0)
                 result.footpath_vertex_count = PaintFootpaths(island, result);
             if (SetCoastalTownClearanceJson(island, result.clearance_json) != 1)
                 throw Error("Town decoration clearance", GetLastCoastalTownError());
-            if (startingHarbour) PrepareOpenCoastPier(island, result, tileSeed, harbour: true);
-            else if (connectCoastalSeams) ExportCapitalPier(island, result, tileSeed);
+            if (startingPier != null) CompleteStartingHarbour(island, result, startingPier, tileSeed);
+            else if (connectCoastalSeams) LinkSettlementPier(island, result, tileSeed);
             if (connectSettlements && villageRecipeJson != null
                 && ((result.road_exits?.Length ?? 0) > 0 || connectCoastalSeams))
                 result.cartTracks = PrepareCartTracks(island, result, connectCoastalSeams,
@@ -244,14 +244,17 @@ namespace Motu.Towns
         }
 
         internal static TownPreparedData Generate(string recipeJson, string inputJson,
-            TownDependencyData[] dependencies = null, string villageRecipeJson = null, string pierCandidates = null)
+            TownDependencyData[] dependencies = null, string villageRecipeJson = null, string pierCandidates = null,
+            List<PierCandidateLanding> excludedPiers = null)
         {
             if (GetMotuTownApiVersion() != ApiVersion)
                 throw new InvalidOperationException("The native town building library does not match this package. Install the matching library and restart Unity.");
             using var files = new DependencyFiles(dependencies);
             var village = villageRecipeJson == null ? "" : ",\"village\":" + villageRecipeJson;
             var piers = string.IsNullOrEmpty(pierCandidates) || pierCandidates == "[]" ? "" : ",\"pier_candidates\":" + pierCandidates;
-            var town = CreateMotuTown("{\"recipe\":" + recipeJson + ",\"input\":" + inputJson + village + piers + "}",
+            var exclusions = (excludedPiers?.Count ?? 0) == 0 ? "" : ",\"pier_exclusions\":"
+                + JsonUtility.ToJson(new PierCandidateExclusions { landings = excludedPiers });
+            var town = CreateMotuTown("{\"recipe\":" + recipeJson + ",\"input\":" + inputJson + village + piers + exclusions + "}",
                 files.directory ?? "");
             if (town == IntPtr.Zero) throw Error("Town generation", GetLastMotuTownError());
             try
@@ -259,7 +262,7 @@ namespace Motu.Towns
                 var json = ExportMotuTownJson(town);
                 if (json == IntPtr.Zero) throw Error("Town export", GetLastMotuTownError());
                 var result = JsonUtility.FromJson<TownPreparedData>(Marshal.PtrToStringUTF8(json));
-                if (result == null || result.schema_version != ApiVersion || string.IsNullOrEmpty(result.clearance_json))
+                if (result == null || result.schema_version != TownPackageSchemaVersion || string.IsNullOrEmpty(result.clearance_json))
                     throw new InvalidOperationException("The native town returned an incompatible town package.");
                 if (villageRecipeJson != null && result.settlements == null)
                     throw new InvalidOperationException("The native town building library does not support coastal settlements. Install the matching library and restart Unity.");

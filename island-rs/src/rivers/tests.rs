@@ -5030,6 +5030,120 @@ fn final_river_mesh_hands_only_the_carved_mouth_to_the_sea() {
 }
 
 #[test]
+fn inlet_river_hands_off_to_the_new_shore_of_an_estuary() {
+    const COLUMNS: usize = 23;
+    const ROWS: usize = 17;
+    let step = 5.0 / ISLAND_WORLD_METRES;
+    let mut terrain = Mesh::default();
+    for y in 0..ROWS {
+        for x in 0..COLUMNS {
+            let sea =
+                (x >= 10 && (4..=12).contains(&y) && x <= 17) || (x >= 17 && (7..=9).contains(&y));
+            let height_metres = if sea {
+                -2.0
+            } else {
+                0.35 + x.abs_diff(10) as f32 * 0.2 + y.abs_diff(8) as f32 * 0.5
+            };
+            let point = Vec2::new(x as f32 * step, y as f32 * step);
+            terrain
+                .vertices
+                .push(point.extend(height_metres / ISLAND_WORLD_METRES));
+            terrain.uv.push(point);
+        }
+    }
+    for y in 0..ROWS - 1 {
+        for x in 0..COLUMNS - 1 {
+            let a = (y * COLUMNS + x) as u32;
+            let b = a + COLUMNS as u32;
+            terrain.triangles.extend([a, a + 1, b, a + 1, b + 1, b]);
+        }
+    }
+    let adjacency = terrain.adjacency();
+    let ocean = fix_coastal_inland_seas(&mut terrain, &adjacency);
+    let drainage = drainage::Drainage::new(&terrain, &adjacency, &ocean, &[], 0);
+    let (flow, catchment) = calculate_flow_and_catchment(&terrain, &drainage.downstream);
+    let source = 8 * COLUMNS + 1;
+    let old_lake_outlet = 8 * COLUMNS + 17;
+    let (rivers, join_vertices) = tracing::trace_drainage(
+        &terrain,
+        &drainage,
+        &flow,
+        &catchment,
+        &[source, old_lake_outlet],
+        &ocean,
+    );
+
+    assert_eq!(rivers.len(), 1);
+    let river = &rivers[0];
+    let terminal = river.nodes.last().unwrap().vertex;
+    assert_eq!(terminal % COLUMNS, 10);
+    assert!(ocean[terminal]);
+    assert!(
+        river.nodes[..river.nodes.len() - 1]
+            .iter()
+            .all(|node| !ocean[node.vertex])
+    );
+
+    let mut network = RiverNetwork {
+        lakes: Default::default(),
+        join_vertices,
+        waterfalls: vec![vec![false; river.nodes.len()]],
+        river_mesh_ends: vec![None],
+        max_flow: river.nodes.last().unwrap().flow,
+        max_height: 0.01,
+        perimeter: terrain.perimeter_mask(),
+        cross_sections: vec![Vec::new()],
+        rivers,
+        ocean,
+    };
+    let mut material = SurfaceMaterial::empty(terrain.vertices.len());
+    network.shape_with_settings(
+        &mut terrain,
+        &adjacency,
+        &mut material,
+        RiverShapeOptions {
+            smooth: false,
+            form_deltas: false,
+            waterfall_placement: WaterfallPlacement::Disabled,
+            channel_settings: RiverChannelSettings::default(),
+        },
+    );
+    let river = &network.rivers[0];
+    assert_eq!(network.river_mesh_ends, [Some(river.nodes.len() - 1)]);
+    assert!(river.nodes.last().unwrap().surface < 0.0);
+    assert!(
+        river
+            .nodes
+            .windows(2)
+            .all(|pair| pair[0].surface >= pair[1].surface)
+    );
+
+    let water = network.build_mesh(&mut terrain, &adjacency, &mut material);
+    assert!(!water.triangles.is_empty());
+    assert!(
+        water
+            .vertices
+            .iter()
+            .all(|point| point.z >= 0.0 && point.x <= step * 10.0)
+    );
+    assert!(terrain.vertices[terminal].z < 0.0);
+    assert!(terrain.vertices[old_lake_outlet].z < 0.0);
+    let finished_adjacency = terrain.adjacency();
+    let finished_ocean = fix_coastal_inland_seas(&mut terrain, &finished_adjacency);
+    let last_land = river
+        .nodes
+        .iter()
+        .rfind(|node| !finished_ocean[node.vertex])
+        .unwrap();
+    let finished_terrain = crate::terrain::Terrain::new(terrain);
+    assert!(water.vertices.iter().any(|point| {
+        point.z == 0.0
+            && point.x >= last_land.position.x
+            && finished_terrain.sample(point.x, point.y) < 0.0
+    }));
+}
+
+#[test]
 fn low_river_banks_are_lifted_with_a_smooth_outer_falloff() {
     let points: Vec<Vec2> = (0..=16)
         .flat_map(|y| {

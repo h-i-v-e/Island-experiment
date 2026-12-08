@@ -23,7 +23,8 @@ use crate::{
 };
 
 const SNAPSHOT_MAGIC: [u8; 8] = *b"MOTUSNP\0";
-const SNAPSHOT_VERSION: u16 = 22;
+const SNAPSHOT_VERSION: u16 = 23;
+const PRE_ESTUARY_SNAPSHOT_VERSION: u16 = 22;
 const PRE_DESERT_SNAPSHOT_VERSION: u16 = 21;
 const PRE_SHRUB_SNAPSHOT_VERSION: u16 = 20;
 const COMPRESSION_ZSTD: u8 = 1;
@@ -89,6 +90,7 @@ pub(super) fn is_snapshot(path: &Path) -> io::Result<bool> {
 
 pub(super) fn save(island: &Island, path: &Path) -> io::Result<()> {
     if island.harbour.is_some()
+        || island.terrain.harbour_sampling_bounds.is_some()
         || island.breakwater.is_some()
         || island.terrain.road_sampling_bounds.is_some()
         || island.terrain.has_cart_tracks()
@@ -146,6 +148,9 @@ fn save_to_temporary_file(island: &Island, path: &Path) -> io::Result<()> {
         bincode_options()
             .serialize_into(&mut encoder, &island.coastal_strip)
             .map_err(invalid_data)?;
+        bincode_options()
+            .serialize_into(&mut encoder, &island.estuary_locks)
+            .map_err(invalid_data)?;
         file = encoder.finish()?;
     }
     file.flush()?;
@@ -187,14 +192,22 @@ pub(super) fn load(path: &Path) -> io::Result<Island> {
         .with_limit(MAXIMUM_DECOMPRESSED_BYTES)
         .deserialize_from(&mut decoder)
         .map_err(invalid_data)?;
-    let coastal_strip = if version == SNAPSHOT_VERSION {
+    let coastal_strip = if version >= PRE_ESTUARY_SNAPSHOT_VERSION {
         bincode_options()
             .deserialize_from(&mut decoder)
             .map_err(invalid_data)?
     } else {
         None
     };
-    snapshot.into_island(version, coastal_strip)
+    let estuary_locks = if version == SNAPSHOT_VERSION {
+        bincode_options()
+            .with_limit(MAXIMUM_DECOMPRESSED_BYTES)
+            .deserialize_from(&mut decoder)
+            .map_err(invalid_data)?
+    } else {
+        Vec::new()
+    };
+    snapshot.into_island(version, coastal_strip, estuary_locks)
 }
 
 impl IslandSnapshotOwned {
@@ -202,8 +215,18 @@ impl IslandSnapshotOwned {
         mut self,
         version: u16,
         coastal_strip: Option<CoastalStripOptions>,
+        estuary_locks: Vec<[u32; 2]>,
     ) -> io::Result<Island> {
         validate_mesh(&self.terrain.mesh, "terrain")?;
+        if estuary_locks.len() > self.terrain.vertex_count()
+            || !estuary_locks.is_sorted_by(|a, b| a < b)
+            || estuary_locks
+                .iter()
+                .flatten()
+                .any(|&value| !f32::from_bits(value).is_finite())
+        {
+            return Err(invalid_data("snapshot estuary locks are invalid"));
+        }
         for (index, mesh) in self.coarser_lods.iter().enumerate() {
             validate_mesh(mesh, &format!("terrain LOD {}", index + 1))?;
         }
@@ -257,6 +280,7 @@ impl IslandSnapshotOwned {
             material: self.material,
             environment: self.environment,
             coarser_lods: self.coarser_lods,
+            estuary_locks,
             rivers: self.rivers,
             harbour: None,
             breakwater: None,
@@ -324,7 +348,10 @@ fn read_header(file: &mut File) -> io::Result<(u16, u64)> {
     let version = read_u16(file)?;
     if !matches!(
         version,
-        PRE_SHRUB_SNAPSHOT_VERSION | PRE_DESERT_SNAPSHOT_VERSION | SNAPSHOT_VERSION
+        PRE_SHRUB_SNAPSHOT_VERSION
+            | PRE_DESERT_SNAPSHOT_VERSION
+            | PRE_ESTUARY_SNAPSHOT_VERSION
+            | SNAPSHOT_VERSION
     ) {
         return Err(invalid_data(format!(
             "unsupported generated-island snapshot version {version}"
@@ -455,6 +482,20 @@ mod tests {
         assert_eq!(upgraded.forest, current.forest);
         assert!(!upgraded.decorations().bushes().is_empty());
         assert!(!upgraded.decorations().bushes().contains(&old_bush));
+    }
+
+    #[test]
+    fn snapshot_roundtrip_retains_estuary_shoreline_locks() {
+        let mut island = Island::shared_forest_fixture(ForestOptions::default());
+        let shore = island.terrain.mesh.vertices[3];
+        island
+            .estuary_locks
+            .push(shore.truncate().to_array().map(f32::to_bits));
+        let path = temporary_path(&std::env::temp_dir().join("motu-estuary-snapshot"));
+        save(&island, &path).unwrap();
+        let restored = load(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert_eq!(restored.estuary_locks, island.estuary_locks);
     }
 
     #[test]
@@ -602,6 +643,7 @@ mod tests {
                     values: vec![crate::Vec2::ZERO; vertex_count],
                 },
                 coarser_lods: [terrain.mesh().clone(), terrain.mesh().clone()],
+                estuary_locks: Vec::new(),
                 terrain,
                 rivers: Vec::new(),
                 harbour: None,

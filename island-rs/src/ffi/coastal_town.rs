@@ -25,7 +25,7 @@ pub(super) fn error(message: &str) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GetCoastalTownApiVersion() -> u32 {
-    2
+    3
 }
 
 #[unsafe(no_mangle)]
@@ -613,7 +613,7 @@ mod tests {
             island == before,
             "invalid clearance must not mutate the island"
         );
-        assert_eq!(GetCoastalTownApiVersion(), 2);
+        assert_eq!(GetCoastalTownApiVersion(), 3);
     }
 
     #[test]

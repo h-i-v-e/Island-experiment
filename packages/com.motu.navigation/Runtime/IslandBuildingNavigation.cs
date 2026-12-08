@@ -21,6 +21,7 @@ namespace Motu.Navigation
         private const float IndoorVoxelSize = .08f;
         private const float MaximumEntranceReach = 1.55f;
         private const float FoundationCellSize = 8f;
+        private const float ActivePointTolerance = .05f;
 
         // Only the data being sampled is registered here, with the island build
         // gate held. No staged registration survives a yield.
@@ -36,32 +37,53 @@ namespace Motu.Navigation
         {
             internal readonly Vector3 inside, threshold, outward;
             internal readonly float sideClearance;
-            internal Entrance(Vector3 inside, Vector3 threshold, Vector3 outward, float sideClearance)
+            internal readonly Vector3? tripAnchor;
+
+            internal Entrance(Vector3 inside, Vector3 threshold, Vector3 outward, float sideClearance,
+                Vector3? tripAnchor)
             {
                 this.inside = inside;
                 this.threshold = threshold;
                 this.outward = outward;
                 this.sideClearance = sideClearance;
+                this.tripAnchor = tripAnchor;
             }
         }
 
         private sealed class Placement
         {
             internal TownNavigationPrototype source;
+            internal Transform frame, settlement;
+            internal TownBuildingKey key;
             internal Vector3 position;
             internal Quaternion rotation;
             internal float scale;
             internal NavMeshData data;
             internal NavMeshDataInstance instance;
+            internal Vector3 registeredPosition;
+            internal Quaternion registeredRotation;
+            internal int firstLink, endLink;
 
             internal Vector3 TransformPoint(Vector3 point) => position + rotation * point;
+        }
+
+        private readonly struct BuildingLink
+        {
+            internal readonly NavMeshLinkData data;
+            internal readonly Vector3? tripAnchor;
+
+            internal BuildingLink(NavMeshLinkData data, Vector3? tripAnchor)
+            {
+                this.data = data;
+                this.tripAnchor = tripAnchor;
+            }
         }
 
         private readonly List<Placement> placements = new List<Placement>();
         private readonly List<NavMeshBuildSource> footprints = new List<NavMeshBuildSource>();
         private readonly Dictionary<(TownNavigationPrototype, float), Prototype> prototypes
             = new Dictionary<(TownNavigationPrototype, float), Prototype>();
-        private readonly List<NavMeshLinkData> links = new List<NavMeshLinkData>();
+        private readonly List<BuildingLink> links = new List<BuildingLink>();
         private readonly List<NavMeshLinkInstance> linkInstances = new List<NavMeshLinkInstance>();
         private bool registered;
 
@@ -77,6 +99,9 @@ namespace Motu.Navigation
                 var placement = new Placement
                 {
                     source = building.Prototype,
+                    frame = frame,
+                    settlement = building.Settlement,
+                    key = building.Key,
                     position = toNavigation.MultiplyPoint3x4(frame.position),
                     rotation = inverseRotation * frame.rotation,
                     scale = scale.x,
@@ -246,10 +271,28 @@ namespace Motu.Navigation
                     var levelTolerance = settings.voxelSize * 1.5f + Clearance;
                     if (!TrySample(StagingOrigin + insideSearch, threshold + StagingOrigin, -outward,
                             lateral, levelTolerance, settings.voxelSize * 2.5f, filter, out var inside)) continue;
-                    prototype.entrances.Add(new Entrance(inside - StagingOrigin, threshold, outward, lateral));
+                    var anchor = FindTripAnchor(source, scale, inside, outward, settings.voxelSize, filter);
+                    prototype.entrances.Add(new Entrance(inside - StagingOrigin, threshold, outward, lateral, anchor));
                 }
             }
             finally { if (instance.valid) instance.Remove(); }
+        }
+
+        private static Vector3? FindTripAnchor(TownNavigationPrototype source, float scale,
+            Vector3 inside, Vector3 outward, float voxelSize, NavMeshQueryFilter filter)
+        {
+            // Select a point clear of the doorway while only the building floor is staged.
+            for (var inset = .75f; inset >= .25f; inset -= .25f)
+            {
+                var target = inside - outward * inset;
+                if (!NavMesh.SamplePosition(target, out var hit, voxelSize * 1.5f, filter)
+                    || NavMesh.Raycast(inside, hit.position, out _, filter)) continue;
+                var local = (hit.position - StagingOrigin) / scale;
+                var point = new Vector2(local.x, local.z);
+                foreach (var slab in source.GroundSlabs)
+                    if (slab.Contains(point)) return hit.position - StagingOrigin;
+            }
+            return null;
         }
 
         private void Connect(Placement placement, Prototype prototype, NavMeshBuildSettings exterior,
@@ -276,7 +319,7 @@ namespace Motu.Navigation
                         var chunk = chunkAt(new Vector2Int(x, z));
                         if (chunk != null) temporary.Add(NavMesh.AddNavMeshData(chunk, StagingOrigin, Quaternion.identity));
                     }
-                var first = links.Count;
+                placement.firstLink = links.Count;
                 foreach (var entrance in prototype.entrances)
                 {
                     var outward = placement.rotation * entrance.outward;
@@ -284,7 +327,7 @@ namespace Motu.Navigation
                     var inside = placement.TransformPoint(entrance.inside);
                     if (!TryExterior(placement, threshold, outward, entrance.sideClearance,
                             StagingOrigin.y + inside.y, exterior, filter, out var outside)) continue;
-                    links.Add(new NavMeshLinkData
+                    var link = new NavMeshLinkData
                     {
                         startPosition = outside - StagingOrigin,
                         endPosition = inside,
@@ -293,9 +336,11 @@ namespace Motu.Navigation
                         area = 0,
                         agentTypeID = exterior.agentTypeID,
                         costModifier = -1f,
-                    });
+                    };
+                    links.Add(new BuildingLink(link, entrance.tripAnchor));
                 }
-                if (first != links.Count)
+                placement.endLink = links.Count;
+                if (placement.firstLink != placement.endLink)
                 {
                     placement.data = prototype.data;
                     report.buildingInstances++;
@@ -353,11 +398,59 @@ namespace Motu.Navigation
             if (registered || links.Count == 0) return;
             registered = true;
             foreach (var placement in placements)
-                if (placement.data != null && !placement.instance.valid)
-                    placement.instance = NavMesh.AddNavMeshData(placement.data,
-                        island.TransformPoint(placement.position), island.rotation * placement.rotation);
+            {
+                if (placement.data == null || placement.instance.valid) continue;
+                placement.registeredPosition = island.TransformPoint(placement.position);
+                placement.registeredRotation = island.rotation * placement.rotation;
+                placement.instance = NavMesh.AddNavMeshData(placement.data,
+                    placement.registeredPosition, placement.registeredRotation);
+            }
             foreach (var link in links)
-                linkInstances.Add(NavMesh.AddLink(link, island.position, island.rotation));
+                linkInstances.Add(NavMesh.AddLink(link.data, island.position, island.rotation));
+        }
+
+        internal void AddActivePoints(NavMeshQueryFilter filter, List<TownBuildingNavigationPoint> results)
+        {
+            if (!registered) return;
+            foreach (var placement in placements)
+                if (TryGetActivePoint(placement, filter, out var point)) results.Add(point);
+        }
+
+        internal bool TryGetActivePoint(Transform building, NavMeshQueryFilter filter,
+            out TownBuildingNavigationPoint point)
+        {
+            point = default;
+            if (!registered || building == null) return false;
+            foreach (var placement in placements)
+                if (placement.frame == building) return TryGetActivePoint(placement, filter, out point);
+            return false;
+        }
+
+        private bool TryGetActivePoint(Placement placement, NavMeshQueryFilter filter,
+            out TownBuildingNavigationPoint point)
+        {
+            point = default;
+            var frame = placement.frame;
+            if (frame == null || !frame.gameObject.activeInHierarchy || frame.parent != placement.settlement
+                || !placement.instance.valid) return false;
+
+            var end = Mathf.Min(placement.endLink, linkInstances.Count);
+            for (var index = placement.firstLink; index < end; index++)
+            {
+                var anchor = links[index].tripAnchor;
+                var link = linkInstances[index];
+                if (!anchor.HasValue || !NavMesh.IsLinkValid(link) || !NavMesh.IsLinkActive(link)) continue;
+
+                var expected = placement.registeredPosition + placement.registeredRotation * anchor.Value;
+                var physical = frame.TransformPoint(anchor.Value / placement.scale);
+                // Preserve the building-only sample and reject stale placement poses or a
+                // moved/carved surface instead of snapping to another floor or the street.
+                if ((expected - physical).sqrMagnitude > ActivePointTolerance * ActivePointTolerance
+                    || !NavMesh.SamplePosition(expected, out _, ActivePointTolerance, filter)) continue;
+                point = new TownBuildingNavigationPoint(frame, placement.settlement, expected, placement.key);
+                return true;
+            }
+            return false;
         }
 
         internal void Unregister()

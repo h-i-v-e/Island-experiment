@@ -65,9 +65,9 @@ use geometry::{
 };
 use lake_shore::{LakeShorePin, ShoreConstraints};
 pub(crate) use lakes::LakeWater;
-use rocks::generate_river_rock_mesh;
 pub(crate) use rocks::{
-    append_settled_rocks, density_acceptance as rock_density_acceptance, sample_rock_size,
+    append_settled_rocks, density_acceptance as rock_density_acceptance, generate_river_rock_mesh,
+    sample_rock_size,
 };
 pub(crate) use surface::clip_above_sea as clip_river_above_sea;
 use tracing::{RouteState, WaterfallClearanceIndex, update_join_flows};
@@ -91,11 +91,10 @@ mod tests;
 
 pub(crate) struct RiverParts {
     pub(crate) rivers: Vec<River>,
-    pub(crate) river_mesh: Mesh,
-    pub(crate) lake_water: Option<LakeWater>,
+    pub(crate) lake_water: LakeWater,
     pub(crate) river_bed: Vec<bool>,
     pub(crate) water_bed: Vec<bool>,
-    pub(crate) river_rock_mesh: Mesh,
+    pub(crate) river_coverage: Vec<u8>,
     pub(crate) waterfall_feet: Vec<WaterfallFoot>,
     pub(crate) failed_waterfalls: Vec<usize>,
 }
@@ -659,10 +658,9 @@ impl RiverNetwork {
         mut self,
         mesh: &mut Mesh,
         material: &mut SurfaceMaterial,
-        seed: u64,
         lake_shore: Option<&LakeShorePin>,
     ) -> RiverParts {
-        let mut geometry = self.build_mesh_with_mask(mesh, material, seed, lake_shore);
+        let mut geometry = self.build_mesh_with_mask(mesh, material, lake_shore, true);
         for (bed, lake) in geometry.river_bed.iter_mut().zip(&self.lakes.vertex_lake) {
             *bed |= lake.is_some();
         }
@@ -670,14 +668,13 @@ impl RiverNetwork {
         self.refresh(mesh);
         RiverParts {
             rivers: self.rivers,
-            river_mesh: geometry.river_mesh,
-            lake_water: geometry.lake_channels.map(|channels| LakeWater {
-                lakes: self.lakes,
-                channels,
-            }),
+            lake_water: LakeWater::new(
+                self.lakes,
+                geometry.lake_channels.expect("deferred water surface"),
+            ),
             river_bed: geometry.river_bed,
             water_bed: geometry.water_bed,
-            river_rock_mesh: geometry.river_rock_mesh,
+            river_coverage: geometry.river_coverage,
             waterfall_feet: geometry.waterfall_feet,
             failed_waterfalls: geometry.failed_waterfalls,
         }
@@ -1290,7 +1287,7 @@ impl RiverNetwork {
         _adjacency: &Adjacency,
         material: &mut SurfaceMaterial,
     ) -> Mesh {
-        self.build_mesh_with_mask(terrain, material, 0, None)
+        self.build_mesh_with_mask(terrain, material, None, false)
             .river_mesh
     }
 
@@ -1298,10 +1295,10 @@ impl RiverNetwork {
         &self,
         terrain: &mut Mesh,
         material: &mut SurfaceMaterial,
-        seed: u64,
         lake_shore: Option<&LakeShorePin>,
+        defer_surface: bool,
     ) -> BuiltRiverGeometry {
-        RiverGeometryBuilder::new(self, terrain, material, seed).build(lake_shore)
+        RiverGeometryBuilder::new(self, terrain, material).build(lake_shore, defer_surface)
     }
 
     fn refresh(&mut self, mesh: &Mesh) {

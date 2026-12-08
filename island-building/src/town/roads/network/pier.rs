@@ -1,5 +1,5 @@
 use super::{Plan, RouteKind, StreetLayout, corridor, grade_options};
-use crate::town::{TownError, TownInput, TownSettings, placement, roads};
+use crate::town::{ClearanceRect, TownError, TownInput, TownSettings, placement, roads};
 use motu::{
     Vec2,
     piers::PierLayout,
@@ -8,16 +8,17 @@ use motu::{
 
 impl StreetLayout {
     /// Add a complete straight street to the selected town component.
-    pub fn with_pier(
+    pub fn with_pier<T>(
         &self,
         root: usize,
-        centre: Vec2,
-        candidates: &[PierLayout],
+        candidates: impl Iterator<Item = (PierLayout, ClearanceRect)>,
         settings: &TownSettings,
         input: &TownInput,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Option<Self>, TownError> {
-        if candidates.is_empty() {
+        mut accept: impl FnMut(Self, &ClearanceRect) -> Option<T>,
+    ) -> Result<Option<T>, TownError> {
+        let mut candidates = candidates.peekable();
+        if candidates.peek().is_none() {
             return Ok(None);
         }
         let config = settings
@@ -34,16 +35,22 @@ impl StreetLayout {
                 ring_nodes[strip.end] = Some(ring);
             }
         }
-        let mut candidates: Vec<_> = candidates.iter().collect();
-        candidates.sort_by(|a, b| {
-            a.shore
-                .distance_squared(centre)
-                .total_cmp(&b.shore.distance_squared(centre))
-        });
         let mut targets = Vec::new();
-        for &pier in candidates {
+        for (pier, footprint) in candidates {
             let landing = pier.start.truncate();
-            if !pier.start.is_finite() || !pier.shore.is_finite() || !pier.axis.is_normalized() {
+            if !pier.start.is_finite()
+                || !pier.shore.is_finite()
+                || !pier.axis.is_normalized()
+                || pier.start.z < options.min_height
+                || roads::obstructs(&self.roads, &footprint, true)
+                || self.bridges.iter().any(|bridge| {
+                    placement::overlaps(
+                        &footprint,
+                        &roads::bridge_clearance(&bridge.candidate, options.shoulder),
+                        0.,
+                    )
+                })
+            {
                 continue;
             }
             targets.clear();
@@ -74,7 +81,7 @@ impl StreetLayout {
                         &corridor(past_junction, landing, reach, 0.),
                         false,
                     )
-                    || ![0.25, 0.5, 0.75, 1.].into_iter().all(|t| {
+                    || ![0.25, 0.5, 0.75].into_iter().all(|t| {
                         let point = target.lerp(landing, t);
                         input
                             .terrain
@@ -84,8 +91,10 @@ impl StreetLayout {
                 {
                     continue;
                 }
-                if let Some(layout) = self.grade_pier(pier, node, ring, settings, input) {
-                    return Ok(Some(layout));
+                if let Some(layout) = self.grade_pier(pier, node, ring, settings, input)
+                    && let Some(accepted) = accept(layout, &footprint)
+                {
+                    return Ok(Some(accepted));
                 }
                 graded += 1;
                 if graded >= 8 {

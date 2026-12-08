@@ -24,23 +24,30 @@ pub(super) fn regenerate_lods(
     lod2: &mut Mesh,
     lake_shore: &[bool],
     water: [&Mesh; 2],
+    estuary_locks: &[[u32; 2]],
 ) -> TriangleIndex {
     let lod1_target = refined_index_budget(lod1);
     let lod2_target = refined_index_budget(lod2);
 
     refresh_surface_attributes(lod0);
     let index = TriangleIndex::new(lod0);
-    *lod1 = if lake_shore.is_empty() && water.iter().all(|surface| surface.vertices.is_empty()) {
+    *lod1 = if estuary_locks.is_empty()
+        && lake_shore.is_empty()
+        && water.iter().all(|surface| surface.vertices.is_empty())
+    {
         simplify_mesh(lod0, lod1_target)
     } else {
         simplify_mesh_preserving(
             lod0,
             lod1_target,
-            Some(&|mesh, locks| lock_water_detail(mesh, &index, water, lake_shore, locks)),
+            Some(&|mesh, locks| {
+                lock_water_detail(mesh, &index, water, lake_shore, locks);
+                lock_estuary_vertices(mesh, locks, estuary_locks);
+            }),
             None,
         )
     };
-    *lod2 = simplify_mesh(lod1, lod2_target);
+    *lod2 = simplify_estuary_lod(lod1, lod2_target, estuary_locks);
 
     index
 }
@@ -52,6 +59,7 @@ pub(super) fn regenerate_coastal_lods(
     field: super::coastal_strip::CoastalStripField,
     lake_shore: &[bool],
     water: [&Mesh; 2],
+    estuary_locks: &[[u32; 2]],
 ) -> TriangleIndex {
     // The fully retained collar is additional geometry. Reserve the existing
     // interior budgets too, rather than spending them all on locked faces.
@@ -61,12 +69,16 @@ pub(super) fn regenerate_coastal_lods(
     refresh_surface_attributes(lod0);
     field.apply_boundary_normals(lod0);
     let index = TriangleIndex::new(lod0);
-    let lock_detail = |mesh: &Mesh, locks: &mut [bool]| {
+    let lock_coast = |mesh: &Mesh, locks: &mut [bool]| {
         lock_coastal_vertices(mesh, locks);
+        lock_estuary_vertices(mesh, locks, estuary_locks);
+    };
+    let lock_detail = |mesh: &Mesh, locks: &mut [bool]| {
+        lock_coast(mesh, locks);
         lock_water_detail(mesh, &index, water, lake_shore, locks);
     };
     *lod1 = simplify_mesh_preserving(lod0, lod1_target, Some(&lock_detail), None);
-    *lod2 = simplify_mesh_preserving(lod1, lod2_target, Some(&lock_coastal_vertices), None);
+    *lod2 = simplify_mesh_preserving(lod1, lod2_target, Some(&lock_coast), None);
     index
 }
 
@@ -163,6 +175,22 @@ fn lock_coastal_vertices(mesh: &Mesh, locks: &mut [bool]) {
     }
 }
 
+/// The sorted XY keys identify the final estuary faces even after compaction
+/// or a road grade changes the vertex indices or elevations.
+pub(super) fn is_estuary_vertex(point: Vec3, estuary_locks: &[[u32; 2]]) -> bool {
+    let key = point.truncate().to_array().map(f32::to_bits);
+    estuary_locks.binary_search(&key).is_ok()
+}
+
+fn lock_estuary_vertices(mesh: &Mesh, locks: &mut [bool], estuary_locks: &[[u32; 2]]) {
+    if estuary_locks.is_empty() {
+        return;
+    }
+    for (locked, &point) in locks.iter_mut().zip(&mesh.vertices) {
+        *locked |= is_estuary_vertex(point, estuary_locks);
+    }
+}
+
 fn coastal_collar_index_count(mesh: &Mesh) -> usize {
     mesh.triangles
         .chunks_exact(3)
@@ -179,9 +207,21 @@ fn coastal_collar_index_count(mesh: &Mesh) -> usize {
 
 /// The whole-island horizon mesh is derived on demand from finished LOD2.
 /// It is deliberately not cached in snapshots or divided into streaming tiles.
-pub(super) fn simplify_horizon_mesh(lod2: &Mesh) -> Mesh {
+pub(super) fn simplify_horizon_mesh(lod2: &Mesh, estuary_locks: &[[u32; 2]]) -> Mesh {
     let target = (lod2.triangles.len() / 4 / 3 * 3).max(3);
-    simplify_mesh(lod2, target)
+    simplify_estuary_lod(lod2, target, estuary_locks)
+}
+
+fn simplify_estuary_lod(source: &Mesh, target: usize, estuary_locks: &[[u32; 2]]) -> Mesh {
+    if estuary_locks.is_empty() {
+        return simplify_mesh(source, target);
+    }
+    simplify_mesh_preserving(
+        source,
+        target,
+        Some(&|mesh, locks| lock_estuary_vertices(mesh, locks, estuary_locks)),
+        None,
+    )
 }
 
 fn refined_index_budget(mesh: &Mesh) -> usize {
@@ -515,7 +555,14 @@ mod tests {
         let expected_lod1_maximum = lod1.triangles.len() * 4;
         let expected_lod2_maximum = lod2.triangles.len() * 4;
 
-        let index = regenerate_lods(&mut lod0, &mut lod1, &mut lod2, &[], [&Mesh::default(); 2]);
+        let index = regenerate_lods(
+            &mut lod0,
+            &mut lod1,
+            &mut lod2,
+            &[],
+            [&Mesh::default(); 2],
+            &[],
+        );
         let mut repeated_lod1 = Mesh::default();
         let mut repeated_lod2 = Mesh::default();
         let mut repeated_lod0 = source.clone();
@@ -528,6 +575,7 @@ mod tests {
             &mut repeated_lod2,
             &[],
             [&Mesh::default(); 2],
+            &[],
         );
 
         assert!(lod1.triangles.len() <= expected_lod1_maximum);
@@ -597,6 +645,55 @@ mod tests {
     }
 
     #[test]
+    fn narrow_estuary_stays_submerged_with_coarse_render_budgets() {
+        let mut terrain = Mesh::delaunay(&[Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]);
+        for _ in 0..5 {
+            terrain = terrain.tessellated();
+        }
+        for point in &mut terrain.vertices {
+            point.z = if (point.x - 0.5).abs() <= f32::EPSILON && point.y <= 0.75 {
+                -0.001
+            } else {
+                0.001
+            };
+        }
+        let mut locks: Vec<_> = terrain
+            .vertices
+            .iter()
+            .filter(|point| (point.x - 0.5).abs() <= 0.05 && point.y <= 0.8)
+            .map(|point| point.truncate().to_array().map(f32::to_bits))
+            .collect();
+        locks.sort_unstable();
+
+        let mut lod1 = Mesh {
+            triangles: vec![0; 24],
+            ..Mesh::default()
+        };
+        let mut lod2 = Mesh {
+            triangles: vec![0; 12],
+            ..Mesh::default()
+        };
+        regenerate_lods(
+            &mut terrain,
+            &mut lod1,
+            &mut lod2,
+            &[],
+            [&Mesh::default(); 2],
+            &locks,
+        );
+        let horizon = simplify_horizon_mesh(&lod2, &locks);
+        for mesh in [&lod1, &lod2, &horizon] {
+            assert!(mesh.triangles.len() < terrain.triangles.len());
+            let index = TriangleIndex::new(mesh);
+            for step in 0..=64_u8 {
+                let (height, _) =
+                    sample_mesh_surface(mesh, &index, 0.5, 0.75 * f32::from(step) / 64.0);
+                assert!(height < 0.0, "estuary closed at step {step}");
+            }
+        }
+    }
+
+    #[test]
     fn a_locked_road_does_not_stretch_the_surrounding_terrain() {
         let mut source = Mesh::delaunay(&[Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]);
         for _ in 0..6 {
@@ -648,8 +745,8 @@ mod tests {
             vertex.z = (vertex.x * 3.0).sin() * (vertex.y * 3.0).sin() * 0.2;
         }
         lod2.calculate_normals();
-        let horizon = simplify_horizon_mesh(&lod2);
-        assert_eq!(horizon, simplify_horizon_mesh(&lod2));
+        let horizon = simplify_horizon_mesh(&lod2, &[]);
+        assert_eq!(horizon, simplify_horizon_mesh(&lod2, &[]));
         assert!(!horizon.triangles.is_empty());
         assert!(horizon.triangles.len() <= lod2.triangles.len() / 4);
         assert!(

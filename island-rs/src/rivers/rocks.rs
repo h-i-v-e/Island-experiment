@@ -176,7 +176,7 @@ impl<'a> RiverRockGenerator<'a> {
     }
 }
 
-pub(super) fn generate_river_rock_mesh(seed: u64, terrain: &Mesh, coverage: &[u8]) -> Mesh {
+pub(crate) fn generate_river_rock_mesh(seed: u64, terrain: &Mesh, coverage: &[u8]) -> Mesh {
     RiverRockGenerator::new(seed, terrain, coverage).generate()
 }
 

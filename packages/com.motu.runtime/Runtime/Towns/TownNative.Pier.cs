@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
@@ -6,6 +7,8 @@ namespace Motu.Towns
 {
     internal static partial class TownNative
     {
+        private const int MaximumHarbourFitAttempts = 4;
+
         [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
         private static extern int FindMotuCapitalMouth([MarshalAs(UnmanagedType.LPUTF8Str)] string input,
             byte multiple, [Out] float[] position);
@@ -14,8 +17,9 @@ namespace Motu.Towns
         private static extern IntPtr SurveyCoastalCapitalPiers(IntPtr island, float mouthX, float mouthY);
 
         [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
-        private static extern IntPtr ExportPavedCapitalPier(IntPtr island,
-            [MarshalAs(UnmanagedType.LPUTF8Str)] string layout, ulong seed);
+        private static extern int CommitCoastalTownHarbour(IntPtr island,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string roads, [MarshalAs(UnmanagedType.LPUTF8Str)] string layout,
+            ulong seed, out IntPtr report);
 
         [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr PrepareCoastalCapitalPier(IntPtr island,
@@ -23,6 +27,10 @@ namespace Motu.Towns
 
         [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr PrepareCoastalFallbackPier(IntPtr island,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+        [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
+        private static extern int ConnectStartingHarbourAccess(IntPtr island,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
 
         [Serializable] private class PierRequest
@@ -48,6 +56,16 @@ namespace Motu.Towns
             public string reason;
         }
 
+        [Serializable] internal sealed class PierCandidateLanding
+        {
+            public float[] start;
+        }
+
+        [Serializable] private sealed class PierCandidateExclusions
+        {
+            public List<PierCandidateLanding> landings;
+        }
+
         private static string SurveyPierCandidates(IntPtr island, string input, bool multiple)
         {
             var position = new float[2];
@@ -56,25 +74,51 @@ namespace Motu.Towns
             if (status == 0) return null;
             var survey = SurveyCoastalCapitalPiers(island, position[0], position[1]);
             if (survey == IntPtr.Zero) throw Error("Capital pier survey", GetLastCoastalTownError());
-            try { return Marshal.PtrToStringUTF8(survey); }
-            finally { FreeCoastalTownJson(survey); }
+            var candidates = ReadPierReport(survey);
+            return candidates == "[]" ? null : candidates;
         }
 
-        private static void ExportCapitalPier(IntPtr island, TownPreparedData town, ulong seed)
+        private static TownPreparedData PrepareTownRoads(IntPtr island, ulong seed, string candidates,
+            Func<string, List<PierCandidateLanding>, TownPreparedData> plan)
         {
-            if (!string.IsNullOrEmpty(town.pier_layout_json))
+            var excluded = new List<PierCandidateLanding>(MaximumHarbourFitAttempts);
+            for (var attempt = 0; candidates != null && attempt < MaximumHarbourFitAttempts; attempt++)
             {
-                var report = ExportPavedCapitalPier(island, town.pier_layout_json, seed);
-                if (report == IntPtr.Zero) throw Error("Paved capital pier export", GetLastCoastalTownError());
-                ReadCapitalPier(town, report);
+                var trial = plan(candidates, excluded);
+                if (string.IsNullOrEmpty(trial.pier_layout_json)) break;
+                var status = CommitCoastalTownHarbour(island, trial.roads_json, trial.pier_layout_json, seed, out var report);
+                if (status == 1 && report != IntPtr.Zero)
+                {
+                    ApplyCapitalPierReport(trial, ReadPierReport(report));
+                    if (trial.pier == null)
+                        throw new InvalidOperationException("The native harbour commit returned an invalid pier report.");
+                    return trial;
+                }
+                if (status != RoadGeometryRejected) throw Error("Town harbour preparation", GetLastCoastalTownError());
+                var landing = JsonUtility.FromJson<PierCandidateLanding>(trial.pier_layout_json);
+                if (landing?.start?.Length != 3)
+                    throw new InvalidOperationException("The town planner returned an invalid pier landing.");
+                excluded.Add(landing);
             }
+
+            var town = plan(null, null);
+            if (string.IsNullOrEmpty(town.roads_json)) return town;
+            var roadStatus = ApplyCoastalTownRoadsJson(island, town.roads_json);
+            if (roadStatus == 1) return town;
+            if (roadStatus != RoadGeometryRejected) throw Error("Town road grading", GetLastCoastalTownError());
+            Debug.LogWarning("Coastal settlements omitted after native road grading rejected the network: "
+                + Marshal.PtrToStringUTF8(GetLastCoastalTownError()));
+            return null;
+        }
+
+        private static void LinkSettlementPier(IntPtr island, TownPreparedData town, ulong seed)
+        {
             if (town.pier != null)
             {
                 town.pier.settlement = Array.Find(town.settlements ?? Array.Empty<TownSettlement>(),
                     settlement => settlement?.kind == "capital");
                 return;
             }
-            town.pier_layout_json = null;
             PrepareSettlementPier(town,
                 settlement => PrepareSettlementPierReport(island, town, settlement, seed),
                 centre => PrepareCoastalPierReport(island, town, centre, seed));
@@ -123,15 +167,21 @@ namespace Motu.Towns
         private static string PrepareCoastalPierReport(IntPtr island, TownPreparedData town, float[] centre, ulong seed,
             bool harbour = false)
         {
+            var request = CreateCoastalPierRequest(town, centre, seed, harbour);
+            return PreparePierReport(island, town, request, PrepareCoastalFallbackPier);
+        }
+
+        private static CoastalPierRequest CreateCoastalPierRequest(TownPreparedData town, float[] centre, ulong seed,
+            bool harbour)
+        {
             const float midpoint = TownRenderer.NativeWorldSizeMetres * .5f;
-            var request = new CoastalPierRequest
+            return new CoastalPierRequest
             {
                 centre = centre ?? new[] { midpoint, midpoint },
                 blockers = town.routing_blockers ?? Array.Empty<TownTrackBlocker>(),
                 seed = seed,
                 harbour = harbour,
             };
-            return PreparePierReport(island, town, request, PrepareCoastalFallbackPier);
         }
 
         private static TownPreparedData PrepareCoastalPierWithoutTowns(IntPtr island, ulong seed, bool harbour)
@@ -141,12 +191,39 @@ namespace Motu.Towns
             return town.pier != null ? town : null;
         }
 
-        private static void PrepareOpenCoastPier(IntPtr island, TownPreparedData town, ulong seed, bool harbour)
+        private static void CompleteStartingHarbour(IntPtr island, TownPreparedData town, TownPreparedData prepared,
+            ulong seed)
+        {
+            if (prepared.pier == null)
+            {
+                PrepareOpenCoastPier(island, town, seed, harbour: true);
+                return;
+            }
+
+            town.pier = prepared.pier;
+            town.pierDiagnostic = prepared.pierDiagnostic;
+            var request = CreateCoastalPierRequest(town, null, seed, harbour: true);
+            var status = ConnectStartingHarbourAccess(island, JsonUtility.ToJson(request));
+            if (status < 0) throw Error("Starting harbour access", GetLastCoastalTownError());
+            if (status == 1)
+            {
+                town.pier.access_connected = true;
+                town.pierDiagnostic = null;
+            }
+        }
+
+        private static void PrepareOpenCoastPier(IntPtr island, TownPreparedData town, ulong seed, bool harbour,
+            bool reportMissing = true)
         {
             var report = PrepareCoastalPierReport(island, town, null, seed, harbour);
             if (report == null) return;
             ApplyCapitalPierReport(town, report, TownPierSite.Coast, requireHarbourWall: harbour);
-            if (harbour && town.pier == null)
+            if (harbour && reportMissing) ReportMissingStartingHarbour(town);
+        }
+
+        private static void ReportMissingStartingHarbour(TownPreparedData town)
+        {
+            if (town.pier == null)
                 Debug.LogWarning($"Starting harbour unavailable ({town.pierDiagnostic ?? "no surveyed berth"}).");
         }
 
@@ -170,9 +247,6 @@ namespace Motu.Towns
             }
             return ReadPierReport(report);
         }
-
-        private static void ReadCapitalPier(TownPreparedData town, IntPtr report) =>
-            ApplyCapitalPierReport(town, ReadPierReport(report));
 
         private static string ReadPierReport(IntPtr report)
         {

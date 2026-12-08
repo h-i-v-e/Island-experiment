@@ -9,6 +9,7 @@ use crate::{ISLAND_WORLD_METRES, Mesh, Vec2, mesh::EdgeSplitStencil, roads::Road
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    mem,
     ops::{Add, Mul},
 };
 
@@ -82,6 +83,27 @@ impl Island {
             areas.push(TownProtectedTerrain::new(min, max));
         }
         extend_lake_reservations(&self.river_mesh, &mut areas);
+        if let Some(harbour) = &self.harbour {
+            let [min, max] = self.terrain.harbour_sampling_bounds.map_or_else(
+                || harbour.excavation_bounds(),
+                |bounds| bounds.map(|point| point * size),
+            );
+            areas.push(TownProtectedTerrain::new(min, max));
+            for clearance in harbour
+                .wall_clearances()
+                .into_iter()
+                .chain([harbour.layout.land_clearance()])
+            {
+                let (sine, cosine) = clearance.yaw.sin_cos();
+                let [width, length] = clearance.half_extents;
+                let extent = Vec2::new(
+                    cosine.abs().mul_add(width, sine.abs() * length),
+                    sine.abs().mul_add(width, cosine.abs() * length),
+                );
+                let centre = Vec2::from_array(clearance.centre);
+                areas.push(TownProtectedTerrain::new(centre - extent, centre + extent));
+            }
+        }
         areas
     }
 
@@ -92,12 +114,95 @@ impl Island {
     /// Rejects invalid or already-applied grades, unsafe cuts, protected areas,
     /// or collision-surface refinement exceeding the vertex budget.
     pub fn apply_town_roads(&mut self, roads: &RoadNetwork) -> Result<(), String> {
+        self.with_town_road_candidate(roads, |_| Ok(Some(())))?;
+        Ok(())
+    }
+
+    /// Exposes the proposed grade to a waterfront fit before accepting it.
+    /// A rejected fit must leave the supplied island untouched.
+    pub(crate) fn with_town_road_candidate<T>(
+        &mut self,
+        roads: &RoadNetwork,
+        attempt: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
+        let Some(StagedTownRoads {
+            terrain,
+            lods,
+            additions,
+        }) = self.stage_town_roads(roads)?
+        else {
+            return attempt(self);
+        };
+        let mut old_terrain = mem::replace(&mut self.terrain, terrain);
+        let old_lods = mem::replace(&mut self.coarser_lods, lods);
+        let previous_wear = &mut old_terrain.disturbed_ground;
+        if !previous_wear.is_empty() {
+            let previous_len = previous_wear.len();
+            extend_field(previous_wear, &additions);
+            for (ground, &wear) in self
+                .terrain
+                .disturbed_ground
+                .iter_mut()
+                .zip(&*previous_wear)
+            {
+                *ground = ground.max(wear);
+            }
+            previous_wear.truncate(previous_len);
+        }
+        let lengths = [
+            self.material.values.len(),
+            self.environment.values.len(),
+            self.distance_to_land.len(),
+            self.submerged_river_carve.len(),
+        ];
+        extend_field(&mut self.material.values, &additions);
+        extend_field(&mut self.environment.values, &additions);
+        extend_field(&mut self.distance_to_land, &additions);
+        extend_field(&mut self.submerged_river_carve, &additions);
+
+        let result = attempt(self);
+        if !matches!(&result, Ok(Some(_))) {
+            self.terrain = old_terrain;
+            self.coarser_lods = old_lods;
+            let [material, environment, shore, river] = lengths;
+            self.material.values.truncate(material);
+            self.environment.values.truncate(environment);
+            self.distance_to_land.truncate(shore);
+            self.submerged_river_carve.truncate(river);
+            return result;
+        }
+
+        if let Some(decorations) = self.decorations.get_mut() {
+            decorations.bushes.retain(|point| {
+                let centre = point.truncate() * ISLAND_WORLD_METRES;
+                !self.terrain.road_corridor_overlaps(
+                    centre - SHRUB_RADIUS_METRES,
+                    centre + SHRUB_RADIUS_METRES,
+                )
+            });
+        }
+        let [old_lod1, _] = old_lods;
+        // Track routing needs the original terrain-wide sampling density.
+        // Edge costs still use the newly graded LOD0 for all heights and surfaces.
+        self.terrain.cart_track_routing_mesh = Some(Mesh {
+            vertices: old_lod1.vertices,
+            triangles: old_lod1.triangles,
+            ..Mesh::default()
+        });
+        #[cfg(feature = "surface-atlas")]
+        {
+            self.surface_atlases = super::surface_atlas::SurfaceAtlasCache::default();
+        }
+        result
+    }
+
+    fn stage_town_roads(&self, roads: &RoadNetwork) -> Result<Option<StagedTownRoads>, String> {
         roads.validate()?;
         if roads.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let Some((min, max)) = roads.bounds() else {
-            return Ok(());
+            return Ok(None);
         };
         if self.terrain.road_sampling_bounds.is_some() {
             return Err("road terrain has already been prepared on this island".into());
@@ -112,11 +217,12 @@ impl Island {
         let GradedMesh {
             mesh,
             additions,
-            mut disturbance,
+            disturbance,
         } = grade_mesh(self.terrain.mesh(), roads, &corridor)?;
         let preserve = |point: crate::Vec3| {
             let location = point.truncate() * ISLAND_WORLD_METRES;
             CoastalStripField::is_blend_vertex(point)
+                || super::lod::is_estuary_vertex(point, &self.estuary_locks)
                 || protected.iter().any(|area| {
                     let (min, max) = area.bounds();
                     location.cmpge(min).all() && location.cmple(max).all()
@@ -137,43 +243,15 @@ impl Island {
         let bounds = [min, max].map(|point| point / ISLAND_WORLD_METRES);
         let mut terrain = Terrain::with_index(mesh, index);
         terrain.road_sampling_bounds = Some(bounds);
+        terrain.harbour_sampling_bounds = self.terrain.harbour_sampling_bounds;
         terrain.road_coverage = Some(corridor);
-        let mut previous_wear = std::mem::take(&mut self.terrain.disturbed_ground);
-        if !previous_wear.is_empty() {
-            extend_field(&mut previous_wear, &additions);
-            for (ground, wear) in disturbance.iter_mut().zip(previous_wear) {
-                *ground = ground.max(wear);
-            }
-        }
         terrain.disturbed_ground = disturbance;
 
-        extend_field(&mut self.material.values, &additions);
-        extend_field(&mut self.environment.values, &additions);
-        extend_field(&mut self.distance_to_land, &additions);
-        extend_field(&mut self.submerged_river_carve, &additions);
-        if let Some(decorations) = self.decorations.get_mut() {
-            decorations.bushes.retain(|point| {
-                let centre = point.truncate() * ISLAND_WORLD_METRES;
-                !terrain.road_corridor_overlaps(
-                    centre - SHRUB_RADIUS_METRES,
-                    centre + SHRUB_RADIUS_METRES,
-                )
-            });
-        }
-        let [old_lod1, _] = std::mem::replace(&mut self.coarser_lods, lods);
-        // Track routing needs the original terrain-wide sampling density.
-        // Edge costs still use the newly graded LOD0 for all heights and surfaces.
-        terrain.cart_track_routing_mesh = Some(Mesh {
-            vertices: old_lod1.vertices,
-            triangles: old_lod1.triangles,
-            ..Mesh::default()
-        });
-        self.terrain = terrain;
-        #[cfg(feature = "surface-atlas")]
-        {
-            self.surface_atlases = super::surface_atlas::SurfaceAtlasCache::default();
-        }
-        Ok(())
+        Ok(Some(StagedTownRoads {
+            terrain,
+            lods,
+            additions,
+        }))
     }
 
     fn validate_road_corridor(
@@ -212,6 +290,12 @@ impl Island {
         }
         Ok(())
     }
+}
+
+struct StagedTownRoads {
+    terrain: Terrain,
+    lods: [Mesh; 2],
+    additions: Vec<EdgeSplitStencil>,
 }
 
 fn extend_lake_reservations(water: &Mesh, areas: &mut Vec<TownProtectedTerrain>) {
@@ -699,6 +783,44 @@ mod tests {
 
     fn fixture() -> Island {
         Island::shared_forest_fixture(ForestOptions::default())
+    }
+
+    #[test]
+    fn a_rejected_waterfront_fit_restores_the_island_before_the_next_grade() {
+        let mut island = fixture();
+        island.terrain.disturbed_ground = vec![0.1; island.terrain.mesh.vertices.len()];
+        let candidate = road(Vec2::new(645., 650.), Vec2::new(675., 650.), 39.);
+        let original = island.clone();
+        let rejected = island
+            .with_town_road_candidate(&candidate, |staged| {
+                assert!(staged.terrain.has_road_coverage());
+                assert_eq!(
+                    staged.material.values.len(),
+                    staged.terrain.mesh.vertices.len()
+                );
+                Ok(None::<()>)
+            })
+            .unwrap();
+        assert!(rejected.is_none());
+        assert_eq!(island, original);
+
+        let rejected =
+            island.with_town_road_candidate::<()>(&candidate, |_| Err("unsafe harbour".into()));
+        assert_eq!(rejected.unwrap_err(), "unsafe harbour");
+        assert_eq!(island, original);
+
+        let alternate = road(Vec2::new(645., 660.), Vec2::new(675., 660.), 39.);
+        island.apply_town_roads(&alternate).unwrap();
+        assert!(
+            !island
+                .terrain
+                .paved_road_overlaps(Vec2::new(655., 650.), Vec2::new(655., 650.),)
+        );
+        assert!(
+            island
+                .terrain
+                .paved_road_overlaps(Vec2::new(655., 660.), Vec2::new(655., 660.),)
+        );
     }
 
     #[test]

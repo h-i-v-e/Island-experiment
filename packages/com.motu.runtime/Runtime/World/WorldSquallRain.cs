@@ -9,6 +9,8 @@ namespace Motu.World
     {
         internal const float FallSpeed = 38f;
         internal const float ParticleLifetime = 1.35f;
+        private const float RoofReach = 32f;
+
         internal static Vector2 Drift(Vector2 wind) => Vector2.ClampMagnitude(wind * .85f, 40f);
 
         internal static bool IsSheltered(Camera camera)
@@ -17,12 +19,36 @@ namespace Motu.World
             var scene = camera.gameObject.scene;
             if (!scene.IsValid()) return false;
 
-            // Cast from the sky so one-sided deck and roof meshes count as cover.
-            const float roofReach = 32f;
-            var above = camera.transform.position + Vector3.up * roofReach;
-            return scene.GetPhysicsScene().Raycast(above, Vector3.down, out var hit, roofReach - .02f,
-                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
-                && hit.collider is not CharacterController;
+            var physics = scene.GetPhysicsScene();
+            var above = camera.transform.position + Vector3.up * RoofReach;
+            if (!HasOverheadCover(physics, above)) return false;
+
+            // A yardarm can cross the centre ray as the ship rolls. A roof
+            // shelters the camera and most of the space immediately around it.
+            const float coverRadius = .45f;
+            var across = Vector3.right * coverRadius;
+            var along = Vector3.forward * coverRadius;
+            int nearbyHits = HasOverheadCover(physics, above + across) ? 1 : 0;
+            nearbyHits += HasOverheadCover(physics, above - across) ? 1 : 0;
+            nearbyHits += HasOverheadCover(physics, above + along) ? 1 : 0;
+            nearbyHits += HasOverheadCover(physics, above - along) ? 1 : 0;
+            return nearbyHits >= 3;
+        }
+
+        private static bool HasOverheadCover(PhysicsScene physics, Vector3 above)
+        {
+            // Cast from above for one-sided deck and roof meshes. Look past
+            // nearly vertical surfaces (such as canvas) to find a roof below.
+            float reach = RoofReach - .02f;
+            while (reach > 0 && physics.Raycast(above, Vector3.down, out var hit, reach,
+                Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore))
+            {
+                if (hit.normal.y >= .25f && hit.collider is not CharacterController) return true;
+                float advance = hit.distance + .001f;
+                above += Vector3.down * advance;
+                reach -= advance;
+            }
+            return false;
         }
 
         internal static float IntensityAt(WorldSquallState state, SquallWeatherSettings settings,

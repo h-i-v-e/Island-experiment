@@ -13,8 +13,8 @@ use super::{
     WaterfallPinEnvironment, WaterfallTerrainConstraints, build_river_footprint,
     derive_waterfall_patches, detect_failed_final_waterfalls, encode_bank_distance_in_uv,
     enforce_final_waterfall_edge_relationships, enforce_waterfall_downstream_ceiling,
-    generate_river_rock_mesh, is_river_bed_triangle, is_river_boundary, mark_river_boundary,
-    pin_waterfalls_to_terrain, rebuild_final_waterfall_support_mask, recess_waterfall_notches,
+    is_river_bed_triangle, is_river_boundary, mark_river_boundary, pin_waterfalls_to_terrain,
+    rebuild_final_waterfall_support_mask, recess_waterfall_notches,
     repair_collapsed_waterfall_banks, river_topology_masks, smooth_final_waterfall_patches,
     smooth_pinned_waterfall_terrain, smoothstep, squish_waterfall_downstream_spikes,
 };
@@ -1834,11 +1834,12 @@ pub(super) struct RiverFootprint {
 }
 
 pub(super) struct BuiltRiverGeometry {
+    #[cfg(test)]
     pub(super) river_mesh: Mesh,
     pub(super) lake_channels: Option<super::lakes::LakeChannels>,
     pub(super) river_bed: Vec<bool>,
     pub(super) water_bed: Vec<bool>,
-    pub(super) river_rock_mesh: Mesh,
+    pub(super) river_coverage: Vec<u8>,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
     pub(super) failed_waterfalls: Vec<usize>,
 }
@@ -1906,7 +1907,6 @@ pub(super) struct RiverGeometryBuilder<'a> {
     network: &'a RiverNetwork,
     terrain: &'a mut Mesh,
     material: &'a mut SurfaceMaterial,
-    seed: u64,
     buffers: RiverMeshBuffers,
 }
 
@@ -1915,7 +1915,6 @@ impl<'a> RiverGeometryBuilder<'a> {
         network: &'a RiverNetwork,
         terrain: &'a mut Mesh,
         material: &'a mut SurfaceMaterial,
-        seed: u64,
     ) -> Self {
         let footprint = build_river_footprint(network, terrain, &terrain.adjacency(), true);
         let attributes = river_mesh_attributes(terrain, &footprint.owner);
@@ -1923,12 +1922,15 @@ impl<'a> RiverGeometryBuilder<'a> {
             network,
             terrain,
             material,
-            seed,
             buffers: RiverMeshBuffers::new(footprint.coverage, attributes),
         }
     }
 
-    pub(super) fn build(mut self, lake_shore: Option<&LakeShorePin>) -> BuiltRiverGeometry {
+    pub(super) fn build(
+        mut self,
+        lake_shore: Option<&LakeShorePin>,
+        defer_surface: bool,
+    ) -> BuiltRiverGeometry {
         self.refine_channel();
         let patches = derive_waterfall_patches(self.network, self.terrain);
         super::finishing::align_waterfall_corridors(self.terrain, &mut self.buffers, &patches);
@@ -1972,15 +1974,14 @@ impl<'a> RiverGeometryBuilder<'a> {
         );
         self.terrain.calculate_normals();
         let mut water_bed = vec![false; self.terrain.vertices.len()];
-        let (river_mesh, lake_channels) = if self.network.lakes.lakes.is_empty() {
+        let (river_mesh, lake_channels) = if !defer_surface && self.network.lakes.lakes.is_empty() {
             (
                 super::surface::build_water_faces(
                     self.terrain,
                     &water.visible,
                     &water.heights,
                     &self.buffers.river_uv,
-                    &[],
-                    &[],
+                    super::surface::WaterFaceMasks::default(),
                     &mut water_bed,
                 ),
                 None,
@@ -1992,6 +1993,7 @@ impl<'a> RiverGeometryBuilder<'a> {
                     visible: water.visible,
                     heights: water.heights,
                     uv: std::mem::take(&mut self.buffers.river_uv),
+                    owners: Vec::new(),
                 }),
             )
         };
@@ -2161,7 +2163,7 @@ impl<'a> RiverGeometryBuilder<'a> {
         self,
         patches: &[WaterfallPatch],
         mut river_mesh: Mesh,
-        lake_channels: Option<super::lakes::LakeChannels>,
+        mut lake_channels: Option<super::lakes::LakeChannels>,
         water_bed: Vec<bool>,
     ) -> BuiltRiverGeometry {
         let failed_waterfalls = if ENABLE_FINAL_WATERFALL_REJECTION {
@@ -2176,17 +2178,16 @@ impl<'a> RiverGeometryBuilder<'a> {
         };
         let river_bed = river_topology_masks(self.terrain, &self.buffers.coverage).0;
         encode_bank_distance_in_uv(&mut river_mesh);
-        let river_rock_mesh = if failed_waterfalls.is_empty() {
-            generate_river_rock_mesh(self.seed, self.terrain, &self.buffers.coverage)
-        } else {
-            Mesh::default()
-        };
+        if let Some(channels) = &mut lake_channels {
+            channels.owners = self.buffers.owners;
+        }
         BuiltRiverGeometry {
+            #[cfg(test)]
             river_mesh,
             lake_channels,
             river_bed,
             water_bed,
-            river_rock_mesh,
+            river_coverage: self.buffers.coverage,
             waterfall_feet: patches.iter().copied().map(WaterfallPatch::foot).collect(),
             failed_waterfalls,
         }

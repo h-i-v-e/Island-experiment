@@ -22,6 +22,18 @@ struct Request {
     input: TownInput,
     #[serde(default)]
     pier_candidates: Vec<motu::piers::PierLayout>,
+    #[serde(default)]
+    pier_exclusions: PierExclusions,
+}
+
+#[derive(Default, Deserialize)]
+struct PierExclusions {
+    landings: Vec<RejectedLanding>,
+}
+
+#[derive(Deserialize)]
+struct RejectedLanding {
+    start: [f32; 3],
 }
 
 fn error(message: &str) {
@@ -31,16 +43,23 @@ fn error(message: &str) {
 }
 
 fn generate(request: &str, base: &Path) -> Result<CString, String> {
-    let request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let mut request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
     let capital = parse_recipe(request.recipe)?;
     let village = request
         .village
         .map(parse_recipe)
         .transpose()
         .map_err(|error| format!("village recipe: {error}"))?;
-    if request.pier_candidates.len() > 16 {
-        return Err("at most 16 surveyed pier candidates are supported".into());
+    if request.pier_candidates.len() > 16 || request.pier_exclusions.landings.len() > 16 {
+        return Err("at most 16 surveyed pier candidates or exclusions are supported".into());
     }
+    request.pier_candidates.retain(|candidate| {
+        !request.pier_exclusions.landings.iter().any(|landing| {
+            let [x, y, _] = landing.start;
+            // Grading can change the Z of the landing. Match the horizontal position.
+            motu::Vec2::new(x, y).distance_squared(candidate.start.truncate()) < 0.01_f32.powi(2)
+        })
+    });
     let output = crate::town::generate_with_piers(
         &capital,
         village.as_ref(),
@@ -110,7 +129,7 @@ fn parse_recipe(mut recipe: serde_json::Value) -> Result<TownRecipe, String> {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn GetMotuTownApiVersion() -> u32 {
-    2
+    3
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn GetLastMotuTownError() -> *const c_char {
@@ -192,7 +211,7 @@ mod tests {
     use super::*;
     #[test]
     fn null_and_invalid_native_requests_report_errors() {
-        assert_eq!(GetMotuTownApiVersion(), 2);
+        assert_eq!(GetMotuTownApiVersion(), 3);
         assert!(unsafe { CreateMotuTown(ptr::null(), ptr::null()) }.is_null());
         let request = CString::new("{}").unwrap();
         assert!(unsafe { CreateMotuTown(request.as_ptr(), ptr::null()) }.is_null());

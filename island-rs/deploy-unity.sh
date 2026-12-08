@@ -17,6 +17,8 @@ if [ ! -f "$unity_dir/ProjectSettings/ProjectVersion.txt" ]; then
 fi
 
 cd "$crate_dir"
+# Apple Silicon dyld rejects the stripped LINKEDIT layout on this build.
+export CARGO_PROFILE_RELEASE_STRIP=${CARGO_PROFILE_RELEASE_STRIP:-none}
 cargo build --release --lib --locked --no-default-features --features surface-atlas
 
 target_dir=${CARGO_TARGET_DIR:-target}

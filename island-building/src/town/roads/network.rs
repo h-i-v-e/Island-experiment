@@ -825,10 +825,39 @@ mod tests {
                 width: 16.,
             },
         };
+        let rejected = PierLayout {
+            shore: pier.shore - Vec2::Y,
+            ..pier
+        };
+        let candidates = [rejected, pier].into_iter().map(|layout| {
+            let land = layout.land_clearance();
+            let footprint = crate::town::ClearanceRect {
+                centre: land.centre,
+                half_extents: land.half_extents,
+                yaw: land.yaw,
+            };
+            (layout, footprint)
+        });
+        let mut rejected_routes = 0;
         let streets = streets
-            .with_pier(root, Vec2::ZERO, &[pier], &settings, &input, &|| false)
+            .with_pier(
+                root,
+                candidates,
+                &settings,
+                &input,
+                &|| false,
+                |trial, _| {
+                    if trial.pier.unwrap().shore == rejected.shore {
+                        rejected_routes += 1;
+                        return None;
+                    }
+                    Some(trial)
+                },
+            )
             .unwrap()
             .expect("straight route to the open shore");
+        assert!((1..=8).contains(&rejected_routes));
+        assert_eq!(streets.pier.unwrap().shore, pier.shore);
         let route = streets.plan.routes.last().unwrap();
         assert!(matches!(route.kind, RouteKind::Pier(0)));
         let start = streets.plan.nodes[streets.plan.sections[route.sections.start].edge.start];

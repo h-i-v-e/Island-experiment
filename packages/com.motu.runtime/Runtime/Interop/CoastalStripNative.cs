@@ -6,7 +6,7 @@ namespace Motu.Interop
     internal static class CoastalStripNative
     {
         internal const uint ApiVersion = 1;
-        internal const uint AlgorithmRevision = 16;
+        internal const uint AlgorithmRevision = 20;
 
         [StructLayout(LayoutKind.Sequential)]
         internal struct Options

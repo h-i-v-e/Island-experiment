@@ -153,14 +153,147 @@ fn cut_extends_through_a_shoal_beyond_the_mouth_into_deep_open_water() {
         }
     };
     let plan = find_coastal_harbour(0., SEA, BOUNDS, &shelf, &|_| true, Some).unwrap();
-    assert!(plan.natural_water >= 149.);
+    assert!(plan.exit_fade() >= 149.);
     assert!(plan.bed_height(Vec2::new(plan.frame.origin.x, -140.), -0.5) <= -DREDGED_DEPTH + 0.01);
-    let open_sea = plan.frame.point(0., plan.natural_water + EXIT_BLEND + 1.);
+    let open_sea = plan.frame.point(0., plan.exit_fade() + EXIT_BLEND + 1.);
     assert!((plan.bed_height(open_sea, -8.) + 8.).abs() < f32::EPSILON);
     let shore = plan.frame.point(0., -5.);
     assert!((plan.bed_height(shore, 1.) - 1.).abs() < f32::EPSILON);
     let deep_in_harbour = plan.layout.berth.approach.truncate();
     assert!((plan.bed_height(deep_in_harbour, -12.) + 12.).abs() < f32::EPSILON);
+}
+
+#[test]
+fn works_survey_keeps_the_existing_straight_harbour() {
+    let (plan, route) = find_coastal_harbour_with_works(
+        0.,
+        SEA,
+        BOUNDS,
+        &coast,
+        &|_| true,
+        &|_| false,
+        |plan, route| Some((plan, route)),
+    )
+    .unwrap();
+    assert_eq!(plan, harbour());
+    assert!(route.is_none());
+}
+
+#[test]
+fn obstructed_exit_bends_around_shelf_from_the_preferred_harbour() {
+    let bounds = [Vec2::new(-185., -350.), Vec2::new(185., 65.)];
+    let shelf = |point: Vec2| {
+        if (-295. ..=-270.).contains(&point.y) && point.x.abs() <= 110. {
+            Some(-0.5)
+        } else {
+            coast(point)
+        }
+    };
+    let (plan, route) = find_coastal_harbour_with_works(
+        0.,
+        SEA,
+        bounds,
+        &shelf,
+        &|_| true,
+        &|_| true,
+        |plan, route| Some((plan, route)),
+    )
+    .expect("a course around the outside shelf should fit");
+    let route = route.expect("the outside shelf blocks the straight reach");
+    assert!(plan.layout.shore.x.abs() < 0.01, "{:?}", plan.layout.shore);
+    let outlet = route.release_waypoints();
+    assert!(outlet[0].distance(plan.frame.point(0., plan.channel_join())) < 0.01);
+    assert!(outlet.last().unwrap().x.abs() > 110.);
+    assert!(route.excavation_bounds().is_none());
+    let staged = |point| {
+        let basin_bed = plan.bed_height(point, shelf(point)?);
+        Some(route.bed_height(point, basin_bed))
+    };
+    assert!(plan.certify(&staged));
+    assert!(route.certify(&staged));
+    let turning_area = plan.layout.berth.approach.truncate();
+    let damaged = |point: Vec2| {
+        if point.distance(turning_area) < 1. {
+            Some(-2.)
+        } else {
+            staged(point)
+        }
+    };
+    assert!(!plan.certify(&damaged));
+    assert!(route.certify(&damaged));
+}
+
+#[test]
+fn outside_dredging_connects_the_basin_through_a_submerged_sill() {
+    let base = harbour();
+    let plan = HarbourPlan {
+        exit: HarbourExit::Channel,
+        ..base
+    };
+    let bounds = [Vec2::new(BOUNDS[0].x, -415.), BOUNDS[1]];
+    let sill = |point: Vec2| {
+        if (-265. ..=-250.).contains(&point.y) {
+            Some(-1.)
+        } else {
+            coast(point)
+        }
+    };
+    let survey = Survey {
+        sea_level: SEA,
+        bounds,
+        sample: &sill,
+    };
+    assert!(find_natural_water(&survey, plan.frame, plan.mouth).is_none());
+    let route = fit_outside_channel(&survey, &plan, &|_| true)
+        .expect("the submerged sill can be dredged before the open-water reach");
+    assert!(route.excavation_bounds().is_some());
+    let basin_bed = |point| Some(plan.bed_height(point, sill(point)?));
+    assert!(!route.certify(&basin_bed));
+    let final_bed = |point| Some(route.bed_height(point, basin_bed(point)?));
+    assert!(plan.certify(&final_bed));
+    assert!(route.certify(&final_bed));
+}
+
+#[test]
+fn channel_basin_preserves_dry_ground_and_honours_cut_exclusions() {
+    let base = harbour();
+    let plan = HarbourPlan {
+        exit: HarbourExit::Channel,
+        ..base
+    };
+    let turning_area = plan.layout.berth.approach.truncate();
+    let dry_bump = |point: Vec2| {
+        if point.distance(turning_area) < 2. {
+            Some(0.05)
+        } else {
+            coast(point)
+        }
+    };
+    for ground in [SEA, 0.05] {
+        assert!((plan.bed_height(turning_area, ground) - ground).abs() < f32::EPSILON);
+    }
+    let survey = Survey {
+        sea_level: SEA,
+        bounds: BOUNDS,
+        sample: &dry_bump,
+    };
+    assert!(!plan.wet_envelope(&survey));
+
+    let wet_bump = |point: Vec2| {
+        if point.distance(turning_area) < 2. {
+            Some(-0.5)
+        } else {
+            coast(point)
+        }
+    };
+    let survey = Survey {
+        sea_level: SEA,
+        bounds: BOUNDS,
+        sample: &wet_bump,
+    };
+    assert!(plan.wet_envelope(&survey));
+    let cut_allowed = |point: Vec2| point.distance(turning_area) > 2.;
+    assert!(fit_outside_channel(&survey, &plan, &cut_allowed).is_none());
 }
 
 #[test]

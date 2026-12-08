@@ -10,8 +10,10 @@ use crate::{
     collision::BoxCollider,
     terrain_support::{self, PlacementPose},
 };
-use motu::{Vec2, piers::PierLayout, roads::RoadNetwork};
+use motu::{piers::PierLayout, roads::RoadNetwork};
 use std::path::Path;
+
+const EXTRA_HARBOUR_ANCHOR_ATTEMPTS: u32 = 8;
 
 pub(super) struct Random(pub u64);
 impl Random {
@@ -406,12 +408,7 @@ fn accept_placement(
     }
     if let Some(streets) = placed.streets.take() {
         if let Some(pier) = streets.pier {
-            let land = pier.land_clearance();
-            let footprint = ClearanceRect {
-                centre: land.centre,
-                half_extents: land.half_extents,
-                yaw: land.yaw,
-            };
+            let footprint = pier_footprint(&pier);
             search.occupied.push(footprint);
             output.clearance.push(footprint);
             output.pier_layout = Some(pier);
@@ -443,17 +440,23 @@ fn find_placement(
     let mut site_attempt = 0;
     let mut alternate_sites = None;
     let mut fallback = None::<Placed>;
+    let mut town_without_pier = None::<(u32, Placed)>;
     let anchor = search.layout.anchor.map(|(_, pose)| pose);
     let attempts = if anchor.is_some() {
         1
     } else {
         settings.attempts_per_copy
     };
-    for _ in 0..attempts {
+    for attempt in 0..attempts {
         if (search.cancelled)() {
             return Err(TownError::Cancelled);
         }
-        if search.total_attempts >= settings.max_total_attempts || search.remaining_samples == 0 {
+        if search.total_attempts >= settings.max_total_attempts
+            || search.remaining_samples == 0
+            || town_without_pier
+                .as_ref()
+                .is_some_and(|(stop, _)| attempt >= *stop)
+        {
             break;
         }
         search.total_attempts += 1;
@@ -494,10 +497,18 @@ fn find_placement(
             }
         }
         if let Some(placed) = prefer_ring_frontage(placed, &mut fallback) {
-            return Ok(Some(placed));
+            if search.layout.piers.is_empty()
+                || placed
+                    .streets
+                    .as_ref()
+                    .is_some_and(|streets| streets.pier.is_some())
+            {
+                return Ok(Some(placed));
+            }
+            town_without_pier.get_or_insert((attempt + 1 + EXTRA_HARBOUR_ANCHOR_ATTEMPTS, placed));
         }
     }
-    Ok(fallback)
+    Ok(town_without_pier.map(|(_, town)| town).or(fallback))
 }
 
 fn find_frontage(
@@ -767,6 +778,13 @@ fn connect_street(
             )
         });
     } else {
+        let piers = search.layout.piers.iter().copied().filter_map(|pier| {
+            let footprint = pier_footprint(&pier);
+            (!overlaps(&footprint, &placed.clearance, settings.building_gap)
+                && !access_blocked(&footprint)
+                && !overlaps_any(&footprint, &search.access))
+            .then_some((pier, footprint))
+        });
         let core = enclose(shell_footprint(building), supports.clearance_bounds);
         let Some(streets) = roads::layout(
             core,
@@ -796,19 +814,21 @@ fn connect_street(
                 .flatten()
         };
         if let Some((root, access)) = approach(&streets) {
-            let centre = Vec2::new(pose.origin[0], pose.origin[1]);
-            if let Some(with_pier) = streets.with_pier(
+            if let Some((connected, access)) = streets.with_pier(
                 root,
-                centre,
-                search.layout.piers,
+                piers,
                 settings,
                 input,
                 search.cancelled,
-            )? && let Some((connected, access)) = approach(&with_pier)
-                && with_pier.same_component(root, connected)
-            {
+                |trial, footprint| {
+                    let (connected, access) = approach(&trial)?;
+                    (trial.same_component(root, connected)
+                        && !overlaps(footprint, &access.clearance, 0.))
+                    .then(|| (trial.finish(connected), access))
+                },
+            )? {
                 placed.access = Some(access);
-                placed.streets = Some(with_pier.finish(connected));
+                placed.streets = Some(connected);
             } else {
                 placed.access = Some(access);
                 placed.streets = Some(streets.finish(root));
@@ -816,6 +836,15 @@ fn connect_street(
         }
     }
     Ok(placed.access.is_some())
+}
+
+fn pier_footprint(pier: &PierLayout) -> ClearanceRect {
+    let land = pier.land_clearance();
+    ClearanceRect {
+        centre: land.centre,
+        half_extents: land.half_extents,
+        yaw: land.yaw,
+    }
 }
 
 fn stairs_clear_pavement(

@@ -7,7 +7,9 @@ mod wall;
 
 use super::{
     BERTH_LENGTH, BERTH_WIDTH, DECK_FREEBOARD, DECK_WIDTH, DEPTH_STEP, FENDER_GAP, MIN_DEPTH,
-    PierBerth, PierLayout, Survey, coastal_eastings, find_coastal_pier, inside, stations,
+    PierBerth, PierLayout, Survey,
+    channel::{DredgedChannel, plan_channel},
+    coastal_eastings, find_coastal_pier, inside, stations,
 };
 use crate::{DecorationClearance, Mesh, Vec2};
 pub(crate) use breakwater::BreakwaterPlan;
@@ -27,6 +29,8 @@ const TURNING_RADIUS: f32 = 28.;
 const TURN_PAST_DECK: f32 = TURNING_RADIUS + 4.;
 const MOUTH_PAST_TURN: f32 = TURNING_RADIUS + 8.;
 const MOUTH_WALL_OFFSET: f32 = CHANNEL_HALF_WIDTH + 6.5;
+// Clear the masonry and leave the hull room to straighten before the first bend.
+const CHANNEL_JOIN_PAST_MOUTH: f32 = 24.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HarbourPlan {
@@ -35,7 +39,13 @@ pub(crate) struct HarbourPlan {
     walls: [WallArm; 2],
     berth_start: f32,
     mouth: f32,
-    natural_water: f32,
+    exit: HarbourExit,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum HarbourExit {
+    Straight { natural_water: f32 },
+    Channel,
 }
 
 impl HarbourPlan {
@@ -43,16 +53,20 @@ impl HarbourPlan {
     pub(crate) fn bed_height(&self, point: Vec2, existing: f32) -> f32 {
         let local = self.frame.local(point);
         let depth = self.sea() - DREDGED_DEPTH;
-        if local.y <= 0. || local.y >= self.natural_water + EXIT_BLEND || existing <= depth {
+        let fade = self.exit_fade();
+        if local.y <= 0.
+            || local.y >= fade + EXIT_BLEND
+            || existing <= depth
+            || (self.exit == HarbourExit::Channel && existing >= self.sea())
+        {
             return existing;
         }
         let from_shore = smoothstep(0., 3., local.y);
-        let from_exit =
-            1. - smoothstep(self.natural_water, self.natural_water + EXIT_BLEND, local.y);
+        let from_exit = 1. - smoothstep(fade, fade + EXIT_BLEND, local.y);
         // Follow the wet edge of irregular beaches between the two wall roots.
         let naturally_wet = 1. - smoothstep(self.sea() - 0.25, self.sea() + 0.25, existing);
         let below_shore = naturally_wet.max(self.berth_cut(local, existing));
-        let [west, east] = self.water_edges(local.y);
+        let [west, east] = self.bed_edges(local.y);
         let across = (local.x - west).min(east - local.x);
         let from_walls = smoothstep(-BED_SIDE_BLEND, 0., across);
         let blend = from_shore * from_exit * below_shore * from_walls;
@@ -79,7 +93,7 @@ impl HarbourPlan {
         let across = [west + 6.5 - BED_SIDE_BLEND, east - 6.5 + BED_SIDE_BLEND];
         across
             .into_iter()
-            .flat_map(|x| [0., self.natural_water + EXIT_BLEND].map(|y| self.frame.point(x, y)))
+            .flat_map(|x| [0., self.exit_fade() + EXIT_BLEND].map(|y| self.frame.point(x, y)))
             .fold(
                 [Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)],
                 |[min, max], point| [min.min(point), max.max(point)],
@@ -111,6 +125,28 @@ impl HarbourPlan {
         ]
     }
 
+    fn bed_edges(&self, along: f32) -> [f32; 2] {
+        let [west, east] = self.water_edges(along);
+        if self.exit == HarbourExit::Channel {
+            // Give the join a full-depth shoulder for the refined terrain triangles.
+            let support = BERTH_SUPPORT * smoothstep(self.mouth + 4., self.mouth + 12., along);
+            [west - support, east + support]
+        } else {
+            [west, east]
+        }
+    }
+
+    fn channel_join(&self) -> f32 {
+        self.mouth + CHANNEL_JOIN_PAST_MOUTH
+    }
+
+    fn exit_fade(&self) -> f32 {
+        match self.exit {
+            HarbourExit::Straight { natural_water } => natural_water,
+            HarbourExit::Channel => self.channel_join() + BERTH_SUPPORT,
+        }
+    }
+
     fn berth_cut(&self, local: Vec2, existing: f32) -> f32 {
         let half_width = BERTH_WIDTH * 0.5 + BERTH_SUPPORT;
         let bow = self.berth_start - BERTH_SUPPORT;
@@ -124,13 +160,17 @@ impl HarbourPlan {
         smoothstep(-BERTH_CUT_BLEND, 0., clearance) * wet_approach
     }
 
-    fn wet_envelope(&self, survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>) -> bool {
+    /// Check the built berth, turning basin and straight mouth reach.
+    pub(crate) fn certify(&self, sample: &(impl Fn(Vec2) -> Option<f32> + ?Sized)) -> bool {
         let turn = self.frame.local(self.layout.berth.approach.truncate()).y;
         let depth_at = |x, y| {
-            let point = self.frame.point(x, y);
-            survey
-                .height(point)
-                .map(|height| self.sea() - self.bed_height(point, height))
+            sample(self.frame.point(x, y))
+                .filter(|bed| bed.is_finite())
+                .map(|bed| self.sea() - bed)
+        };
+        let exit = match self.exit {
+            HarbourExit::Straight { natural_water } => natural_water + EXIT_BLEND,
+            HarbourExit::Channel => self.channel_join(),
         };
         let berth_width = BERTH_WIDTH * 0.5 + BERTH_SUPPORT;
         let [bow, stern] = [
@@ -148,15 +188,21 @@ impl HarbourPlan {
                 .all(|x| depth_at(x, y).is_some_and(|depth| depth >= MIN_DEPTH))
         };
         support_survey()
-            && stations(
-                self.berth_start,
-                self.natural_water + EXIT_BLEND,
-                DEPTH_STEP,
-            )
-            .all(|y| deep_row(y, CHANNEL_HALF_WIDTH))
+            && stations(self.berth_start, exit, DEPTH_STEP).all(|y| deep_row(y, CHANNEL_HALF_WIDTH))
             && stations(-TURNING_RADIUS, TURNING_RADIUS, DEPTH_STEP).all(|offset| {
                 let width = (TURNING_RADIUS * TURNING_RADIUS - offset * offset).sqrt();
                 deep_row(turn + offset, width)
+            })
+    }
+
+    fn wet_envelope(&self, survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>) -> bool {
+        self.excavation_bounds()
+            .into_iter()
+            .all(|point| inside(point, survey.bounds))
+            && self.certify(&|point| {
+                survey
+                    .height(point)
+                    .map(|height| self.bed_height(point, height))
             })
     }
 }
@@ -193,7 +239,7 @@ impl HarbourFrame {
 }
 
 /// Search the same ocean-facing shoreline as the other coastal pier planner.
-/// The caller may reject a site whose required ground or meshes cannot be installed.
+#[cfg(test)]
 pub(crate) fn find_coastal_harbour<T>(
     preferred_x: f32,
     sea_level: f32,
@@ -202,46 +248,93 @@ pub(crate) fn find_coastal_harbour<T>(
     shoreline_allowed: &impl Fn(Vec2) -> bool,
     mut build: impl FnMut(HarbourPlan) -> Option<T>,
 ) -> Option<T> {
-    let [min, max] = bounds;
+    let survey = Survey {
+        sea_level,
+        bounds,
+        sample,
+    };
+    find_harbour(
+        preferred_x,
+        &survey,
+        shoreline_allowed,
+        None::<&fn(Vec2) -> bool>,
+        |plan, _| build(plan),
+    )
+}
+
+/// Check the straight harbour first and survey an outside route if the berth
+/// and mouth fit but the usual offshore approach is obstructed.
+pub(crate) fn find_coastal_harbour_with_works<T>(
+    preferred_x: f32,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    sample: &impl Fn(Vec2) -> Option<f32>,
+    shoreline_allowed: &impl Fn(Vec2) -> bool,
+    cut_allowed: &impl Fn(Vec2) -> bool,
+    build: impl FnMut(HarbourPlan, Option<DredgedChannel>) -> Option<T>,
+) -> Option<T> {
+    let survey = Survey {
+        sea_level,
+        bounds,
+        sample,
+    };
+    find_harbour(
+        preferred_x,
+        &survey,
+        shoreline_allowed,
+        Some(cut_allowed),
+        build,
+    )
+}
+
+fn find_harbour<T>(
+    preferred_x: f32,
+    survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
+    shoreline_allowed: &impl Fn(Vec2) -> bool,
+    cut_allowed: Option<&impl Fn(Vec2) -> bool>,
+    mut build: impl FnMut(HarbourPlan, Option<DredgedChannel>) -> Option<T>,
+) -> Option<T> {
+    let [min, max] = survey.bounds;
     if !preferred_x.is_finite()
-        || !sea_level.is_finite()
+        || !survey.sea_level.is_finite()
         || !min.is_finite()
         || !max.is_finite()
         || !min.cmplt(max).all()
     {
         return None;
     }
-    let survey = Survey {
-        sea_level,
-        bounds,
-        sample,
-    };
+    let mut fit = |shore| fit_harbour(survey, shore, shoreline_allowed, cut_allowed, &mut build);
+    // The straight pier survey can relocate to clear its approach. Try the
+    // preferred shore first when we can survey an outside route from it.
+    let preferred_shore = cut_allowed
+        .and_then(|_| survey.shore(preferred_x, min.y, max.y))
+        .filter(|shore| shoreline_allowed(*shore));
+    if let Some(result) = preferred_shore.and_then(&mut fit) {
+        return Some(result);
+    }
+
+    let next_shore_allowed = |shore| Some(shore) != preferred_shore && shoreline_allowed(shore);
     if let Some(pier) = find_coastal_pier(
         preferred_x,
-        sea_level,
-        bounds,
-        sample,
+        survey.sea_level,
+        survey.bounds,
+        survey.sample,
         shoreline_allowed,
         Some,
     ) {
-        return fit_near_landfall(&survey, pier.shore, shoreline_allowed, &mut build);
+        return fit_near_landfall(survey, pier.shore, &next_shore_allowed, fit);
     }
-    for shore in survey
+    survey
         .coastal_shores(preferred_x)
-        .filter(|p| shoreline_allowed(*p))
-    {
-        if let Some(result) = fit_harbour(&survey, shore, shoreline_allowed, &mut build) {
-            return Some(result);
-        }
-    }
-    None
+        .filter(|shore| next_shore_allowed(*shore))
+        .find_map(fit)
 }
 
 fn fit_near_landfall<T>(
     survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
     landfall: Vec2,
     shoreline_allowed: &impl Fn(Vec2) -> bool,
-    build: &mut impl FnMut(HarbourPlan) -> Option<T>,
+    mut fit: impl FnMut(Vec2) -> Option<T>,
 ) -> Option<T> {
     let [min, max] = survey.bounds;
     let mut eastings = coastal_eastings(landfall.x, survey.bounds)
@@ -267,7 +360,7 @@ fn fit_near_landfall<T>(
             .filter(|p| p.distance_squared(landfall) <= radius * radius)
         {
             pending.pop();
-            if let Some(result) = fit_harbour(survey, shore, shoreline_allowed, build) {
+            if let Some(result) = fit(shore) {
                 return Some(result);
             }
         }
@@ -279,8 +372,11 @@ fn fit_harbour<T>(
     survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
     shore: Vec2,
     shoreline_allowed: &impl Fn(Vec2) -> bool,
-    build: &mut impl FnMut(HarbourPlan) -> Option<T>,
+    cut_allowed: Option<&impl Fn(Vec2) -> bool>,
+    build: &mut impl FnMut(HarbourPlan, Option<DredgedChannel>) -> Option<T>,
 ) -> Option<T> {
+    let mut alternatives = Vec::new();
+    let mut straight_fit = false;
     for angle in [0_f32, 12., -12., 24., -24.] {
         let (sin, cos) = angle.to_radians().sin_cos();
         let axis = Vec2::new(sin, -cos);
@@ -316,16 +412,34 @@ fn fit_harbour<T>(
                         width: BERTH_WIDTH,
                     },
                 };
-                if let Some(plan) =
+                let Some(basin) =
                     fit_basin(survey, layout, frame, mouth, berth_start, shoreline_allowed)
-                    && let Some(result) = build(plan)
-                {
-                    return Some(result);
+                else {
+                    continue;
+                };
+                if let Some(natural_water) = find_natural_water(survey, frame, mouth) {
+                    let plan = HarbourPlan {
+                        exit: HarbourExit::Straight { natural_water },
+                        ..basin
+                    };
+                    if plan.wet_envelope(survey) {
+                        straight_fit = true;
+                        if let Some(result) = build(plan, None) {
+                            return Some(result);
+                        }
+                    }
+                }
+                if cut_allowed.is_some() && !straight_fit {
+                    alternatives.push(basin);
                 }
             }
         }
     }
-    None
+    let cut_allowed = cut_allowed.filter(|_| !straight_fit)?;
+    alternatives.into_iter().find_map(|plan| {
+        fit_outside_channel(survey, &plan, cut_allowed)
+            .and_then(|channel| build(plan, Some(channel)))
+    })
 }
 
 fn fit_basin(
@@ -352,21 +466,54 @@ fn fit_basin(
             shoreline_allowed,
         )?,
     ];
-    let natural_water = find_natural_water(survey, frame, mouth)?;
-    let plan = HarbourPlan {
+    Some(HarbourPlan {
         layout,
         frame,
         walls,
         berth_start,
         mouth,
-        natural_water,
+        exit: HarbourExit::Channel,
+    })
+}
+
+fn fit_outside_channel(
+    survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
+    plan: &HarbourPlan,
+    cut_allowed: &impl Fn(Vec2) -> bool,
+) -> Option<DredgedChannel> {
+    if !plan.wet_envelope(survey) || !basin_cut_allowed(survey, plan, cut_allowed) {
+        return None;
+    }
+    let staged_bed = |point| {
+        survey
+            .height(point)
+            .map(|height| plan.bed_height(point, height))
     };
-    (plan
-        .excavation_bounds()
-        .into_iter()
-        .all(|p| inside(p, survey.bounds))
-        && plan.wet_envelope(survey))
-    .then_some(plan)
+    plan_channel(
+        plan.frame.point(0., plan.channel_join()),
+        plan.layout.axis,
+        survey.sea_level,
+        survey.bounds,
+        &staged_bed,
+        cut_allowed,
+    )
+}
+
+fn basin_cut_allowed(
+    survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
+    plan: &HarbourPlan,
+    cut_allowed: &impl Fn(Vec2) -> bool,
+) -> bool {
+    stations(0., plan.exit_fade() + EXIT_BLEND, DEPTH_STEP).all(|along| {
+        let [west, east] = plan.bed_edges(along);
+        stations(west - BED_SIDE_BLEND, east + BED_SIDE_BLEND, DEPTH_STEP).all(|across| {
+            let point = plan.frame.point(across, along);
+            cut_allowed(point)
+                || survey
+                    .height(point)
+                    .is_some_and(|height| plan.bed_height(point, height) >= height)
+        })
+    })
 }
 
 fn find_natural_water(
