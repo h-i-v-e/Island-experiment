@@ -74,6 +74,7 @@ namespace Motu.World
         private bool firstPersonViewActive;
         private bool solarClockInitialized;
         private float solarTimeHours;
+        private double elapsedSolarHours;
         private float lunarPhase;
         private float currentSkyExposure = 1f;
         private float currentNightStrength;
@@ -87,6 +88,12 @@ namespace Motu.World
                 ? Mathf.Clamp(value.Value, -80f, 80f)
                 : (float?)null;
         }
+
+        /// <summary>Local hour on the world lighting clock, wrapped at midnight.</summary>
+        public float SolarTimeHours => solarTimeHours;
+
+        /// <summary>Simulated hours elapsed, including the accelerated night.</summary>
+        public double ElapsedSolarHours => elapsedSolarHours;
 
         public float SunLatitudeDegrees =>
             sunLatitudeOverrideDegrees ?? environmentSettings?.SunLatitudeDegrees ?? 0f;
@@ -373,9 +380,9 @@ namespace Motu.World
                 var clockRate = CelestialLighting.EvaluateClockRateMultiplier(
                     solarTimeHours,
                     environmentSettings.MidnightToNoonClockRateRatio);
-                solarTimeHours = Mathf.Repeat(
-                    solarTimeHours + deltaTime * 24f / cycleSeconds * clockRate,
-                    24f);
+                var solarHours = deltaTime * 24f / cycleSeconds * clockRate;
+                elapsedSolarHours += solarHours;
+                solarTimeHours = Mathf.Repeat(solarTimeHours + solarHours, 24f);
                 lunarPhase = Mathf.Repeat(
                     lunarPhase + deltaTime
                         / (cycleSeconds * CelestialLighting.LunarSynodicPeriodDays),
