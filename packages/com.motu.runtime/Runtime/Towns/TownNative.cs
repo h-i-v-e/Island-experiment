@@ -99,7 +99,7 @@ namespace Motu.Towns
                 throw Error("Town decoration clearance", GetLastCoastalTownError());
             if (startingPier != null) CompleteStartingHarbour(island, result, startingPier, tileSeed);
             else if (connectCoastalSeams) LinkSettlementPier(island, result, tileSeed);
-            if (connectSettlements && villageRecipeJson != null
+            if (connectSettlements && (villageRecipeJson != null || result.pier != null)
                 && ((result.road_exits?.Length ?? 0) > 0 || connectCoastalSeams))
                 result.cartTracks = PrepareCartTracks(island, result, connectCoastalSeams,
                     tileSeed, settlementNameCorpus, coastalSectionCount);
@@ -173,8 +173,8 @@ namespace Motu.Towns
             var pier = town.pier;
             if (pier?.clearance != null && string.IsNullOrEmpty(town.pier_layout_json))
             {
-                if (!pier.access_connected && pier.start?.Length == 3 && pier.end?.Length == 3
-                    && Array.Exists(settlements, site => site?.kind == "village" && site.building_count > 0))
+                if (pier.start?.Length == 3 && pier.end?.Length == 3
+                    && (town.road_exits?.Length ?? 0) > 0)
                 {
                     request = new PierCartTrackRequest
                     {

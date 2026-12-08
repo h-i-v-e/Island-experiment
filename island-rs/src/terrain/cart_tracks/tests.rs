@@ -2,15 +2,15 @@ use super::*;
 use crate::{ForestOptions, ISLAND_WORLD_METRES, River, RiverNode, Terrain};
 
 pub(super) fn fixture(elevation: impl Fn(Vec2) -> f32) -> Island {
-    fixture_at(100., elevation)
+    fixture_at(Vec2::splat(100.), elevation)
 }
 
-fn fixture_at(origin_x: f32, elevation: impl Fn(Vec2) -> f32) -> Island {
+fn fixture_at(origin: Vec2, elevation: impl Fn(Vec2) -> f32) -> Island {
     let mut island = Island::shared_forest_fixture(ForestOptions::default());
     let mut mesh = Mesh::default();
     for y in 0..=16 {
         for x in 0..=24 {
-            let p = Vec2::new(origin_x + 5. * x as f32, 100. + 5. * y as f32);
+            let p = origin + Vec2::new(5. * x as f32, 5. * y as f32);
             mesh.vertices
                 .push(p.extend(elevation(p)) / ISLAND_WORLD_METRES);
             if x > 0 && y > 0 {
@@ -34,7 +34,7 @@ fn adjacent_sections_only_accept_bridges_on_their_side_of_the_seam() {
         (ISLAND_WORLD_METRES - 120., ISLAND_WORLD_METRES, -1_f32),
         (0., 0., 1.),
     ] {
-        let island = fixture_at(origin_x, |p| {
+        let island = fixture_at(Vec2::new(origin_x, 100.), |p| {
             if (135.0..=145.0).contains(&p.y) {
                 4.
             } else {
@@ -120,6 +120,64 @@ fn pier_track_prefers_the_nearest_village_with_a_safe_exit() {
                 > 0.
         );
     }
+}
+
+#[test]
+fn starting_harbour_ramp_can_join_a_capital_road() {
+    let mut island = Island::shallow_harbour_fixture();
+    let pier = island
+        .prepare_coastal_harbour(Vec2::splat(1000.), &[])
+        .unwrap()
+        .expect("harbour on the synthetic coast");
+    let landing = pier.layout.start;
+    let road_end = Vec2::new(landing.x, 720.);
+    let height = |point: Vec2| (point.y - 650.) * 0.09;
+    let road = crate::roads::RoadNetwork {
+        strips: vec![crate::roads::RoadStrip {
+            source: 0,
+            start: 0,
+            end: 1,
+            half_width: 2.,
+            stations: [road_end + Vec2::Y * 25., road_end]
+                .map(|point| crate::roads::RoadStation {
+                    point,
+                    height: height(point),
+                })
+                .to_vec(),
+        }],
+        junctions: Vec::new(),
+        shoulder: 2.,
+    };
+    island.apply_town_roads(&road).unwrap();
+    let [routing, _] = fixture_at(Vec2::new(landing.x - 60., landing.y), height).coarser_lods;
+    island.terrain.cart_track_routing_mesh = Some(routing);
+    let track_pier = CartTrackPier {
+        start: landing,
+        end: pier.layout.end.extend(pier.layout.deck_height),
+        clearance: pier.clearance,
+    };
+    let road_exit = CartTrackExit {
+        settlement_index: 0,
+        position: road_end.extend(height(road_end)).to_array(),
+        direction: Vec2::NEG_Y.to_array(),
+        half_width: 2.,
+        curb: false,
+    };
+    let report = island
+        .prepare_cart_tracks(
+            &[road_exit],
+            &[],
+            false,
+            Some(0),
+            &[Some(road_end + Vec2::Y * 25.)],
+            Some((track_pier, &[])),
+        )
+        .unwrap();
+    let report = serde_json::to_value(report).unwrap();
+    assert_eq!(report["pier_connected"], true);
+    let run = island.terrain().cart_track_runs().last().unwrap();
+    let endpoint = Vec3::from_array(*run.points.last().unwrap());
+    assert!(endpoint.distance(landing) < 0.001);
 }
 
 #[test]

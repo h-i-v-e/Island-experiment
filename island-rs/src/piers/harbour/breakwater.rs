@@ -6,8 +6,12 @@ use super::{
 };
 use crate::{
     Mesh, Vec2,
-    piers::{PierLayout, Survey, TURN_RADIUS},
+    piers::{DredgedChannel, PierLayout, Survey, TURN_RADIUS},
 };
+
+const BASIN_WALL_OFFSET: f32 = TURN_RADIUS + FOUNDATION_OUTSIDE + 10.;
+const MOUTH_PAST_TURN: f32 = TURN_RADIUS + 14.;
+const MOUTH_HALF_WIDTH: f32 = 25.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BreakwaterPlan {
@@ -32,29 +36,29 @@ impl BreakwaterPlan {
             sample,
         };
         let turn = frame.local(layout.berth.approach.truncate()).y;
-        let mouth = turn - TURN_RADIUS - FOUNDATION_OUTSIDE - 0.5;
+        let mouth = turn + MOUTH_PAST_TURN;
         let berth_start =
             frame.local(layout.berth.position.truncate()).y - layout.berth.length * 0.5;
         let deck_edge = frame.local(layout.shore).x - layout.width * 0.5;
         let ship_edge = layout.berth.width * 0.5;
         let clearance = FOUNDATION_OUTSIDE + 2.0;
+        // Keep both an axial approach and the straight-south natural exit
+        // open. The latter may run diagonally through an angled harbour.
+        let drift = Vec2::NEG_Y.dot(frame.across) / Vec2::NEG_Y.dot(frame.axis);
         let fit = |side: f32, inner_edge: f32| {
-            let inside = inner_edge + side * clearance;
-            let outside = inside + side * 5.;
+            let opening = |along: f32| (side * drift * (along - turn)).max(0.);
             // Follow the natural shore as far inland as possible. On an
             // uneven coast each arm can start at a different sounding.
             [28., 18., 8., 0., -8., -16.].into_iter().find_map(|lead| {
                 let start = (berth_start - lead).max(2.);
-                let span = mouth - start;
-                if span < 21. {
-                    return None;
-                }
+                let shoulder = (turn - TURN_RADIUS).max(start + 8.);
+                let bend = turn + TURN_RADIUS;
                 let nodes = [
-                    Vec2::new(inside, start),
-                    Vec2::new(outside, start + span * 0.25),
-                    Vec2::new(outside, mouth - 12.),
-                    Vec2::new(inside + side * 2., mouth - 4.),
-                    Vec2::new(inside, mouth),
+                    Vec2::new(inner_edge + side * clearance, start),
+                    Vec2::new(side * BASIN_WALL_OFFSET, shoulder),
+                    Vec2::new(side * BASIN_WALL_OFFSET, turn),
+                    Vec2::new(side * (BASIN_WALL_OFFSET + opening(bend)), bend),
+                    Vec2::new(side * (MOUTH_HALF_WIDTH + opening(mouth)), mouth),
                 ];
                 let arm = WallArm::offshore(&survey, frame, nodes)?;
                 Some((arm, start))
@@ -79,17 +83,28 @@ impl BreakwaterPlan {
         Some(mesh)
     }
 
+    pub(crate) fn clears_channel(&self, channel: &DredgedChannel) -> bool {
+        // Release waypoints are at most four metres apart. Include two metres
+        // of margin between samples around the 13 metre navigable ribbon.
+        channel.release_waypoints().iter().all(|&point| {
+            let local = self.frame.local(point);
+            self.arms
+                .iter()
+                .all(|arm| arm.distance_to(local) >= 15. + FOUNDATION_OUTSIDE)
+        })
+    }
+
     pub(crate) fn wave_suppression(&self, point: Vec2) -> f32 {
         let local = self.frame.local(point);
         let start = self.starts[0].max(self.starts[1]);
-        if local.y < start || local.y > self.mouth + 6. {
+        if local.y < start || local.y > self.mouth + 14. {
             return 0.;
         }
         let [west, east] = self.arms.map(|arm| arm.easting_at(local.y));
         let inside = (local.x - west).min(east - local.x) - FOUNDATION_OUTSIDE;
-        smoothstep(-2., 3., inside)
-            * smoothstep(start, start + 10., local.y)
-            * (1. - smoothstep(self.mouth - 7., self.mouth + 6., local.y))
+        smoothstep(-3., 3., inside)
+            * smoothstep(start, start + 8., local.y)
+            * (1. - smoothstep(self.mouth - 12., self.mouth + 14., local.y))
     }
 }
 
@@ -101,7 +116,7 @@ mod tests {
     const BOUNDS: [Vec2; 2] = [Vec2::new(-100., -240.), Vec2::new(100., 80.)];
 
     #[test]
-    fn protects_the_berth_beside_the_deck_and_leaves_the_turn_clear() {
+    fn shelters_the_berth_and_turning_basin_without_blocking_the_approach() {
         let coast = |point: Vec2| Some((point.y * 0.14).max(-13.));
         let layout = find_coastal_pier(0., 0., BOUNDS, &coast, &|_| true, Some).unwrap();
         let plan = BreakwaterPlan::fit(&layout, BOUNDS, &coast).unwrap();
@@ -114,14 +129,21 @@ mod tests {
 
         assert!(!mesh.triangles.is_empty());
         assert!(mesh.vertices.iter().any(|p| p.z > 0.));
+        assert!(
+            mesh.vertices
+                .iter()
+                .any(|vertex| { plan.frame.local(vertex.truncate()).y > turn + TURN_RADIUS })
+        );
         for vertex in mesh.vertices {
             let point = plan.frame.local(vertex.truncate());
-            assert!(point.y < turn - TURN_RADIUS);
+            assert!(point.distance(Vec2::new(0., turn)) > TURN_RADIUS);
             assert!(point.x < deck_x - half_deck || point.x > half_ship);
         }
         assert!(plan.wave_suppression(berth) > 0.9);
-        assert!(plan.wave_suppression(plan.frame.point(40., plan.mouth - 12.)) < 0.01);
-        assert!(plan.wave_suppression(layout.berth.approach.truncate()) < 0.01);
+        assert!(plan.wave_suppression(plan.frame.point(80., plan.mouth - 12.)) < 0.01);
+        assert!(plan.wave_suppression(layout.berth.approach.truncate()) > 0.95);
+        assert!(plan.wave_suppression(plan.frame.point(0., turn + TURN_RADIUS)) > 0.95);
+        assert!(plan.wave_suppression(plan.frame.point(0., plan.mouth + 14.)) < 0.01);
     }
 
     #[test]

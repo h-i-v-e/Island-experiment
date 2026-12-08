@@ -51,9 +51,36 @@ impl TownProtectedTerrain {
 }
 
 impl Island {
-    /// Areas reserved for tile collars, cave support and standing water.
+    /// Areas reserved for tile collars, cave support, standing water and harbour works.
     #[must_use]
     pub fn town_protected_terrain(&self) -> Vec<TownProtectedTerrain> {
+        let mut areas = self.town_protected_ground();
+        let size = ISLAND_WORLD_METRES;
+        if let Some(harbour) = &self.harbour {
+            let [min, max] = self.terrain.harbour_sampling_bounds.map_or_else(
+                || harbour.excavation_bounds(),
+                |bounds| bounds.map(|point| point * size),
+            );
+            areas.push(TownProtectedTerrain::new(min, max));
+            for clearance in harbour
+                .wall_clearances()
+                .into_iter()
+                .chain([harbour.layout.land_clearance()])
+            {
+                let (sine, cosine) = clearance.yaw.sin_cos();
+                let [width, length] = clearance.half_extents;
+                let extent = Vec2::new(
+                    cosine.abs().mul_add(width, sine.abs() * length),
+                    sine.abs().mul_add(width, cosine.abs() * length),
+                );
+                let centre = Vec2::from_array(clearance.centre);
+                areas.push(TownProtectedTerrain::new(centre - extent, centre + extent));
+            }
+        }
+        areas
+    }
+
+    pub(super) fn town_protected_ground(&self) -> Vec<TownProtectedTerrain> {
         let size = ISLAND_WORLD_METRES;
         let rear_collar = if self.coastal_strip.is_some() {
             REAR_BLEND_METRES
@@ -83,27 +110,6 @@ impl Island {
             areas.push(TownProtectedTerrain::new(min, max));
         }
         extend_lake_reservations(&self.river_mesh, &mut areas);
-        if let Some(harbour) = &self.harbour {
-            let [min, max] = self.terrain.harbour_sampling_bounds.map_or_else(
-                || harbour.excavation_bounds(),
-                |bounds| bounds.map(|point| point * size),
-            );
-            areas.push(TownProtectedTerrain::new(min, max));
-            for clearance in harbour
-                .wall_clearances()
-                .into_iter()
-                .chain([harbour.layout.land_clearance()])
-            {
-                let (sine, cosine) = clearance.yaw.sin_cos();
-                let [width, length] = clearance.half_extents;
-                let extent = Vec2::new(
-                    cosine.abs().mul_add(width, sine.abs() * length),
-                    sine.abs().mul_add(width, cosine.abs() * length),
-                );
-                let centre = Vec2::from_array(clearance.centre);
-                areas.push(TownProtectedTerrain::new(centre - extent, centre + extent));
-            }
-        }
         areas
     }
 

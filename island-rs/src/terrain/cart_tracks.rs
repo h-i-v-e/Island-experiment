@@ -188,6 +188,10 @@ impl<'a> CartTrackPlanner<'a> {
         }
     }
 
+    pub(super) fn block_landing(&mut self, clearance: &DecorationClearance) {
+        self.surface.add_blocker(clearance);
+    }
+
     pub(crate) fn portal_approach(&self, boundary: Vec2, inward: Vec2) -> Option<Vec<[f32; 3]>> {
         let end = boundary + inward.try_normalize()? * 8.;
         self.surface.dry_cost(boundary, end)?;
@@ -204,11 +208,11 @@ impl<'a> CartTrackPlanner<'a> {
         capital: Option<usize>,
         centres: &[Option<Vec2>],
         first_portal: usize,
-        pier_villages: Option<&[usize]>,
+        pier_destinations: Option<&[usize]>,
     ) -> CartTrackPlan {
         let network_end = exits
             .len()
-            .saturating_sub(usize::from(pier_villages.is_some()));
+            .saturating_sub(usize::from(pier_destinations.is_some()));
         let network_exits = &exits[..network_end];
         let graph = Graph::new(self.mesh, &self.surface);
         let entrances: Vec<_> = exits.iter().map(|exit| graph.entrance(exit)).collect();
@@ -290,10 +294,11 @@ impl<'a> CartTrackPlanner<'a> {
                 reason,
             });
         }
-        if let Some((pier, villages)) = exits.get(network_end).zip(pier_villages)
+        if let Some((pier, destinations)) = exits.get(network_end).zip(pier_destinations)
             && entrances[network_end].usable()
         {
-            network.result.pier_connected = network.join_pier(network_end, pier.xy(), villages);
+            network.result.pier_connected =
+                network.join_pier(network_end, pier.xy(), destinations, capital);
         }
         network.result
     }
@@ -458,18 +463,24 @@ impl Network<'_, '_> {
         });
     }
 
-    fn join_pier(&mut self, exit: usize, landing: Vec2, villages: &[usize]) -> bool {
+    fn join_pier(
+        &mut self,
+        exit: usize,
+        landing: Vec2,
+        villages: &[usize],
+        capital: Option<usize>,
+    ) -> bool {
         let mut nearest: Vec<_> = villages
             .iter()
             .copied()
             .filter(|village| self.sites.contains_key(village))
             .collect();
         self.order_by_distance(&mut nearest, landing);
-        // Start from a village's own road so an unrelated seam or town track
-        // cannot be mistaken for access to the selected village.
+        // Prefer village roads, then try the capital if no village route fits.
         nearest
             .into_iter()
-            .any(|village| self.join(&[exit], &[village], None))
+            .chain(capital.filter(|capital| self.sites.contains_key(capital)))
+            .any(|site| self.join(&[exit], &[site], None))
     }
 
     fn join(

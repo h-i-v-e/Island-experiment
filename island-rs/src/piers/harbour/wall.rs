@@ -42,7 +42,6 @@ impl WallArm {
         })
     }
 
-    #[cfg(test)]
     pub(super) fn distance_to(&self, point: Vec2) -> f32 {
         self.nodes
             .windows(2)

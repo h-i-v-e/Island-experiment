@@ -290,7 +290,9 @@ impl Island {
                     return None;
                 }
                 let (meshes, wall, breakwater) = pier_and_breakwater(layout, &height)?;
-                Some((meshes, wall, breakwater))
+                breakwater
+                    .clears_channel(&works.channel)
+                    .then_some((meshes, wall, breakwater))
             })
             .ok()??;
         let mut pier = self.pier_data(layout, meshes, wall);

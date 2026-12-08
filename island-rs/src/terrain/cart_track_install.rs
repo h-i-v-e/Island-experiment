@@ -124,6 +124,8 @@ impl Island {
         let mut planner = CartTrackPlanner::new(self, blockers);
         if let Some((pier, _)) = pier {
             planner.block_pier_ramp(pier);
+        } else if let Some(harbour) = &self.harbour {
+            planner.block_landing(&harbour.layout.land_clearance());
         }
         let next_settlement = exits
             .iter()
@@ -156,14 +158,14 @@ impl Island {
         let portal_end = inputs.len();
         // The pier is a terminal only. It must not seed the settlement tree or
         // take a position in the published coastal portals.
-        let pier_villages = pier.and_then(|(pier, villages)| {
+        let pier_destinations = pier.and_then(|(pier, destinations)| {
             inputs.push(pier.exit(next_settlement + 2)?);
-            Some(villages)
+            Some(destinations)
         });
         let mut plan = if inputs.is_empty() {
             CartTrackPlan::default()
         } else {
-            planner.plan(&inputs, capital, centres, exits.len(), pier_villages)
+            planner.plan(&inputs, capital, centres, exits.len(), pier_destinations)
         };
         extend_portal_approaches(&mut plan, exits.len(), &approaches);
         let surface = CartTrackSurface::new(&plan.runs, &plan.bridges);

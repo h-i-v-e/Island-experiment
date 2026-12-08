@@ -76,11 +76,10 @@ impl PierWorks {
                 _ => height,
             })
         };
-        if !certify_berth(layout, bounds, &staged, false)
-            || BreakwaterPlan::fit(&layout, bounds, &staged).is_none()
-        {
+        if !certify_berth(layout, bounds, &staged, false) {
             return None;
         }
+        let breakwater = BreakwaterPlan::fit(&layout, bounds, &staged)?;
         let channel = plan_channel(
             layout.berth.approach.truncate(),
             layout.axis,
@@ -89,7 +88,9 @@ impl PierWorks {
             &staged,
             allowed,
         )?;
-        Some(Self { channel, basin })
+        breakwater
+            .clears_channel(&channel)
+            .then_some(Self { channel, basin })
     }
 }
 

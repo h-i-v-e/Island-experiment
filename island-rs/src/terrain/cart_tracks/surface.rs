@@ -196,7 +196,7 @@ impl<'a> Surface<'a> {
             surface.add_blocker(blocker);
         }
         // The first four areas protect tile seams from earthworks; tracks perform no earthworks.
-        for area in island.town_protected_terrain().into_iter().skip(4) {
+        for area in island.town_protected_ground().into_iter().skip(4) {
             let min = Vec2::from_array(area.min);
             let max = Vec2::from_array(area.max);
             surface.add_blocker(&CartTrackBlocker {
@@ -204,6 +204,13 @@ impl<'a> Surface<'a> {
                 half_extents: ((max - min) * 0.5).to_array(),
                 yaw: 0.,
             });
+        }
+        // Tracks follow the finished shore. Keep the wall roots clear and
+        // leave the ramp to block_pier_ramp, which preserves its landward join.
+        if let Some(harbour) = &island.harbour {
+            for wall in harbour.wall_clearances() {
+                surface.add_blocker(&wall);
+            }
         }
         for river in island.rivers() {
             let options = island.options();
