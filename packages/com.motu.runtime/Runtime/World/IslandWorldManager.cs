@@ -25,6 +25,8 @@ namespace Motu.World
             internal float RetryAfterTime { get; set; }
             internal bool Queued { get; set; }
             internal bool Generating { get; set; }
+            // The preparation worker samples this when it reaches the texture bakes.
+            internal volatile bool LoadInForeground;
             internal int GenerationToken { get; set; }
             internal CancellationTokenSource GenerationCancellation { get; set; }
 
@@ -130,6 +132,7 @@ namespace Motu.World
         private CancellationTokenSource shutdown;
         private WorldEnvironmentController worldEnvironment;
         private IslandRuntimeEntry currentGeneration;
+        private bool foregroundLoading;
         private IslandGenerator focusedIsland;
         private bool queueRunning;
         private bool destroyed;
@@ -320,12 +323,14 @@ namespace Motu.World
             UpdateSunLatitude(target);
             if (target == null)
             {
+                if (currentGeneration != null) currentGeneration.LoadInForeground = false;
                 return;
             }
 
             UpdateTravelPrediction(target.position);
             lastQueryPosition = target.position;
             hasQueryPosition = true;
+            UpdateForegroundGeneration();
             UpdateDesertStreaming();
             var cell = TryGetIslandCell(lastQueryPosition, out var islandCell) ? islandCell : (Vector2Int?)null;
             if (cell != lastDiscoveryCell || Time.unscaledTime >= nextDiscoveryTime)
@@ -395,8 +400,23 @@ namespace Motu.World
             }
             else
             {
+                if (currentGeneration != null) currentGeneration.LoadInForeground = false;
                 SetFocusedIsland(null, default);
             }
+        }
+
+        /// <summary>Prioritizes preparation and installation of the focused island while gameplay is covered.</summary>
+        public void SetForegroundLoading(bool active)
+        {
+            foregroundLoading = active;
+            UpdateForegroundGeneration();
+        }
+
+        private void UpdateForegroundGeneration()
+        {
+            var entry = currentGeneration;
+            if (entry != null)
+                entry.LoadInForeground = foregroundLoading && IsCurrentPlayerCell(entry);
         }
 
         public void PrepareStreamingAt(Vector3 worldPosition)
@@ -404,6 +424,7 @@ namespace Motu.World
             lastQueryPosition = worldPosition;
             projectedGenerationPosition = worldPosition;
             hasQueryPosition = true;
+            UpdateForegroundGeneration();
             UpdateResidencyAndFocus(worldPosition);
         }
 

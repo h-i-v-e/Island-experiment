@@ -204,7 +204,7 @@ pub fn generate_town_with_base(
     base: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<TownOutput, TownError> {
-    settlements::generate(recipe, None, input, &[], base, cancelled)
+    settlements::generate(recipe, None, input, &[], base, cancelled, false)
 }
 
 /// Plan a capital at the middlemost distinct sea outlet and a village at every other outlet.
@@ -224,5 +224,5 @@ pub fn generate_settlements_with_base(
     base: &Path,
     cancelled: &impl Fn() -> bool,
 ) -> Result<TownOutput, TownError> {
-    settlements::generate(capital, Some(village), input, &[], base, cancelled)
+    settlements::generate(capital, Some(village), input, &[], base, cancelled, false)
 }

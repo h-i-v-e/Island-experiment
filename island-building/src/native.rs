@@ -42,7 +42,7 @@ fn error(message: &str) {
     });
 }
 
-fn generate(request: &str, base: &Path) -> Result<CString, String> {
+fn generate(request: &str, base: &Path, parallel_builds: bool) -> Result<CString, String> {
     let mut request: Request = serde_json::from_str(request).map_err(|e| e.to_string())?;
     let capital = parse_recipe(request.recipe)?;
     let village = request
@@ -67,6 +67,7 @@ fn generate(request: &str, base: &Path) -> Result<CString, String> {
         &request.pier_candidates,
         base,
         &|| false,
+        parallel_builds,
     )
     .map_err(|e| e.to_string())?;
     CString::new(export::encode(&output)?).map_err(|e| e.to_string())
@@ -158,6 +159,26 @@ pub unsafe extern "C" fn CreateMotuTown(
     request: *const c_char,
     base: *const c_char,
 ) -> *mut c_void {
+    unsafe { create_motu_town(request, base, false) }
+}
+
+/// Builds the requested street-ring prototypes in parallel for a foreground load.
+///
+/// # Safety
+/// The request and optional base path must point to readable NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CreateMotuTownForeground(
+    request: *const c_char,
+    base: *const c_char,
+) -> *mut c_void {
+    unsafe { create_motu_town(request, base, true) }
+}
+
+unsafe fn create_motu_town(
+    request: *const c_char,
+    base: *const c_char,
+    parallel_builds: bool,
+) -> *mut c_void {
     if request.is_null() {
         error("town request is null");
         return ptr::null_mut();
@@ -176,7 +197,11 @@ pub unsafe extern "C" fn CreateMotuTown(
                 .to_str()
                 .map_err(|e| e.to_string())?
         };
-        generate(request, Path::new(if base.is_empty() { "." } else { base }))
+        generate(
+            request,
+            Path::new(if base.is_empty() { "." } else { base }),
+            parallel_builds,
+        )
     });
     match result {
         Ok(Ok(json)) => {
@@ -224,6 +249,48 @@ mod tests {
         unsafe {
             DestroyMotuTown(ptr::null_mut());
         }
+    }
+
+    #[test]
+    fn foreground_town_matches_serial_street_layout_and_meshes() {
+        let mut first = crate::BuildingRecipe::hut();
+        first.atlas_size = 128;
+        let mut second = first.clone();
+        second.width += 2.;
+        let heights: Vec<_> = (0..201)
+            .flat_map(|y| {
+                (0..201).map(move |x| {
+                    if (99..=101).contains(&x) && y < 50 {
+                        -1.
+                    } else {
+                        6.
+                    }
+                })
+            })
+            .collect();
+        let request = serde_json::json!({
+            "recipe": {
+                "schema_version": 1,
+                "settings": {"roads": crate::town::TownRoadSettings::default()},
+                "catalogue": [
+                    {"id":"cottage","building_json":serde_json::to_string(&first).unwrap(),
+                     "min_count":3,"max_count":3,"placement":"other"},
+                    {"id":"hall","building_json":serde_json::to_string(&second).unwrap(),
+                     "min_count":1,"max_count":1,"placement":"centre"}
+                ]
+            },
+            "input":{"tile_seed":543,"sea_level":0,
+                "terrain":{"origin":[-200,-100],"spacing":2,"width":201,"height":201,"heights":heights},
+                "rivers":[{"points":[[0,150],[0,-5]],"widths":[4,6]}]}
+        })
+        .to_string();
+        let serial = generate(&request, Path::new("."), false).unwrap();
+        let parallel = generate(&request, Path::new("."), true).unwrap();
+        let output: serde_json::Value = serde_json::from_slice(serial.to_bytes()).unwrap();
+        assert_eq!(output["instances"].as_array().unwrap().len(), 4);
+        assert_eq!(output["prototypes"].as_array().unwrap().len(), 2);
+        assert!(output["road_count"].as_u64().unwrap() > 0);
+        assert!(serial == parallel, "both modes must export identical towns");
     }
 
     #[test]
@@ -353,7 +420,7 @@ mod tests {
             }, "rivers":[{"points":[[30,20],[30,0]]},{"points":[[10,20],[10,0]]}]}
         });
         let package = |request: &serde_json::Value| -> serde_json::Value {
-            let json = generate(&request.to_string(), Path::new(".")).unwrap();
+            let json = generate(&request.to_string(), Path::new("."), false).unwrap();
             serde_json::from_slice(json.as_bytes()).unwrap()
         };
         let output = package(&request);

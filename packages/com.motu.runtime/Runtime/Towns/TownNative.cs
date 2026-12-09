@@ -37,6 +37,9 @@ namespace Motu.Towns
         private static extern IntPtr CreateMotuTown([MarshalAs(UnmanagedType.LPUTF8Str)] string request,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string basePath);
         [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr CreateMotuTownForeground([MarshalAs(UnmanagedType.LPUTF8Str)] string request,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string basePath);
+        [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr ExportMotuTownJson(IntPtr town);
         [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr GetLastMotuTownError();
@@ -59,7 +62,7 @@ namespace Motu.Towns
             TownDependencyData[] dependencies = null, string villageRecipeJson = null,
             bool connectSettlements = true, bool connectCoastalSeams = false, Vector2? roadsideFieldWind = null,
             string settlementNameCorpus = null, uint coastalSectionCount = 0, TownRoadDecorationPrefab[] roadsidePrefabs = null,
-            bool startingHarbour = false)
+            bool startingHarbour = false, bool loadInForeground = false)
         {
             if (string.IsNullOrEmpty(recipeJson))
                 return startingHarbour ? PrepareCoastalPierWithoutTowns(island, tileSeed, startingHarbour) : null;
@@ -80,8 +83,8 @@ namespace Motu.Towns
             var pierCandidates = connectCoastalSeams && !startingHarbour
                 ? SurveyPierCandidates(island, inputJson, villageRecipeJson != null) : null;
             TownPreparedData Plan(string candidates, List<PierCandidateLanding> excluded) => PlanPavedBridges(inputJson,
-                inputWithExclusions => Generate(recipeJson, inputWithExclusions, dependencies, villageRecipeJson,
-                    candidates, excluded),
+                inputWithExclusions => GenerateTown(recipeJson, inputWithExclusions, dependencies, villageRecipeJson,
+                    candidates, excluded, loadInForeground),
                 town => FitBridges(island, PavedCrossings(town), town.roads_json));
             var result = PrepareTownRoads(island, tileSeed, pierCandidates, Plan);
             if (result == null)
@@ -246,6 +249,11 @@ namespace Motu.Towns
         internal static TownPreparedData Generate(string recipeJson, string inputJson,
             TownDependencyData[] dependencies = null, string villageRecipeJson = null, string pierCandidates = null,
             List<PierCandidateLanding> excludedPiers = null)
+            => GenerateTown(recipeJson, inputJson, dependencies, villageRecipeJson, pierCandidates, excludedPiers, false);
+
+        private static TownPreparedData GenerateTown(string recipeJson, string inputJson,
+            TownDependencyData[] dependencies, string villageRecipeJson, string pierCandidates,
+            List<PierCandidateLanding> excludedPiers, bool loadInForeground)
         {
             if (GetMotuTownApiVersion() != ApiVersion)
                 throw new InvalidOperationException("The native town building library does not match this package. Install the matching library and restart Unity.");
@@ -254,8 +262,8 @@ namespace Motu.Towns
             var piers = string.IsNullOrEmpty(pierCandidates) || pierCandidates == "[]" ? "" : ",\"pier_candidates\":" + pierCandidates;
             var exclusions = (excludedPiers?.Count ?? 0) == 0 ? "" : ",\"pier_exclusions\":"
                 + JsonUtility.ToJson(new PierCandidateExclusions { landings = excludedPiers });
-            var town = CreateMotuTown("{\"recipe\":" + recipeJson + ",\"input\":" + inputJson + village + piers + exclusions + "}",
-                files.directory ?? "");
+            string request = "{\"recipe\":" + recipeJson + ",\"input\":" + inputJson + village + piers + exclusions + "}";
+            var town = CreateTown(request, files.directory ?? "", loadInForeground);
             if (town == IntPtr.Zero) throw Error("Town generation", GetLastMotuTownError());
             try
             {
@@ -271,6 +279,19 @@ namespace Motu.Towns
                 return result;
             }
             finally { DestroyMotuTown(town); }
+        }
+
+        private static IntPtr CreateTown(string request, string directory, bool loadInForeground)
+        {
+            if (loadInForeground)
+            {
+                try { return CreateMotuTownForeground(request, directory); }
+                catch (EntryPointNotFoundException)
+                {
+                    // A Unity process can still have the earlier native plugin loaded.
+                }
+            }
+            return CreateMotuTown(request, directory);
         }
 
         private static Exception Error(string operation, IntPtr message) =>

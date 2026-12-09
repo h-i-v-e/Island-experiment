@@ -214,9 +214,8 @@ fn generate_layout(
         .enumerate()
         .map(|(index, entry)| Request::new(entry, index, site.seed))
         .collect();
-    let roads_requested = site.settings.roads.is_some();
     requests.sort_by_cached_key(|request| {
-        let rank = if roads_requested {
+        let rank = if site.settings.roads.is_some() {
             let bounds = shell_footprint(&request.entry.building);
             let area = (bounds.max[0] - bounds.min[0]) * (bounds.max[1] - bounds.min[1]);
             u32::MAX - area.to_bits()
@@ -257,6 +256,7 @@ fn generate_layout(
             )?;
         }
         for rows in std::mem::take(&mut search.rows_by_ring) {
+            prepare_ring_prototypes(site, pool, &requests)?;
             for request in &mut requests {
                 let prototype = pool.get_mut(site.prototype_indices[request.index]);
                 generate_entry(
@@ -287,6 +287,26 @@ fn generate_layout(
         reached: search.reached_rings,
         lots: search.accepted_lots,
     })
+}
+
+fn prepare_ring_prototypes(
+    site: &Site<'_>,
+    pool: &mut PrototypePool,
+    requests: &[Request<'_>],
+) -> Result<(), TownError> {
+    if (site.cancelled)() {
+        return Err(TownError::Cancelled);
+    }
+    // These entries will resolve a building when placing this ring.
+    // Keep request order for lot selection, seeds and error reporting.
+    pool.prepare_ring(
+        site.base,
+        requests
+            .iter()
+            .filter(|request| request.remaining != 0)
+            .map(|request| site.prototype_indices[request.index]),
+    );
+    Ok(())
 }
 
 fn generate_entry(

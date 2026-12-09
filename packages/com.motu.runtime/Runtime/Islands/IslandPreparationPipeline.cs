@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 using Debug = UnityEngine.Debug;
 using Motu.Interop;
@@ -24,7 +25,8 @@ namespace Motu.Islands
             IslandGenerationRequest request,
             CancellationToken cancellationToken,
             bool prepareNavigation = true,
-            Action<float> reportProgress = null)
+            Action<float> reportProgress = null,
+            Func<bool> loadInForeground = null)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
             return PrepareIsland(
@@ -46,7 +48,7 @@ namespace Motu.Islands
                 request.VillageRecipeJson, request.Profile.Towns.roadsEnabled && request.Profile.Towns.connectSettlements,
                 request.Profile.Towns.roadsideFieldWind * (request.CoastalInlandSouth ? -1f : 1f),
                 request.SettlementNameCorpus, request.RoadsideDecorationPrefabs, reportProgress,
-                request.StartingHarbourRequested);
+                request.StartingHarbourRequested, loadInForeground);
         }
 
         internal static IslandPreparedData PrepareIsland(
@@ -69,7 +71,8 @@ namespace Motu.Islands
             string townRecipeJson = null, ulong townSeed = 0UL, TownDependencyData[] townDependencies = null,
             string villageRecipeJson = null, bool connectSettlements = true, Vector2? roadsideFieldWind = null,
             string settlementNameCorpus = null, TownRoadDecorationPrefab[] roadsidePrefabs = null,
-            Action<float> reportProgress = null, bool startingHarbour = false)
+            Action<float> reportProgress = null, bool startingHarbour = false,
+            Func<bool> loadInForeground = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var handle = LoadOrGenerateNative(islandSeed, options, forestOptions, reedOptions,
@@ -82,18 +85,13 @@ namespace Motu.Islands
                 // Snapshots hold base terrain. Finish town grading and clearance before deriving terrain or decorations.
                 var town = TownNative.Prepare(handle, townRecipeJson, townSeed, townDependencies, villageRecipeJson,
                     connectSettlements, coastalStripOptions.HasValue, roadsideFieldWind, settlementNameCorpus,
-                    coastalStripOptions?.sectionCount ?? 0, roadsidePrefabs, startingHarbour);
+                    coastalStripOptions?.sectionCount ?? 0, roadsidePrefabs, startingHarbour,
+                    loadInForeground?.Invoke() == true);
                 var wheat = IslandPreparedWheat.Prepare(town, townSeed, worldSize, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 reportProgress?.Invoke(.42f);
-                var surfaceMaps = PrepareSurfaceMaps(handle, SurfaceMapDimension);
-                cancellationToken.ThrowIfCancellationRequested();
-                var lodSurfaceMaps = new IslandPreparedSurfaceMaps[2];
-                lodSurfaceMaps[0] = PrepareSurfaceAtlas(handle, 1, 2048);
-                cancellationToken.ThrowIfCancellationRequested();
-                lodSurfaceMaps[1] = PrepareSurfaceAtlas(handle, 2, 1024);
-                cancellationToken.ThrowIfCancellationRequested();
-                var seaMask = PrepareSeaMask(handle, SurfaceMapDimension);
+                var (surfaceMaps, lodSurfaceMaps, seaMask) = PrepareSurfaceTextures(
+                    handle, cancellationToken, loadInForeground?.Invoke() == true);
                 cancellationToken.ThrowIfCancellationRequested();
                 var materialTextures = PrepareMaterialTextures(
                     materialColours,
@@ -162,6 +160,52 @@ namespace Motu.Islands
                     MotuNative.ReleaseMotu(handle);
                 }
             }
+        }
+
+        private static (IslandPreparedSurfaceMaps surfaceMaps, IslandPreparedSurfaceMaps[] lodSurfaceMaps,
+            IslandPreparedSeaMask seaMask) PrepareSurfaceTextures(
+                IntPtr handle, CancellationToken cancellationToken, bool parallel)
+        {
+            IslandPreparedSurfaceMaps surfaceMaps = null;
+            var lodSurfaceMaps = new IslandPreparedSurfaceMaps[2];
+            IslandPreparedSeaMask seaMask = default;
+
+            void BakeSurfaceMaps()
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                surfaceMaps = PrepareSurfaceMaps(handle, SurfaceMapDimension);
+            }
+            void BakeLod1Atlas()
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lodSurfaceMaps[0] = PrepareSurfaceAtlas(handle, 1, 2048);
+            }
+            void BakeLod2Atlas()
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lodSurfaceMaps[1] = PrepareSurfaceAtlas(handle, 2, 1024);
+            }
+            void BakeSeaMask()
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                seaMask = PrepareSeaMask(handle, SurfaceMapDimension);
+            }
+
+            // Town grading is complete. Each export reads the same island;
+            // the two native atlas caches are initialized independently.
+            if (parallel)
+            {
+                Parallel.Invoke(new ParallelOptions { CancellationToken = cancellationToken },
+                    BakeSurfaceMaps, BakeLod1Atlas, BakeLod2Atlas, BakeSeaMask);
+            }
+            else
+            {
+                BakeSurfaceMaps();
+                BakeLod1Atlas();
+                BakeLod2Atlas();
+                BakeSeaMask();
+            }
+            return (surfaceMaps, lodSurfaceMaps, seaMask);
         }
 
         internal static IslandPreparedMesh PrepareHorizon(IslandGenerationRequest request,

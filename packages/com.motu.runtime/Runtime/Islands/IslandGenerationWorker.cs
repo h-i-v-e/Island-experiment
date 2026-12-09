@@ -1,3 +1,4 @@
+using System;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -23,14 +24,14 @@ namespace Motu.Islands
 
         internal static async Task<IslandPreparedData> GenerateAsync(
             IslandGenerationRequest request, CancellationToken cancellationToken, bool prepareNavigation = true,
-            System.Action<float> reportProgress = null)
+            Action<float> reportProgress = null, Func<bool> loadInForeground = null)
         {
             if (request == null) throw new System.ArgumentNullException(nameof(request));
             await PreparationGate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
                 return await Task.Run(() => IslandPreparationPipeline.PrepareIsland(
-                        request, cancellationToken, prepareNavigation, reportProgress),
+                        request, cancellationToken, prepareNavigation, reportProgress, loadInForeground),
                     cancellationToken).ConfigureAwait(false);
             }
             finally { PreparationGate.Release(); }

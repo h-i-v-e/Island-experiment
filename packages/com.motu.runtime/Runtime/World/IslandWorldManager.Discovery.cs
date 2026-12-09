@@ -245,6 +245,7 @@ namespace Motu.World
                     entry.GenerationCancellation = cancellation;
                     entry.Generating = true;
                     currentGeneration = entry;
+                    UpdateForegroundGeneration();
                     var generated = false;
                     var preparationBegan = Time.realtimeSinceStartupAsDouble;
                     try
@@ -257,7 +258,7 @@ namespace Motu.World
                                         && (entry.Horizon == null || request.TownRoadsRequested
                                             || request.StartingHarbourRequested))
                                         InstallHorizon(entry, mesh);
-                                });
+                                }, () => entry.LoadInForeground);
                         else
                         {
                             var mesh = await IslandGenerationWorker.GenerateHorizonAsync(request, cancellation.Token);
@@ -274,6 +275,7 @@ namespace Motu.World
                     var stale = generationToken != entry.GenerationToken;
                     var wasCancelled = cancellation.IsCancellationRequested;
                     entry.Generating = false;
+                    entry.LoadInForeground = false;
                     entry.GenerationCancellation = null;
                     currentGeneration = null;
                     cancellation.Dispose();

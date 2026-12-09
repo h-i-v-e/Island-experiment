@@ -194,7 +194,8 @@ namespace Motu.Islands
             IslandGenerationRequest request,
             CancellationToken externalCancellation,
             float installationFrameBudgetMilliseconds,
-            Action<IslandPreparedMesh> publishHorizon)
+            Action<IslandPreparedMesh> publishHorizon,
+            Func<bool> loadInForeground = null)
         {
             if (request == null) throw new ArgumentNullException(nameof(request));
             if (generationLifecycle.IsGenerating)
@@ -221,7 +222,7 @@ namespace Motu.Islands
             var islandSeed = request.RandomSeed;
             var worldSize = request.WorldSizeMetres;
             var installationBudget = new UnityFrameBudget(
-                installationFrameBudgetMilliseconds);
+                installationFrameBudgetMilliseconds, loadInForeground);
 
             try
             {
@@ -231,7 +232,8 @@ namespace Motu.Islands
                     request,
                     cancellation.Token,
                     prepareNavigation: !managedByWorld,
-                    reportProgress: ReportLoadingProgress);
+                    reportProgress: ReportLoadingProgress,
+                    loadInForeground: loadInForeground);
                 cancellation.Token.ThrowIfCancellationRequested();
                 if (generationLifecycle.IsDestroyed || !isActiveAndEnabled)
                 {

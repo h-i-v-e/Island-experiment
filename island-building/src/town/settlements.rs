@@ -59,6 +59,7 @@ pub(crate) fn generate(
     piers: &[PierLayout],
     base: &Path,
     cancelled: &impl Fn() -> bool,
+    parallel_builds: bool,
 ) -> Result<TownOutput, TownError> {
     input::validate_terrain(input)?;
     let capital_buildings = input::validate_recipe(capital)?;
@@ -82,7 +83,7 @@ pub(crate) fn generate(
         .roads
         .or_else(|| village.and_then(|recipe| recipe.settings.roads))
         .map(|roads| roads.shoulder);
-    let mut pool = PrototypePool::default();
+    let mut pool = PrototypePool::new(parallel_builds);
     let capital = Catalogue::prepare(
         capital,
         capital_buildings,
