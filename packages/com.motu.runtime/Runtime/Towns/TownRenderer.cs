@@ -152,7 +152,7 @@ namespace Motu.Towns
             {
                 var settlement = settlements[index];
                 var label = settlement.kind == "capital" ? "Capital" : "Village";
-                var root = new GameObject($"{label} (river {settlement.river_index})");
+                var root = new GameObject(settlement.IsPierVillage ? "Pier village" : $"{label} (river {settlement.river_index})");
                 root.transform.SetParent(transform, false);
                 root.transform.localPosition = GroundPosition(settlement.centre, GroundPosition(settlement.mouth, Vector3.zero));
                 roots[index] = root.transform;

@@ -52,6 +52,7 @@ namespace Motu.World
             "_WaveAttenuationTex");
         private static readonly int WaveOnshoreTextureId = Shader.PropertyToID(
             "_WaveOnshoreTex");
+        private static readonly int WaveWallDistanceTextureId = Shader.PropertyToID("_WaveWallDistanceTex");
         private static readonly int WaveAttenuationWorldRectId = Shader.PropertyToID(
             "_WaveAttenuationWorldRect");
 
@@ -210,7 +211,8 @@ namespace Motu.World
         internal void SetWaveAttenuation(
             Texture attenuation,
             Texture onshore,
-            Vector4 worldRect)
+            Vector4 worldRect,
+            Texture wallDistance = null)
         {
             if (surfaceMaterial == null)
             {
@@ -222,6 +224,8 @@ namespace Motu.World
             surfaceMaterial.SetTexture(
                 WaveOnshoreTextureId,
                 onshore != null ? onshore : Texture2D.blackTexture);
+            surfaceMaterial.SetTexture(WaveWallDistanceTextureId,
+                wallDistance != null ? wallDistance : Texture2D.whiteTexture);
             surfaceMaterial.SetVector(WaveAttenuationWorldRectId, worldRect);
         }
 

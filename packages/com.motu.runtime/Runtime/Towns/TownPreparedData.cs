@@ -20,6 +20,7 @@ namespace Motu.Towns
         public int road_count;
         public TownBridgeCandidate[] bridge_candidates;
         public string pier_layout_json;
+        public bool pier_access_connected;
         public string[] diagnostics;
         public float[] mouth;
         public TownSettlement[] settlements;
@@ -121,6 +122,10 @@ namespace Motu.Towns
     }
     [Serializable] internal sealed class TownSettlement
     {
+        // A stable ID for the name generator that cannot collide with a river index.
+        internal const int PierVillageRiverIndex = int.MaxValue;
+        internal bool IsPierVillage => river_index == PierVillageRiverIndex;
+
         public string kind;
         public int river_index, building_count, skipped_count;
         public float[] mouth, centre;

@@ -8,6 +8,8 @@ mod prototypes;
 mod rivers;
 mod roads;
 mod settlements;
+pub(crate) use placement::PreparedPierLanding;
+pub(crate) use settlements::generate_pier_village;
 mod wheat;
 
 pub use input::*;
@@ -166,6 +168,8 @@ pub struct TownOutput {
     pub bridge_candidates: Vec<BridgeCandidate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pier_layout: Option<motu::piers::PierLayout>,
+    #[serde(default)]
+    pub pier_access_connected: bool,
     /// Requested copies can be skipped when no safe placement exists.
     pub skipped_count: u32,
 }

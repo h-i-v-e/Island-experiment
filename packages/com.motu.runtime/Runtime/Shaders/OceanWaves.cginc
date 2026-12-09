@@ -19,6 +19,7 @@
 
 sampler2D _WaveAttenuationTex;
 sampler2D _WaveOnshoreTex;
+sampler2D _WaveWallDistanceTex;
 sampler2D _NoiseTex;
 float4 _WaveAttenuationWorldRect;
 float4 _OceanWave0;
@@ -704,10 +705,17 @@ void MotuEvaluateOnshoreWaveField(
         influence,
         coastalCoordinate);
     float waterDepth = saturate(MotuOceanCoastalData(worldPosition).b) * MotuSeaMaskDepthMetres;
-    // Ordinary swell owns full-depth water; coastal waves take over across
-    // the outer half of the depth range, independently of their wave phase.
+    float2 wallUv = (worldPosition - _WaveAttenuationWorldRect.xy) * _WaveAttenuationWorldRect.zw;
+    float wallDistance = tex2Dlod(_WaveWallDistanceTex, float4(saturate(wallUv), 0.0, 0.0)).r
+        * MotuSeaMaskLandDistanceMetres;
+    // Give the exterior wall the same breaker shape as a steep shore. Use
+    // actual seabed depth for displacement limits and other ocean queries.
+    float breakerDepth = waterDepth;
+    if (wallDistance > 0.0 && wallDistance < 18.0
+        && wallDistance <= coastalCoordinate * MotuSeaMaskLandDistanceMetres + 0.55)
+        breakerDepth = min(waterDepth, wallDistance * 0.38);
     influence *= 1.0 - smoothstep(MotuOceanAttenuationDepthMetres,
-        MotuSeaMaskDepthMetres, waterDepth);
+        MotuSeaMaskDepthMetres, breakerDepth);
     [branch]
     if (influence <= 0.0001)
     {
@@ -717,7 +725,7 @@ void MotuEvaluateOnshoreWaveField(
         onshoreDirection,
         influence,
         coastalCoordinate,
-        waterDepth,
+        breakerDepth,
         displacement,
         heightDerivative,
         breakerFoam,

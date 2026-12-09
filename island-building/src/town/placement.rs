@@ -1,6 +1,6 @@
 use super::prototypes::{PrototypePool, PrototypeSlot};
 use super::rivers::distance;
-use super::roads::{self, Access, Lot, Streets};
+use super::roads::{self, Access, Lot, PierRoad, Streets};
 use super::{
     ClearanceRect, TownCatalogueEntry, TownError, TownInput, TownInstance, TownMouth, TownOutput,
     TownPlacement, TownSettings,
@@ -10,7 +10,7 @@ use crate::{
     collision::BoxCollider,
     terrain_support::{self, PlacementPose},
 };
-use motu::{piers::PierLayout, roads::RoadNetwork};
+use motu::{Vec2, Vec3, piers::PierLayout, roads::RoadNetwork};
 use std::path::Path;
 
 const EXTRA_HARBOUR_ANCHOR_ATTEMPTS: u32 = 8;
@@ -42,6 +42,7 @@ struct Search<'a> {
     mouth: TownMouth,
     cancelled: &'a dyn Fn() -> bool,
     reservations: &'a [ClearanceRect],
+    pier_sites: Option<Vec<([f32; 2], f32)>>,
     occupied: Vec<ClearanceRect>,
     access: Vec<ClearanceRect>,
     rows_by_ring: Vec<Vec<roads::Row>>,
@@ -53,12 +54,35 @@ struct Search<'a> {
     reached_rings: usize,
 }
 
+impl<'a> Search<'a> {
+    fn new(site: &Site<'a>, layout: LayoutTrial<'a>) -> Self {
+        Self {
+            settings: site.settings,
+            input: site.input,
+            mouth: site.mouth,
+            cancelled: site.cancelled,
+            reservations: site.reservations,
+            pier_sites: site.pier_village.then(|| pier_sites(site)),
+            occupied: Vec::new(),
+            access: Vec::new(),
+            rows_by_ring: Vec::new(),
+            curb_exits: roads::CurbExits::default(),
+            accepted_lots: Vec::new(),
+            total_attempts: 0,
+            remaining_samples: 8_000_000,
+            layout,
+            reached_rings: 0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct LayoutTrial<'a> {
     rings: usize,
     anchor: Option<(usize, PlacementPose)>,
     previous_lots: &'a [(usize, Lot)],
     piers: &'a [PierLayout],
+    prepared_pier: Option<PreparedPierLanding>,
 }
 
 struct LayoutResult {
@@ -125,16 +149,26 @@ pub(super) struct Site<'a> {
     pub mouth: TownMouth,
     pub seed: u64,
     pub reservations: &'a [ClearanceRect],
+    pub pier_village: bool,
     pub base: &'a Path,
     pub cancelled: &'a dyn Fn() -> bool,
     pub prototype_indices: &'a [usize],
     pub piers: &'a [PierLayout],
+    pub prepared_pier: Option<PreparedPierLanding>,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+pub(crate) struct PreparedPierLanding {
+    pub start: Vec3,
+    pub axis: Vec2,
+    pub footprint: ClearanceRect,
 }
 
 pub(super) fn generate(site: &Site<'_>, pool: &mut PrototypePool) -> Result<TownOutput, TownError> {
     let mut trial = LayoutTrial {
         rings: 1,
         piers: site.piers,
+        prepared_pier: site.prepared_pier,
         ..LayoutTrial::default()
     };
     let mut best = generate_layout(site, trial, pool)?;
@@ -165,10 +199,10 @@ pub(super) fn generate(site: &Site<'_>, pool: &mut PrototypePool) -> Result<Town
         }
         reached = expanded.reached;
         if (
-            expanded.output.pier_layout.is_some(),
+            expanded.output.pier_access_connected,
             expanded.output.instances.len(),
         ) > (
-            best.output.pier_layout.is_some(),
+            best.output.pier_access_connected,
             best.output.instances.len(),
         ) {
             best = expanded;
@@ -192,22 +226,7 @@ fn generate_layout(
         mouth: Some(site.mouth),
         ..TownOutput::default()
     };
-    let mut search = Search {
-        settings: site.settings,
-        input: site.input,
-        mouth: site.mouth,
-        cancelled: site.cancelled,
-        reservations: site.reservations,
-        occupied: Vec::new(),
-        access: Vec::new(),
-        rows_by_ring: Vec::new(),
-        curb_exits: roads::CurbExits::default(),
-        accepted_lots: Vec::new(),
-        total_attempts: 0,
-        remaining_samples: 8_000_000,
-        layout,
-        reached_rings: 0,
-    };
+    let mut search = Search::new(site, layout);
     let mut requests: Vec<_> = site
         .catalogue
         .iter()
@@ -355,6 +374,9 @@ fn generate_entry(
                 )? {
                     accept_placement(search, output, placed, request.index)?;
                     request.remaining -= 1;
+                } else if output.centre.is_none() && search.pier_sites.is_some() {
+                    // An identical copy would repeat the deterministic site search.
+                    break;
                 }
             }
         }
@@ -438,6 +460,7 @@ fn accept_placement(
             search.occupied.push(footprint);
             output.clearance.push(footprint);
         }
+        output.pier_access_connected = streets.pier_connected;
         search.rows_by_ring = streets.rows;
         search.curb_exits = streets.curb_exits;
         search.reached_rings = streets.ring_count;
@@ -456,6 +479,9 @@ fn find_placement(
     placement: TownPlacement,
     random: &mut Random,
 ) -> Result<Option<Placed>, TownError> {
+    if output.centre.is_none() && search.pier_sites.is_some() && search.layout.anchor.is_none() {
+        return find_pier_anchor(search, generation, footprint);
+    }
     let settings = search.settings;
     let mut site_attempt = 0;
     let mut alternate_sites = None;
@@ -517,11 +543,11 @@ fn find_placement(
             }
         }
         if let Some(placed) = prefer_ring_frontage(placed, &mut fallback) {
-            if search.layout.piers.is_empty()
+            if (search.layout.piers.is_empty() && search.layout.prepared_pier.is_none())
                 || placed
                     .streets
                     .as_ref()
-                    .is_some_and(|streets| streets.pier.is_some())
+                    .is_some_and(|streets| streets.pier_connected)
             {
                 return Ok(Some(placed));
             }
@@ -529,6 +555,113 @@ fn find_placement(
         }
     }
     Ok(town_without_pier.map(|(_, town)| town).or(fallback))
+}
+
+// Sample a regular grid about the landing and try dry sites in order of distance.
+fn pier_sites(site: &Site<'_>) -> Vec<([f32; 2], f32)> {
+    const SPACING: f32 = 3.;
+    let [x, y] = site.mouth.position;
+    let radius_squared = site.settings.site_search_radius.powi(2);
+    let dry = site.input.sea_level + site.settings.min_dry_height;
+    let mut candidates = Vec::new();
+    // The pier site search radius is at most 200m.
+    for row in -67_i16..=67 {
+        for col in -67_i16..=67 {
+            let dx = f32::from(col) * SPACING;
+            let dy = f32::from(row) * SPACING;
+            let distance_sq = dx * dx + dy * dy;
+            if distance_sq > radius_squared {
+                continue;
+            }
+            let position = [x + dx, y + dy];
+            if site.settings.roads.is_some()
+                && site
+                    .prepared_pier
+                    .is_some_and(|pier| -Vec2::new(dx, dy).dot(pier.axis) < 8.)
+            {
+                continue;
+            }
+            if site
+                .input
+                .terrain
+                .sample(position[0], position[1])
+                .is_some_and(|height| height >= dry)
+            {
+                let yaw = (-dy).atan2(-dx) + std::f32::consts::FRAC_PI_2;
+                candidates.push((distance_sq, position, yaw));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+    candidates
+        .into_iter()
+        .map(|(_, position, yaw)| (position, yaw))
+        .collect()
+}
+
+fn find_pier_anchor(
+    search: &mut Search<'_>,
+    generation: &mut EntryGeneration<'_>,
+    footprint: BoxCollider,
+) -> Result<Option<Placed>, TownError> {
+    let count = search.pier_sites.as_ref().map_or(0, Vec::len);
+    let mut nearest_streets = None;
+    let mut street_trials = 0;
+    for index in 0..count {
+        let (position, yaw) = search.pier_sites.as_ref().expect("pier search")[index];
+        let other_headings = if search.settings.roads.is_some() {
+            0
+        } else {
+            3
+        };
+        for (position, yaw) in std::iter::once((position, yaw))
+            .chain(centre_orientations(position, yaw).take(other_headings))
+        {
+            if (search.cancelled)() {
+                return Err(TownError::Cancelled);
+            }
+            if search.total_attempts >= search.settings.max_total_attempts
+                || search.remaining_samples == 0
+            {
+                return Ok(nearest_streets);
+            }
+            // Reserved sites do not count against the terrain fitting budget.
+            if blocked(&posed_rect(footprint, position, yaw, 0.), search) {
+                continue;
+            }
+            search.total_attempts += 1;
+            let Some(mut placed) =
+                fit_placement(search, generation, footprint, position, yaw, None)?
+            else {
+                continue;
+            };
+            if search.settings.roads.is_none() {
+                return Ok(Some(placed));
+            }
+            street_trials += 1;
+            if connect_street(
+                search,
+                generation.resolved_recipe()?,
+                &mut placed,
+                None,
+                None,
+            )? {
+                if search.layout.prepared_pier.is_none()
+                    || placed
+                        .streets
+                        .as_ref()
+                        .is_some_and(|streets| streets.pier_connected)
+                {
+                    return Ok(Some(placed));
+                }
+                nearest_streets.get_or_insert(placed);
+            }
+            if street_trials >= 64 {
+                return Ok(nearest_streets);
+            }
+        }
+    }
+    Ok(nearest_streets)
 }
 
 fn find_frontage(
@@ -749,7 +882,8 @@ fn blocked(rect: &ClearanceRect, search: &Search<'_>) -> bool {
         .any(|other| overlaps(rect, other, settings.building_gap))
         || overlaps_any(rect, &search.access)
         || overlaps_any(rect, search.reservations)
-        || (settings.roads.is_some() && protected(rect, search.input))
+        || ((settings.roads.is_some() || search.pier_sites.is_some())
+            && protected(rect, search.input))
         || touches_river(rect, search.input, settings.river_margin)
 }
 
@@ -798,13 +932,7 @@ fn connect_street(
             )
         });
     } else {
-        let piers = search.layout.piers.iter().copied().filter_map(|pier| {
-            let footprint = pier_footprint(&pier);
-            (!overlaps(&footprint, &placed.clearance, settings.building_gap)
-                && !access_blocked(&footprint)
-                && !overlaps_any(&footprint, &search.access))
-            .then_some((pier, footprint))
-        });
+        let piers = pier_roads(search, placed);
         let core = enclose(shell_footprint(building), supports.clearance_bounds);
         let Some(streets) = roads::layout(
             core,
@@ -856,6 +984,36 @@ fn connect_street(
         }
     }
     Ok(placed.access.is_some())
+}
+
+fn pier_roads<'a>(search: &'a Search<'_>, placed: &Placed) -> impl Iterator<Item = PierRoad<'a>> {
+    let clearance = placed.clearance;
+    let gap = search.settings.building_gap;
+    let candidates = search.layout.piers.iter().copied().filter_map(move |pier| {
+        let footprint = pier_footprint(&pier);
+        (!overlaps(&footprint, &clearance, gap)
+            && !overlaps_any(&footprint, &search.occupied)
+            && !overlaps_any(&footprint, search.reservations)
+            && !overlaps_any(&footprint, &search.access))
+        .then_some(PierRoad {
+            start: pier.start,
+            axis: pier.axis,
+            footprint,
+            layout: Some(pier),
+            reservations: &[],
+        })
+    });
+    let prepared = search.layout.prepared_pier.filter(|pier| {
+        !overlaps(&pier.footprint, &clearance, gap)
+            && !overlaps_any(&pier.footprint, &search.occupied)
+    });
+    candidates.chain(prepared.map(|pier| PierRoad {
+        start: pier.start,
+        axis: pier.axis,
+        footprint: pier.footprint,
+        layout: None,
+        reservations: search.reservations,
+    }))
 }
 
 fn pier_footprint(pier: &PierLayout) -> ClearanceRect {
@@ -1458,6 +1616,7 @@ mod occupied_footprint_tests {
                 },
                 cancelled: &|| false,
                 reservations: &[],
+                pier_sites: None,
                 occupied: vec![],
                 access: Vec::new(),
                 rows_by_ring: Vec::new(),
@@ -1518,6 +1677,7 @@ mod occupied_footprint_tests {
             mouth,
             cancelled: &|| false,
             reservations: &[],
+            pier_sites: None,
             occupied: vec![],
             access: Vec::new(),
             rows_by_ring: Vec::new(),

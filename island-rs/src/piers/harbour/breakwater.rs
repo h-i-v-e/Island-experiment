@@ -2,11 +2,12 @@
 
 use super::{
     HarbourFrame, smoothstep,
-    wall::{FOUNDATION_OUTSIDE, WallArm},
+    wall::{self, FOUNDATION_OUTSIDE, WallArm},
 };
 use crate::{
     Mesh, Vec2,
     piers::{DredgedChannel, PierLayout, Survey, TURN_RADIUS},
+    sea_mask::WaveShelter,
 };
 
 const BASIN_WALL_OFFSET: f32 = TURN_RADIUS + FOUNDATION_OUTSIDE + 10.;
@@ -94,17 +95,15 @@ impl BreakwaterPlan {
         })
     }
 
-    pub(crate) fn wave_suppression(&self, point: Vec2) -> f32 {
+    pub(crate) fn wave_shelter(&self, point: Vec2) -> WaveShelter {
         let local = self.frame.local(point);
         let start = self.starts[0].max(self.starts[1]);
-        if local.y < start || local.y > self.mouth + 14. {
-            return 0.;
-        }
-        let [west, east] = self.arms.map(|arm| arm.easting_at(local.y));
-        let inside = (local.x - west).min(east - local.x) - FOUNDATION_OUTSIDE;
-        smoothstep(-3., 3., inside)
-            * smoothstep(start, start + 8., local.y)
-            * (1. - smoothstep(self.mouth - 12., self.mouth + 14., local.y))
+        wall::wave_shelter(
+            &self.arms,
+            local,
+            self.mouth,
+            smoothstep(start, start + 8., local.y),
+        )
     }
 }
 
@@ -139,11 +138,27 @@ mod tests {
             assert!(point.distance(Vec2::new(0., turn)) > TURN_RADIUS);
             assert!(point.x < deck_x - half_deck || point.x > half_ship);
         }
-        assert!(plan.wave_suppression(berth) > 0.9);
-        assert!(plan.wave_suppression(plan.frame.point(80., plan.mouth - 12.)) < 0.01);
-        assert!(plan.wave_suppression(layout.berth.approach.truncate()) > 0.95);
-        assert!(plan.wave_suppression(plan.frame.point(0., turn + TURN_RADIUS)) > 0.95);
-        assert!(plan.wave_suppression(plan.frame.point(0., plan.mouth + 14.)) < 0.01);
+        assert!(plan.wave_shelter(berth).suppression > 0.9);
+        assert!(
+            plan.wave_shelter(plan.frame.point(80., plan.mouth - 12.))
+                .suppression
+                < 0.01
+        );
+        assert!(
+            plan.wave_shelter(layout.berth.approach.truncate())
+                .suppression
+                > 0.95
+        );
+        assert!(
+            plan.wave_shelter(plan.frame.point(0., turn + TURN_RADIUS))
+                .suppression
+                > 0.95
+        );
+        assert!(
+            plan.wave_shelter(plan.frame.point(0., plan.mouth + 14.))
+                .suppression
+                < 0.01
+        );
     }
 
     #[test]

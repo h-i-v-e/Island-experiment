@@ -11,7 +11,7 @@ use super::{
     channel::{DredgedChannel, plan_channel},
     coastal_eastings, find_coastal_pier, inside, stations,
 };
-use crate::{DecorationClearance, Mesh, Vec2};
+use crate::{DecorationClearance, Mesh, Vec2, sea_mask::WaveShelter};
 pub(crate) use breakwater::BreakwaterPlan;
 use wall::WallArm;
 
@@ -74,17 +74,14 @@ impl HarbourPlan {
     }
 
     /// Fraction of the incoming wave amplitude removed by the enclosing arms.
-    pub(crate) fn wave_suppression(&self, point: Vec2) -> f32 {
+    pub(crate) fn wave_shelter(&self, point: Vec2) -> WaveShelter {
         let local = self.frame.local(point);
-        if local.y < -10. || local.y > self.mouth + 14. {
-            return 0.;
-        }
-        let [west, east] = self.water_edges(local.y);
-        let across = (local.x - west).min(east - local.x);
-        let from_walls = smoothstep(-8., 1., across);
-        let from_shore = smoothstep(-10., 3., local.y);
-        let from_mouth = 1. - smoothstep(self.mouth - 12., self.mouth + 14., local.y);
-        from_walls * from_shore * from_mouth
+        wall::wave_shelter(
+            &self.walls,
+            local,
+            self.mouth,
+            smoothstep(-10., 3., local.y),
+        )
     }
 
     /// Inclusive metre-space AABB covering the cut and all of its tapers.

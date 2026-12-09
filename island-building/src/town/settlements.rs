@@ -1,7 +1,7 @@
 use super::{
-    TownCatalogueEntry, TownError, TownInput, TownMouth, TownOutput, TownRecipe, TownSettings,
-    TownSettlement, TownSettlementKind, input,
-    placement::{self, Random, Site, entry_seed},
+    ClearanceRect, TownCatalogueEntry, TownError, TownInput, TownMouth, TownOutput, TownRecipe,
+    TownSettings, TownSettlement, TownSettlementKind, input,
+    placement::{self, PreparedPierLanding, Random, Site, entry_seed},
     prototypes::PrototypePool,
     rivers, roads, wheat,
 };
@@ -117,6 +117,8 @@ pub(crate) fn generate(
             mouth,
             seed,
             reservations: &output.clearance,
+            pier_village: false,
+            prepared_pier: None,
             base,
             cancelled,
             prototype_indices: &catalogue.prototype_indices,
@@ -158,6 +160,72 @@ pub(crate) fn generate(
     }
     pool.finish(&mut output);
     output.wheat_fields = wheat::generate(&output, &field_sites, input, cancelled)?;
+    Ok(output)
+}
+
+pub(crate) fn generate_pier_village(
+    recipe: &TownRecipe,
+    input: &TownInput,
+    landing: [f32; 2],
+    pier: Option<PreparedPierLanding>,
+    roads_enabled: bool,
+    reservations: &[ClearanceRect],
+    base: &Path,
+) -> Result<TownOutput, TownError> {
+    input::validate_terrain(input)?;
+    let buildings = input::validate_recipe(recipe)?;
+    if !landing.iter().all(|coordinate| coordinate.is_finite()) {
+        return Err(TownError::InvalidInput(
+            "pier landing must be finite".into(),
+        ));
+    }
+
+    let mut pool = PrototypePool::new(true);
+    let mut catalogue = Catalogue::prepare(recipe, buildings, None, None, &mut pool);
+    if !roads_enabled {
+        catalogue.settings.roads = None;
+    }
+    catalogue.settings.town_radius = catalogue.settings.town_radius.min(45.);
+    catalogue.settings.site_search_radius = catalogue.settings.site_search_radius.clamp(100., 200.);
+    let mouth = TownMouth {
+        river_index: 0,
+        position: landing,
+        upstream: [landing[0], landing[1] + 1.],
+        river_length: 0.,
+    };
+    let site = Site {
+        catalogue: catalogue.entries,
+        settings: &catalogue.settings,
+        input,
+        mouth,
+        seed: entry_seed(input.tile_seed, "pier-village"),
+        reservations,
+        pier_village: true,
+        prepared_pier: pier,
+        base,
+        cancelled: &|| false,
+        prototype_indices: &catalogue.prototype_indices,
+        piers: &[],
+    };
+    let planned = placement::generate(&site, &mut pool)?;
+    let mut output = TownOutput {
+        tile_seed: input.tile_seed,
+        centre: planned.centre,
+        pier_access_connected: planned.pier_access_connected,
+        ..TownOutput::default()
+    };
+    if !planned.instances.is_empty() {
+        output.settlements.push(TownSettlement {
+            kind: TownSettlementKind::Village,
+            river_index: mouth.river_index,
+            mouth: landing,
+            centre: planned.centre,
+            building_count: planned.instances.len(),
+            skipped_count: planned.skipped_count,
+        });
+        append_site(&mut output, planned, &catalogue, 0)?;
+        pool.finish(&mut output);
+    }
     Ok(output)
 }
 

@@ -124,6 +124,7 @@ struct Package<'a> {
     road_count: usize,
     bridge_candidates: &'a [BridgeCandidate],
     pier_layout_json: String,
+    pier_access_connected: bool,
 }
 
 pub(super) fn encode(output: &TownOutput) -> Result<String, String> {
@@ -218,6 +219,7 @@ pub(super) fn encode(output: &TownOutput) -> Result<String, String> {
         },
         road_count,
         bridge_candidates: &output.bridge_candidates,
+        pier_access_connected: output.pier_access_connected,
         pier_layout_json: output
             .pier_layout
             .as_ref()

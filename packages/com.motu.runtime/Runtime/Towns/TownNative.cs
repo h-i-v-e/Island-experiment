@@ -75,11 +75,7 @@ namespace Motu.Towns
                 startingPier = new TownPreparedData();
                 PrepareOpenCoastPier(island, startingPier, tileSeed, harbour: true, reportMissing: false);
             }
-            var input = ExportCoastalTownInputJson(island, tileSeed);
-            if (input == IntPtr.Zero) throw Error("Coastal town terrain export", GetLastCoastalTownError());
-            string inputJson;
-            try { inputJson = Marshal.PtrToStringUTF8(input); }
-            finally { FreeCoastalTownJson(input); }
+            var inputJson = ReadTownTerrain(island, tileSeed);
             var pierCandidates = connectCoastalSeams && !startingHarbour
                 ? SurveyPierCandidates(island, inputJson, villageRecipeJson != null) : null;
             TownPreparedData Plan(string candidates, List<PierCandidateLanding> excluded) => PlanPavedBridges(inputJson,
@@ -92,16 +88,23 @@ namespace Motu.Towns
                 if (startingPier != null)
                 {
                     ReportMissingStartingHarbour(startingPier);
-                    return startingPier.pier != null ? startingPier : null;
+                    result = startingPier.pier != null ? startingPier : null;
                 }
-                return connectCoastalSeams ? PrepareCoastalPierWithoutTowns(island, tileSeed, harbour: false) : null;
+                else if (connectCoastalSeams)
+                    result = PrepareCoastalPierWithoutTowns(island, tileSeed, harbour: false);
+                if (!AddPierVillage(island, result, villageRecipeJson, dependencies, tileSeed))
+                    return result;
             }
-            if (!string.IsNullOrEmpty(result.roads_json) && (result.stair_feet?.Length ?? 0) > 0)
+            else
+            {
+                if (SetCoastalTownClearanceJson(island, result.clearance_json) != 1)
+                    throw Error("Town decoration clearance", GetLastCoastalTownError());
+                if (startingPier != null) CompleteStartingHarbour(island, result, startingPier, tileSeed);
+                else if (connectCoastalSeams) LinkSettlementPier(island, result, tileSeed);
+                AddPierVillage(island, result, villageRecipeJson, dependencies, tileSeed);
+            }
+            if (result.road_count > 0 && (result.stair_feet?.Length ?? 0) > 0)
                 result.footpath_vertex_count = PaintFootpaths(island, result);
-            if (SetCoastalTownClearanceJson(island, result.clearance_json) != 1)
-                throw Error("Town decoration clearance", GetLastCoastalTownError());
-            if (startingPier != null) CompleteStartingHarbour(island, result, startingPier, tileSeed);
-            else if (connectCoastalSeams) LinkSettlementPier(island, result, tileSeed);
             if (connectSettlements && (villageRecipeJson != null || result.pier != null)
                 && ((result.road_exits?.Length ?? 0) > 0 || connectCoastalSeams))
                 result.cartTracks = PrepareCartTracks(island, result, connectCoastalSeams,
@@ -114,6 +117,16 @@ namespace Motu.Towns
             if ((roadsidePrefabs?.Length ?? 0) > 0)
                 result.roadDecorations = PrepareRoadDecorations(island, result, tileSeed, roadsidePrefabs);
             return result;
+        }
+
+        private static string ReadTownTerrain(IntPtr island, ulong tileSeed)
+            => ReadTownTerrain(ExportCoastalTownInputJson(island, tileSeed));
+
+        private static string ReadTownTerrain(IntPtr input)
+        {
+            if (input == IntPtr.Zero) throw Error("Coastal town terrain export", GetLastCoastalTownError());
+            try { return Marshal.PtrToStringUTF8(input); }
+            finally { FreeCoastalTownJson(input); }
         }
 
         [Serializable]
@@ -176,7 +189,8 @@ namespace Motu.Towns
             var pier = town.pier;
             if (pier?.clearance != null && string.IsNullOrEmpty(town.pier_layout_json))
             {
-                if (pier.start?.Length == 3 && pier.end?.Length == 3
+                if (!(pier.access_connected && pier.settlement?.IsPierVillage == true)
+                    && pier.start?.Length == 3 && pier.end?.Length == 3
                     && (town.road_exits?.Length ?? 0) > 0)
                 {
                     request = new PierCartTrackRequest
@@ -264,6 +278,14 @@ namespace Motu.Towns
                 + JsonUtility.ToJson(new PierCandidateExclusions { landings = excludedPiers });
             string request = "{\"recipe\":" + recipeJson + ",\"input\":" + inputJson + village + piers + exclusions + "}";
             var town = CreateTown(request, files.directory ?? "", loadInForeground);
+            var result = ReadTownExport(town);
+            if (villageRecipeJson != null && result.settlements == null)
+                throw new InvalidOperationException("The native town building library does not support coastal settlements. Install the matching library and restart Unity.");
+            return result;
+        }
+
+        private static TownPreparedData ReadTownExport(IntPtr town)
+        {
             if (town == IntPtr.Zero) throw Error("Town generation", GetLastMotuTownError());
             try
             {
@@ -272,8 +294,6 @@ namespace Motu.Towns
                 var result = JsonUtility.FromJson<TownPreparedData>(Marshal.PtrToStringUTF8(json));
                 if (result == null || result.schema_version != TownPackageSchemaVersion || string.IsNullOrEmpty(result.clearance_json))
                     throw new InvalidOperationException("The native town returned an incompatible town package.");
-                if (villageRecipeJson != null && result.settlements == null)
-                    throw new InvalidOperationException("The native town building library does not support coastal settlements. Install the matching library and restart Unity.");
                 if (result.road_count > 0 && (string.IsNullOrEmpty(result.roads_json) || (result.road_mesh?.indices?.Length ?? 0) == 0))
                     throw new InvalidOperationException("The native town road package is missing its terrain or mesh data.");
                 return result;

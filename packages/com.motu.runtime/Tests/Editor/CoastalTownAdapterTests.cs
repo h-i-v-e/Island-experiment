@@ -89,6 +89,57 @@ namespace Motu.Tests
             Assert.That(town.pier.site, Is.EqualTo(TownPierSite.Coast));
         }
 
+        [Test]
+        public void PierProximityCountsBuiltSettlementsWithinOneHundredHorizontalMetres()
+        {
+            var landhead = new[] { 0f, 0f, 0f };
+            var empty = PierSite("village", 0);
+            var capital = PierSite("capital", 1);
+            capital.centre = new[] { 100.1f, 0f };
+            var town = new TownPreparedData { settlements = new[] { empty, capital } };
+            Assert.That(TownNative.HasSettlementNearPier(town, landhead), Is.False);
+            capital.centre[0] = 100f;
+            Assert.That(TownNative.HasSettlementNearPier(town, landhead), Is.True);
+            capital.centre[0] = 120f;
+            town.instances = new[] { new TownInstance { position = new[] { 60f, 80f, 34f } } };
+            Assert.That(TownNative.HasSettlementNearPier(town, landhead), Is.True);
+        }
+
+        [Test]
+        public void PierVillageKeepsExistingBuildingAndSupportIndices()
+        {
+            var town = new TownPreparedData
+            {
+                pier = new TownCapitalPier(),
+                prototypes = new[] { new TownPrototype() },
+                instances = new[] { new TownInstance() },
+                road_exits = new[] { new TownRoadExit() },
+                settlements = new[] { PierSite("capital", 1) },
+                supports = new TownMesh { positions = new float[9], indices = new[] { 0, 1, 2 } },
+            };
+            var village = new TownPreparedData
+            {
+                clearance_json = "[]",
+                pier_access_connected = true,
+                prototypes = new[] { new TownPrototype() },
+                instances = new[] { new TownInstance() },
+                road_exits = new[] { new TownRoadExit() },
+                settlements = new[] { PierSite("village", 1) },
+                supports = new TownMesh { positions = new float[9], indices = new[] { 0, 2, 1 } },
+            };
+
+            TownNative.MergePierVillage(town, village);
+
+            Assert.That(town.pier.site, Is.EqualTo(TownPierSite.Village));
+            Assert.That(town.pier.settlement, Is.SameAs(town.settlements[1]));
+            Assert.That(town.pier.settlement.IsPierVillage, Is.True);
+            Assert.That(town.pier.access_connected, Is.True);
+            Assert.That(town.road_exits.Select(exit => exit.settlement_index), Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(town.instances.Select(instance => instance.settlement_index), Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(town.instances.Select(instance => instance.prototype_index), Is.EqualTo(new[] { 0, 1 }));
+            Assert.That(town.supports.indices, Is.EqualTo(new[] { 0, 1, 2, 3, 5, 4 }));
+        }
+
         private static TownSettlement PierSite(string kind, int buildings) =>
             new TownSettlement { kind = kind, building_count = buildings, centre = new[] { 10f, 10f }, mouth = new[] { 10f, 0f } };
 

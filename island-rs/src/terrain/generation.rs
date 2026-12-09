@@ -1287,11 +1287,13 @@ impl Island {
             &wave_suppression,
             &|point| {
                 if let Some(plan) = &self.harbour {
-                    plan.wave_suppression(point)
+                    plan.wave_shelter(point)
                 } else {
                     self.breakwater
                         .as_ref()
-                        .map_or(0., |plan| plan.wave_suppression(point))
+                        .map_or(crate::sea_mask::WaveShelter::OPEN, |plan| {
+                            plan.wave_shelter(point)
+                        })
                 }
             },
             width,

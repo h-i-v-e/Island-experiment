@@ -1,4 +1,5 @@
 mod pier;
+pub(in crate::town) use pier::PierRoad;
 
 use super::{CurbExits, corridor, strip_ends};
 use crate::{
@@ -26,6 +27,7 @@ pub(in crate::town) struct StreetLayout {
     edge_to_section: Vec<usize>,
     bridges: Vec<StreetBridge>,
     pier: Option<motu::piers::PierLayout>,
+    pier_connected: bool,
 }
 
 #[derive(Clone)]
@@ -43,6 +45,7 @@ pub(in crate::town) struct Streets {
     pub ring_count: usize,
     pub rows: Vec<Vec<super::frontage::Row>>,
     pub pier: Option<motu::piers::PierLayout>,
+    pub pier_connected: bool,
 }
 
 impl StreetLayout {
@@ -99,6 +102,7 @@ impl StreetLayout {
             ring_count,
             rows,
             pier: self.pier,
+            pier_connected: self.pier_connected,
         }
     }
 
@@ -484,6 +488,7 @@ pub(in crate::town) fn layout(
             edge_to_section,
             bridges,
             pier: None,
+            pier_connected: false,
         }))
 }
 
@@ -836,7 +841,13 @@ mod tests {
                 half_extents: land.half_extents,
                 yaw: land.yaw,
             };
-            (layout, footprint)
+            PierRoad {
+                start: layout.start,
+                axis: layout.axis,
+                footprint,
+                layout: Some(layout),
+                reservations: &[],
+            }
         });
         let mut rejected_routes = 0;
         let streets = streets

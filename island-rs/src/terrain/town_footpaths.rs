@@ -67,7 +67,14 @@ impl Island {
             }
         }
         let count = weights.len();
-        terrain.footpaths = FootpathPaint::new(terrain.mesh(), &terrain.triangle_index, weights);
+        if count > 0 {
+            // The harbour approach may already be painted when village stairs are added.
+            if let Some(existing) = terrain.footpaths.take() {
+                weights.extend(existing.weights);
+            }
+            terrain.footpaths =
+                FootpathPaint::new(terrain.mesh(), &terrain.triangle_index, weights);
+        }
         self.clear_shrubs(&wear);
         self.wear_settlement_ground(&wear);
         Ok(count)

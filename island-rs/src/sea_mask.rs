@@ -15,7 +15,7 @@ pub(crate) const LAND_DISTANCE_RANGE_METRES: f32 = 128.0;
 /// Interleaved linear RGBA8 data. R contains the land/shallow-water wave mask,
 /// G contains distance from land normalized over 128 metres, B contains wave
 /// suppression from riverbeds, submerged river-carve coverage and sheltered harbours,
-/// and A is reserved at full strength.
+/// and A contains the exterior breakwater guide over the same distance range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeaMask {
     width: u32,
@@ -40,11 +40,24 @@ impl SeaMask {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct WaveShelter {
+    pub suppression: f32,
+    pub wall_distance: f32,
+}
+
+impl WaveShelter {
+    pub const OPEN: Self = Self {
+        suppression: 0.,
+        wall_distance: LAND_DISTANCE_RANGE_METRES,
+    };
+}
+
 pub(crate) fn bake_sea_mask(
     terrain: &Terrain,
     distance_to_land: &[f32],
     wave_suppression: &[f32],
-    shelter: &(impl Fn(Vec2) -> f32 + Sync),
+    shelter: &(impl Fn(Vec2) -> WaveShelter + Sync),
     width: u32,
     height: u32,
 ) -> Option<SeaMask> {
@@ -86,7 +99,7 @@ struct MaskSources<'a> {
     terrain: &'a Terrain,
     distance_to_land: &'a [f32],
     river_suppression: &'a [f32],
-    shelter: &'a (dyn Fn(Vec2) -> f32 + Sync),
+    shelter: &'a (dyn Fn(Vec2) -> WaveShelter + Sync),
 }
 
 fn bake_with_threads(
@@ -134,7 +147,8 @@ fn bake_rows(sources: MaskSources<'_>, width: u32, height: u32, start_y: usize, 
             pixel[1] = quantize(land_distance_weight(land_distance));
             let river = terrain.sample_vertex_scalar(river_suppression, u, v);
             let basin = shelter(Vec2::new(u, v) * ISLAND_WORLD_METRES);
-            pixel[2] = quantize(river.max(basin));
+            pixel[2] = quantize(river.max(basin.suppression));
+            pixel[3] = quantize(basin.wall_distance / LAND_DISTANCE_RANGE_METRES);
         }
     }
 }
@@ -194,8 +208,15 @@ mod tests {
     fn mask_channels_have_the_exact_interleaved_contract() {
         let terrain = flat_terrain(-10.0 / ISLAND_WORLD_METRES);
         let sixty_four_metres = 64.0 / ISLAND_WORLD_METRES;
-        let mask =
-            bake_sea_mask(&terrain, &[sixty_four_metres; 4], &[0.0; 4], &|_| 0., 1, 1).unwrap();
+        let mask = bake_sea_mask(
+            &terrain,
+            &[sixty_four_metres; 4],
+            &[0.0; 4],
+            &|_| WaveShelter::OPEN,
+            1,
+            1,
+        )
+        .unwrap();
         assert_eq!(mask.width(), 1);
         assert_eq!(mask.height(), 1);
         assert_eq!(mask.rgba(), [0, 128, 0, 255]);
@@ -204,14 +225,16 @@ mod tests {
     #[test]
     fn above_sea_terrain_suppresses_land_distance() {
         let terrain = flat_terrain(0.01);
-        let mask = bake_sea_mask(&terrain, &[1.0; 4], &[1.0; 4], &|_| 0., 1, 1).unwrap();
+        let mask =
+            bake_sea_mask(&terrain, &[1.0; 4], &[1.0; 4], &|_| WaveShelter::OPEN, 1, 1).unwrap();
         assert_eq!(mask.rgba(), [255, 0, 0, 255]);
     }
 
     #[test]
     fn submerged_river_carve_is_exported_in_blue() {
         let terrain = flat_terrain(-10.0 / ISLAND_WORLD_METRES);
-        let mask = bake_sea_mask(&terrain, &[0.0; 4], &[1.0; 4], &|_| 0., 1, 1).unwrap();
+        let mask =
+            bake_sea_mask(&terrain, &[0.0; 4], &[1.0; 4], &|_| WaveShelter::OPEN, 1, 1).unwrap();
         assert_eq!(mask.rgba(), [0, 0, 255, 255]);
     }
 
@@ -240,7 +263,7 @@ mod tests {
             terrain: &terrain,
             distance_to_land: &[0.0, 0.005, 0.01, 0.02],
             river_suppression: &[0.0, 0.25, 0.75, 1.0],
-            shelter: &|_| 0.,
+            shelter: &|_| WaveShelter::OPEN,
         };
         let mut serial = vec![0_u8; 128 * 128 * 4];
         let mut threaded = serial.clone();

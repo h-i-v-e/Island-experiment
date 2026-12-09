@@ -40,6 +40,7 @@ Shader "Motu/Sea Water"
         [HideInInspector] _GeometricWaves ("Geometric Waves", Float) = 1
         [NoScaleOffset] _WaveAttenuationTex ("Wave Attenuation", 2D) = "white" {}
         [NoScaleOffset] _WaveOnshoreTex ("Onshore Wave Direction", 2D) = "black" {}
+        [NoScaleOffset] _WaveWallDistanceTex ("Breakwater Distance", 2D) = "white" {}
         [HideInInspector] _WaveAttenuationWorldRect ("Wave Attenuation World Rect", Vector) = (-1, -1, 0.5, 0.5)
         [HideInInspector] _WaveFadeStart ("Wave Fade Start", Float) = 320
         [HideInInspector] _WaveFadeEnd ("Wave Fade End", Float) = 480

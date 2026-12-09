@@ -19,13 +19,7 @@ Shader "Hidden/Motu/Ocean Wave Attenuation"
         Blend One One
         ColorMask RGBA
 
-        Pass
-        {
-            HLSLPROGRAM
-            #pragma vertex vert_img
-            #pragma fragment Fragment
-            #pragma target 3.5
-
+        HLSLINCLUDE
             #include "MotuUrp.hlsl"
             #include "SeaMaskCommon.cginc"
 
@@ -36,10 +30,10 @@ Shader "Hidden/Motu/Ocean Wave Attenuation"
             float _DepthAllowancePower;
             float _DistanceAllowancePower;
 
-            fixed4 Fragment(v2f_img input) : SV_Target
+            fixed4 SampleSeaMask(float2 uv)
             {
                 float2 worldPosition = _CompositionWorldRect.xy
-                    + input.uv * _CompositionWorldRect.zw;
+                    + uv * _CompositionWorldRect.zw;
                 float3 islandLocal = mul(
                     _IslandWorldToLocal,
                     float4(worldPosition.x, 0.0, worldPosition.y, 1.0)).xyz;
@@ -47,9 +41,21 @@ Shader "Hidden/Motu/Ocean Wave Attenuation"
                     / max(_IslandWorldSize, 0.001) + 0.5;
                 if (any(islandUv < 0.0) || any(islandUv > 1.0))
                 {
-                    return fixed4(1.0, 1.0, 1.0, 1.0);
+                    return fixed4(0.0, 1.0, 0.0, 1.0);
                 }
-                half3 seaMask = tex2D(_SeaMask, islandUv).rgb;
+                return tex2D(_SeaMask, islandUv);
+            }
+        ENDHLSL
+
+        Pass
+        {
+            HLSLPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment Fragment
+            #pragma target 3.5
+            fixed4 Fragment(v2f_img input) : SV_Target
+            {
+                half4 seaMask = SampleSeaMask(input.uv);
                 half depthAllowance = pow(
                     saturate((1.0h - seaMask.r) * MotuSeaMaskDepthMetres
                         / MotuOceanAttenuationDepthMetres),
@@ -63,12 +69,26 @@ Shader "Hidden/Motu/Ocean Wave Attenuation"
                     * riverCarveAllowance;
                 // Preserve linear metres for shore direction and phase. The
                 // authored attenuation powers only shape ordinary wave strength.
-                half onshoreGuide = seaMask.g;
+                half onshoreGuide = min(seaMask.g, seaMask.a);
                 return fixed4(
                     allowance,
                     saturate(onshoreGuide),
                     saturate(1.0h - seaMask.r),
                     riverCarveAllowance);
+            }
+            ENDHLSL
+        }
+
+        Pass
+        {
+            ColorMask R
+            HLSLPROGRAM
+            #pragma vertex vert_img
+            #pragma fragment WallDistance
+            #pragma target 3.5
+            fixed4 WallDistance(v2f_img input) : SV_Target
+            {
+                return SampleSeaMask(input.uv).aaaa;
             }
             ENDHLSL
         }

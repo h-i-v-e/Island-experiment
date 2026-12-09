@@ -1,17 +1,25 @@
 use super::{Plan, RouteKind, StreetLayout, corridor, grade_options};
 use crate::town::{ClearanceRect, TownError, TownInput, TownSettings, placement, roads};
 use motu::{
-    Vec2,
+    Vec2, Vec3,
     piers::PierLayout,
     roads::{MAX_ROAD_EDGES, grade_roads},
 };
 
+pub(in crate::town) struct PierRoad<'a> {
+    pub start: Vec3,
+    pub axis: Vec2,
+    pub footprint: ClearanceRect,
+    pub layout: Option<PierLayout>,
+    pub reservations: &'a [ClearanceRect],
+}
+
 impl StreetLayout {
     /// Add a complete straight street to the selected town component.
-    pub fn with_pier<T>(
+    pub fn with_pier<'a, T>(
         &self,
         root: usize,
-        candidates: impl Iterator<Item = (PierLayout, ClearanceRect)>,
+        candidates: impl Iterator<Item = PierRoad<'a>>,
         settings: &TownSettings,
         input: &TownInput,
         cancelled: &dyn Fn() -> bool,
@@ -36,12 +44,31 @@ impl StreetLayout {
             }
         }
         let mut targets = Vec::new();
-        for (pier, footprint) in candidates {
+        for pier in candidates {
+            if pier.layout.is_none() {
+                // The village can extend an existing outward street when it
+                // already ends on the landward side of the installed ramp.
+                for route in &self.plan.routes {
+                    if let RouteKind::Exit(ring) = route.kind
+                        && let Some(section) = self.plan.sections.get(route.sections.end - 1)
+                        && self.components[section.edge.end] == self.components[root]
+                    {
+                        ring_nodes[section.edge.end] = Some(ring);
+                    }
+                }
+            }
+            let footprint = pier.footprint;
             let landing = pier.start.truncate();
+            let mut grade = options;
+            if pier.layout.is_none() {
+                grade.min_height = grade
+                    .min_height
+                    .min(pier.start.z.max(input.sea_level + 0.25));
+            }
             if !pier.start.is_finite()
-                || !pier.shore.is_finite()
+                || pier.layout.is_some_and(|layout| !layout.shore.is_finite())
                 || !pier.axis.is_normalized()
-                || pier.start.z < options.min_height
+                || pier.start.z < grade.min_height
                 || roads::obstructs(&self.roads, &footprint, true)
                 || self.bridges.iter().any(|bridge| {
                     placement::overlaps(
@@ -75,6 +102,10 @@ impl StreetLayout {
                 let past_junction =
                     target + forward * (2. * reach + 0.5).min(distance.sqrt() * 0.5);
                 if placement::protected(&road, input)
+                    || pier.reservations.iter().any(|reserve| {
+                        (pier.layout.is_some() || *reserve != footprint)
+                            && placement::overlaps(&road, reserve, 0.)
+                    })
                     || placement::touches_river(&road, input, settings.river_margin)
                     || roads::obstructs(
                         &self.roads,
@@ -86,13 +117,19 @@ impl StreetLayout {
                         input
                             .terrain
                             .sample(point.x, point.y)
-                            .is_some_and(|h| h >= options.min_height)
+                            .is_some_and(|h| h >= grade.min_height)
                     })
                 {
                     continue;
                 }
-                if let Some(layout) = self.grade_pier(pier, node, ring, settings, input)
-                    && let Some(accepted) = accept(layout, &footprint)
+                if let Some(layout) = self.grade_pier(
+                    &pier,
+                    node,
+                    ring,
+                    config.access_road_half_width(),
+                    grade,
+                    input,
+                ) && let Some(accepted) = accept(layout, &footprint)
                 {
                     return Ok(Some(accepted));
                 }
@@ -119,16 +156,16 @@ impl StreetLayout {
 
     fn grade_pier(
         &self,
-        mut pier: PierLayout,
+        pier: &PierRoad<'_>,
         target: usize,
         ring: usize,
-        settings: &TownSettings,
+        half_width: f32,
+        grade: motu::roads::RoadGradeOptions,
         input: &TownInput,
     ) -> Option<Self> {
         // Own the trial topology so a rejected approach leaves the original network intact.
         let mut plan: Plan = self.plan.clone();
         let first = plan.sections.len();
-        let half_width = settings.roads?.access_road_half_width();
         let landing = pier.start.truncate();
         plan.route(
             [plan.nodes[target], landing],
@@ -149,18 +186,13 @@ impl StreetLayout {
             .iter()
             .map(|&index| plan.sections[index].edge)
             .collect();
-        let roads = grade_roads(
-            &plan.nodes,
-            &edges,
-            grade_options(settings, input),
-            |point| {
-                if point == landing {
-                    Some(pier.start.z)
-                } else {
-                    input.terrain.sample(point.x, point.y)
-                }
-            },
-        );
+        let roads = grade_roads(&plan.nodes, &edges, grade, |point| {
+            if point == landing {
+                Some(pier.start.z)
+            } else {
+                input.terrain.sample(point.x, point.y)
+            }
+        });
         if roads.strips.len() != edges.len() || roads.validate().is_err() {
             return None;
         }
@@ -168,7 +200,6 @@ impl StreetLayout {
         if (height - pier.start.z).abs() > 0.25 {
             return None;
         }
-        pier.start.z = height;
         let mut components = self.components.clone();
         components.resize(plan.nodes.len(), self.components[target]);
         Some(Self {
@@ -177,7 +208,11 @@ impl StreetLayout {
             components,
             edge_to_section,
             bridges: self.bridges.clone(),
-            pier: Some(pier),
+            pier: pier.layout.map(|mut layout| {
+                layout.start.z = height;
+                layout
+            }),
+            pier_connected: true,
         })
     }
 }

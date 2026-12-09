@@ -1,6 +1,6 @@
 //! Owned C boundary. Generation remains available through the pure Rust API.
 mod export;
-use crate::town::{TownInput, TownRecipe};
+use crate::town::{ClearanceRect, PreparedPierLanding, TownInput, TownRecipe};
 use serde::Deserialize;
 use std::{
     cell::RefCell,
@@ -24,6 +24,19 @@ struct Request {
     pier_candidates: Vec<motu::piers::PierLayout>,
     #[serde(default)]
     pier_exclusions: PierExclusions,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PierVillageRequest {
+    recipe: serde_json::Value,
+    input: TownInput,
+    landing: [f32; 2],
+    reservations: Vec<ClearanceRect>,
+    pier_clearance: Option<ClearanceRect>,
+    pier_road: Option<PreparedPierLanding>,
+    #[serde(default)]
+    roads_enabled: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -68,6 +81,25 @@ fn generate(request: &str, base: &Path, parallel_builds: bool) -> Result<CString
         base,
         &|| false,
         parallel_builds,
+    )
+    .map_err(|e| e.to_string())?;
+    CString::new(export::encode(&output)?).map_err(|e| e.to_string())
+}
+
+fn generate_pier_village(request: &str, base: &Path) -> Result<CString, String> {
+    let mut request: PierVillageRequest =
+        serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let recipe = parse_recipe(request.recipe)?;
+    request.reservations.extend(request.pier_clearance);
+    request.input.disable_bridges = true;
+    let output = crate::town::generate_pier_village(
+        &recipe,
+        &request.input,
+        request.landing,
+        request.pier_road,
+        request.roads_enabled,
+        &request.reservations,
+        base,
     )
     .map_err(|e| e.to_string())?;
     CString::new(export::encode(&output)?).map_err(|e| e.to_string())
@@ -159,7 +191,11 @@ pub unsafe extern "C" fn CreateMotuTown(
     request: *const c_char,
     base: *const c_char,
 ) -> *mut c_void {
-    unsafe { create_motu_town(request, base, false) }
+    unsafe {
+        create_motu_town(request, base, |request, base| {
+            generate(request, base, false)
+        })
+    }
 }
 
 /// Builds the requested street-ring prototypes in parallel for a foreground load.
@@ -171,13 +207,25 @@ pub unsafe extern "C" fn CreateMotuTownForeground(
     request: *const c_char,
     base: *const c_char,
 ) -> *mut c_void {
-    unsafe { create_motu_town(request, base, true) }
+    unsafe { create_motu_town(request, base, |request, base| generate(request, base, true)) }
+}
+
+/// Builds a village beside a surveyed pier landing.
+///
+/// # Safety
+/// The request and optional base path must point to readable NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CreateMotuPierVillage(
+    request: *const c_char,
+    base: *const c_char,
+) -> *mut c_void {
+    unsafe { create_motu_town(request, base, generate_pier_village) }
 }
 
 unsafe fn create_motu_town(
     request: *const c_char,
     base: *const c_char,
-    parallel_builds: bool,
+    build: fn(&str, &Path) -> Result<CString, String>,
 ) -> *mut c_void {
     if request.is_null() {
         error("town request is null");
@@ -197,11 +245,7 @@ unsafe fn create_motu_town(
                 .to_str()
                 .map_err(|e| e.to_string())?
         };
-        generate(
-            request,
-            Path::new(if base.is_empty() { "." } else { base }),
-            parallel_builds,
-        )
+        build(request, Path::new(if base.is_empty() { "." } else { base }))
     });
     match result {
         Ok(Ok(json)) => {
@@ -291,6 +335,87 @@ mod tests {
         assert_eq!(output["prototypes"].as_array().unwrap().len(), 2);
         assert!(output["road_count"].as_u64().unwrap() > 0);
         assert!(serial == parallel, "both modes must export identical towns");
+    }
+
+    #[test]
+    fn pier_village_fits_the_nearest_dry_ground_clear_of_the_landing() {
+        let mut building = crate::BuildingRecipe::hut();
+        building.atlas_size = 128;
+        let fixture = |height| -> Vec<f32> {
+            (0..101)
+                .flat_map(|y| std::iter::repeat_n(if y < 12 { -2. } else { height }, 101))
+                .collect()
+        };
+        let mut request = serde_json::json!({
+            "recipe":{"schema_version":1,
+                "settings":{"roads":crate::town::TownRoadSettings::default()},
+                "catalogue":[{"id":"hut","building":building,"min_count":3,"max_count":3,"placement":"other"}]},
+            "input":{"tile_seed":42,"sea_level":0,
+                "terrain":{"origin":[-100,-20],"spacing":2,"width":101,"height":101,"heights":fixture(4.)},
+                "rivers":[]},
+            "landing":[0,10],
+            "reservations":[{"centre":[0,24],"half_extents":[8,3],"yaw":0}],
+            "pier_clearance":{"centre":[0,9],"half_extents":[10,12],"yaw":0}
+        });
+        let build = |request: &serde_json::Value| -> serde_json::Value {
+            let request = CString::new(request.to_string()).unwrap();
+            let town = unsafe { CreateMotuPierVillage(request.as_ptr(), ptr::null()) };
+            assert!(
+                !town.is_null(),
+                "{}",
+                unsafe { CStr::from_ptr(GetLastMotuTownError()) }.to_string_lossy()
+            );
+            let output = serde_json::from_slice(
+                unsafe { CStr::from_ptr(ExportMotuTownJson(town)) }.to_bytes(),
+            )
+            .unwrap();
+            unsafe { DestroyMotuTown(town) };
+            output
+        };
+        let village = build(&request);
+        assert_eq!(village["settlements"][0]["kind"], "village");
+        assert_eq!(village["settlements"][0]["building_count"], 3);
+        assert_eq!(village["road_count"], 0);
+        let [x, y]: [f64; 2] =
+            serde_json::from_value(village["settlements"][0]["centre"].clone()).unwrap();
+        let distance = x.hypot(y - 10.);
+        assert!(
+            distance < 30.,
+            "anchor should be beside the pier: {distance}m"
+        );
+        let clearance: Vec<ClearanceRect> =
+            serde_json::from_str(village["clearance_json"].as_str().unwrap()).unwrap();
+        for reservation in [&request["reservations"][0], &request["pier_clearance"]] {
+            let reservation: ClearanceRect = serde_json::from_value(reservation.clone()).unwrap();
+            assert!(
+                clearance
+                    .iter()
+                    .all(|rect| !rect.contains(reservation.centre, 0.))
+            );
+        }
+
+        request["reservations"] = serde_json::json!([]);
+        request["roads_enabled"] = serde_json::json!(true);
+        request["pier_clearance"] =
+            serde_json::json!({"centre":[0,8],"half_extents":[4,3],"yaw":0});
+        request["pier_road"] = serde_json::json!({
+            "start": [0,10,4], "axis": [0,-1], "footprint": request["pier_clearance"]
+        });
+        let streets = build(&request);
+        assert_eq!(
+            streets["pier_access_connected"], true,
+            "village roads: {}, sites: {}",
+            streets["road_count"], streets["settlements"],
+        );
+        assert!(!streets["road_exits"].as_array().unwrap().is_empty());
+        let network: motu::roads::RoadNetwork =
+            serde_json::from_str(streets["roads_json"].as_str().unwrap()).unwrap();
+        assert!(network.surface_height(motu::Vec2::new(0., 10.)).is_some());
+
+        request["input"]["terrain"]["heights"] = serde_json::json!(fixture(-2.));
+        let submerged = build(&request);
+        assert_eq!(submerged["instances"], serde_json::json!([]));
+        assert_eq!(submerged["settlements"], serde_json::json!([]));
     }
 
     #[test]

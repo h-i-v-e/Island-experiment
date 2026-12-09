@@ -299,13 +299,32 @@ fn channel_basin_preserves_dry_ground_and_honours_cut_exclusions() {
 #[test]
 fn shelter_fades_around_the_wall_and_out_through_the_mouth() {
     let plan = harbour();
-    assert!(plan.wave_suppression(plan.layout.berth.position.truncate()) > 0.999);
-    assert!(plan.wave_suppression(plan.layout.berth.approach.truncate()) > 0.999);
-    let east_wall = plan.frame.point(plan.walls[1].easting_at(70.) + 5., 70.);
-    assert!(plan.wave_suppression(east_wall) < 0.001);
+    assert!(
+        plan.wave_shelter(plan.layout.berth.position.truncate())
+            .suppression
+            > 0.999
+    );
+    assert!(
+        plan.wave_shelter(plan.layout.berth.approach.truncate())
+            .suppression
+            > 0.999
+    );
+    let east = plan.walls[1].easting_at(70.);
+    let shelter = |offset| plan.wave_shelter(plan.frame.point(east + offset, 70.));
+    assert!(
+        shelter(5.).suppression > 0.90,
+        "shelter extends outside the wall"
+    );
+    assert!(
+        (0.1..0.8).contains(&shelter(9.).suppression),
+        "steep exterior taper"
+    );
+    assert!(shelter(9.).wall_distance < 12.);
+    assert!(shelter(18.).suppression < 0.001);
+    assert!(shelter(60.).wall_distance >= 128.);
     let mut sheltered = 1.;
     for along in stations(plan.mouth - 12., plan.mouth + 15., 1.) {
-        let wave = plan.wave_suppression(plan.frame.point(0., along));
+        let wave = plan.wave_shelter(plan.frame.point(0., along)).suppression;
         assert!((0. ..=sheltered).contains(&wave));
         sheltered = wave;
     }

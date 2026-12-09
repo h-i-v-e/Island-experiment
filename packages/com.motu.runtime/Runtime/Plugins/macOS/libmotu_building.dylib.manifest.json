@@ -1,6 +1,6 @@
 {
   "api_version": 3,
-  "sha256": "4d91f53a32203295957d48a9a9bddac49959dad2641b6f74f7378a01bca5b587",
-  "building_source_sha256": "c024aaa16b1bd1e582ae8d78f59c110a17fe4b6d89dede851de80c65d614864e",
-  "git_head": "7a3e4fb9776b5e33368d94ba1e7a23af9f4e64c7"
+  "sha256": "55c33c7148c75affe97242a35b52ae0057d18ee1eb4f7060d9ecaf2f2fe25d96",
+  "building_source_sha256": "35a51dbbbe5dc180ac9aba4cf0e61c667791177196bf02800270bf52979736d4",
+  "git_head": "24a32c5cb961d627ee3f2704c294d7e6638bc3aa"
 }

@@ -54,6 +54,10 @@ impl Island {
     /// Areas reserved for tile collars, cave support, standing water and harbour works.
     #[must_use]
     pub fn town_protected_terrain(&self) -> Vec<TownProtectedTerrain> {
+        self.town_road_protection(true)
+    }
+
+    pub(crate) fn town_road_protection(&self, reserve_landing: bool) -> Vec<TownProtectedTerrain> {
         let mut areas = self.town_protected_ground();
         let size = ISLAND_WORLD_METRES;
         if let Some(harbour) = &self.harbour {
@@ -65,7 +69,7 @@ impl Island {
             for clearance in harbour
                 .wall_clearances()
                 .into_iter()
-                .chain([harbour.layout.land_clearance()])
+                .chain(reserve_landing.then(|| harbour.layout.land_clearance()))
             {
                 let (sine, cosine) = clearance.yaw.sin_cos();
                 let [width, length] = clearance.half_extents;
@@ -124,6 +128,11 @@ impl Island {
         Ok(())
     }
 
+    pub(crate) fn append_pier_village_roads(&mut self, roads: &RoadNetwork) -> Result<(), String> {
+        self.with_town_road_grade(roads, true, |_| Ok(Some(())))?;
+        Ok(())
+    }
+
     /// Exposes the proposed grade to a waterfront fit before accepting it.
     /// A rejected fit must leave the supplied island untouched.
     pub(crate) fn with_town_road_candidate<T>(
@@ -131,11 +140,20 @@ impl Island {
         roads: &RoadNetwork,
         attempt: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
     ) -> Result<Option<T>, String> {
+        self.with_town_road_grade(roads, false, attempt)
+    }
+
+    fn with_town_road_grade<T>(
+        &mut self,
+        roads: &RoadNetwork,
+        extend: bool,
+        attempt: impl FnOnce(&mut Self) -> Result<Option<T>, String>,
+    ) -> Result<Option<T>, String> {
         let Some(StagedTownRoads {
             terrain,
             lods,
             additions,
-        }) = self.stage_town_roads(roads)?
+        }) = self.stage_town_roads(roads, extend)?
         else {
             return attempt(self);
         };
@@ -190,11 +208,21 @@ impl Island {
         let [old_lod1, _] = old_lods;
         // Track routing needs the original terrain-wide sampling density.
         // Edge costs still use the newly graded LOD0 for all heights and surfaces.
-        self.terrain.cart_track_routing_mesh = Some(Mesh {
-            vertices: old_lod1.vertices,
-            triangles: old_lod1.triangles,
-            ..Mesh::default()
+        self.terrain.cart_track_routing_mesh = old_terrain.cart_track_routing_mesh.or_else(|| {
+            Some(Mesh {
+                vertices: old_lod1.vertices,
+                triangles: old_lod1.triangles,
+                ..Mesh::default()
+            })
         });
+        if let Some(mut paint) = old_terrain.footpaths {
+            paint.rebind(
+                self.terrain.mesh(),
+                &self.terrain.triangle_index,
+                &additions,
+            );
+            self.terrain.footpaths = Some(paint);
+        }
         #[cfg(feature = "surface-atlas")]
         {
             self.surface_atlases = super::surface_atlas::SurfaceAtlasCache::default();
@@ -202,7 +230,11 @@ impl Island {
         result
     }
 
-    fn stage_town_roads(&self, roads: &RoadNetwork) -> Result<Option<StagedTownRoads>, String> {
+    fn stage_town_roads(
+        &self,
+        roads: &RoadNetwork,
+        extend: bool,
+    ) -> Result<Option<StagedTownRoads>, String> {
         roads.validate()?;
         if roads.is_empty() {
             return Ok(None);
@@ -210,15 +242,22 @@ impl Island {
         let Some((min, max)) = roads.bounds() else {
             return Ok(None);
         };
-        if self.terrain.road_sampling_bounds.is_some() {
+        if !extend && self.terrain.road_sampling_bounds.is_some() {
             return Err("road terrain has already been prepared on this island".into());
         }
         if min.min_element() <= 0. || max.max_element() >= ISLAND_WORLD_METRES {
             return Err("road grading must stay inside this island tile".into());
         }
         let corridor = CorridorIndex::new(roads, min, max);
-        let protected = self.town_protected_terrain();
+        if extend && self.terrain.cart_tracks.is_some() {
+            return Err("pier village roads must be graded before cart tracks".into());
+        }
+        let protected = self.town_road_protection(!extend);
         self.validate_road_corridor(&corridor, &protected)?;
+        let previous = self.terrain.road_coverage.as_ref();
+        if previous.is_some_and(|prior| corridor.intersects(prior)) {
+            return Err("pier village roads overlap an existing road grade".into());
+        }
 
         let GradedMesh {
             mesh,
@@ -234,6 +273,10 @@ impl Island {
                     location.cmpge(min).all() && location.cmple(max).all()
                 })
         };
+        let coverage = match previous {
+            Some(prior) => corridor.merged(prior),
+            None => corridor,
+        };
         let index = TriangleIndex::new(&mesh);
         let lods = simplify_graded_lods(
             &mesh,
@@ -241,16 +284,16 @@ impl Island {
             &self.coarser_lods,
             &self.river_mesh,
             &preserve,
-            &|point| corridor.material_profile(point * ISLAND_WORLD_METRES),
+            &|point| coverage.material_profile(point * ISLAND_WORLD_METRES),
             &|min, max| {
-                corridor.overlaps(min * ISLAND_WORLD_METRES, max * ISLAND_WORLD_METRES, false)
+                coverage.overlaps(min * ISLAND_WORLD_METRES, max * ISLAND_WORLD_METRES, false)
             },
         );
-        let bounds = [min, max].map(|point| point / ISLAND_WORLD_METRES);
+        let bounds = [coverage.min, coverage.max].map(|point| point / ISLAND_WORLD_METRES);
         let mut terrain = Terrain::with_index(mesh, index);
         terrain.road_sampling_bounds = Some(bounds);
         terrain.harbour_sampling_bounds = self.terrain.harbour_sampling_bounds;
-        terrain.road_coverage = Some(corridor);
+        terrain.road_coverage = Some(coverage);
         terrain.disturbed_ground = disturbance;
 
         Ok(Some(StagedTownRoads {
@@ -684,6 +727,38 @@ impl CorridorIndex {
                     }),
             )
             .collect::<Vec<_>>();
+        Self::build_index(roads, network.strips.len(), min, max)
+    }
+
+    fn merged(&self, previous: &Self) -> Self {
+        let (old_strips, old_junctions) = previous.roads.split_at(previous.strip_count);
+        let (new_strips, new_junctions) = self.roads.split_at(self.strip_count);
+        let roads = old_strips
+            .iter()
+            .chain(new_strips)
+            .chain(old_junctions)
+            .chain(new_junctions)
+            .copied()
+            .collect();
+        Self::build_index(
+            roads,
+            previous.strip_count + self.strip_count,
+            self.min.min(previous.min),
+            self.max.max(previous.max),
+        )
+    }
+
+    fn intersects(&self, previous: &Self) -> bool {
+        self.roads.iter().any(|road| {
+            let (min, max) = road.bounds(road.radius);
+            previous.candidates(min, max).any(|other| {
+                segment_distance_squared(road.start, road.end, other.start, other.end)
+                    < (road.radius + other.radius).powi(2)
+            })
+        })
+    }
+
+    fn build_index(roads: Vec<Corridor>, strip_count: usize, min: Vec2, max: Vec2) -> Self {
         let mut bins = vec![Vec::new(); CORRIDOR_INDEX_SIZE * CORRIDOR_INDEX_SIZE];
         for (index, road) in roads.iter().enumerate() {
             let (a, b) = road.bounds(road.radius);
@@ -693,7 +768,7 @@ impl CorridorIndex {
         }
         Self {
             roads,
-            strip_count: network.strips.len(),
+            strip_count,
             bins,
             min,
             max,

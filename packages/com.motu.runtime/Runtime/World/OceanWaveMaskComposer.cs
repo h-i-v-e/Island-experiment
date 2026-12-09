@@ -39,6 +39,7 @@ namespace Motu.World
         private Material onshoreMaterial;
         private RenderTexture attenuationTexture;
         private RenderTexture onshoreTexture;
+        private RenderTexture wallDistanceTexture;
         private Vector2 composedCentre;
         private bool dirty = true;
         private int compositionCount;
@@ -170,6 +171,7 @@ namespace Motu.World
             }
             if (attenuationTexture != null
                 && onshoreTexture != null
+                && wallDistanceTexture != null
                 && attenuationTexture.width == settings.MaskResolution
                 && attenuationTexture.height == settings.MaskResolution
                 && onshoreTexture.width == settings.MaskResolution
@@ -223,6 +225,21 @@ namespace Motu.World
                 throw new InvalidOperationException(
                     "Could not create the ocean onshore-direction texture.");
             }
+            wallDistanceTexture = new RenderTexture(settings.MaskResolution, settings.MaskResolution, 0,
+                RenderTextureFormat.R8, RenderTextureReadWrite.Linear)
+            {
+                name = "Player-Centred Breakwater Distance",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear,
+                useMipMap = false,
+                autoGenerateMips = false,
+                hideFlags = HideFlags.DontSave,
+            };
+            if (!wallDistanceTexture.Create())
+            {
+                ReleaseTexture();
+                throw new InvalidOperationException("Could not create the ocean breakwater-distance texture.");
+            }
         }
 
         private void Compose(Vector2 centre)
@@ -235,6 +252,8 @@ namespace Motu.World
             var previous = RenderTexture.active;
             try
             {
+                Graphics.SetRenderTarget(wallDistanceTexture);
+                GL.Clear(false, true, Color.white);
                 Graphics.SetRenderTarget(attenuationTexture);
                 GL.Clear(false, true, Color.white);
                 compositionMaterial.SetVector(
@@ -273,6 +292,7 @@ namespace Motu.World
                         attenuationTexture,
                         compositionMaterial,
                         0);
+                    Graphics.Blit(Texture2D.whiteTexture, wallDistanceTexture, compositionMaterial, 1);
                     lastOverlappingBindingCount++;
                 }
                 onshoreMaterial.SetVector(CompositionWorldRectId, compositionRect);
@@ -296,7 +316,8 @@ namespace Motu.World
                     minimum.x,
                     minimum.y,
                     1f / coverage,
-                    1f / coverage));
+                    1f / coverage),
+                wallDistanceTexture);
             lastCompositionMilliseconds =
                 (System.Diagnostics.Stopwatch.GetTimestamp() - startedAt)
                 * 1000.0
@@ -350,6 +371,12 @@ namespace Motu.World
                 onshoreTexture.Release();
                 DestroyUnityObject(onshoreTexture);
                 onshoreTexture = null;
+            }
+            if (wallDistanceTexture != null)
+            {
+                wallDistanceTexture.Release();
+                DestroyUnityObject(wallDistanceTexture);
+                wallDistanceTexture = null;
             }
         }
 

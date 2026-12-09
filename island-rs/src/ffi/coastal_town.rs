@@ -57,7 +57,7 @@ struct TownInput {
 }
 
 #[allow(clippy::cast_precision_loss)] // Grid indices are at most 1000, exactly representable in f32.
-fn terrain_input(island: &Island, tile_seed: u64) -> TownInput {
+fn terrain_input(island: &Island, tile_seed: u64, reserve_landing: bool) -> TownInput {
     const DIMENSION: usize = 1001;
     const SPACING: f32 = 2.;
     let mut heights = vec![0.; DIMENSION * DIMENSION];
@@ -115,7 +115,7 @@ fn terrain_input(island: &Island, tile_seed: u64) -> TownInput {
             heights,
         },
         rivers,
-        protected_terrain: island.town_protected_terrain(),
+        protected_terrain: island.town_road_protection(reserve_landing),
     }
 }
 
@@ -133,6 +133,23 @@ pub unsafe extern "C" fn ApplyCoastalTownRoadsJson(
     handle: *mut c_void,
     json: *const c_char,
 ) -> i32 {
+    unsafe { apply_town_road_json(handle, json, false) }
+}
+
+/// Appends a surveyed inland pier village to the resident road surface.
+///
+/// # Safety
+/// The caller must own exclusive access to a live island and supply a valid
+/// NUL-terminated UTF-8 buffer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn AppendCoastalPierVillageRoadsJson(
+    handle: *mut c_void,
+    json: *const c_char,
+) -> i32 {
+    unsafe { apply_town_road_json(handle, json, true) }
+}
+
+unsafe fn apply_town_road_json(handle: *mut c_void, json: *const c_char, extend: bool) -> i32 {
     const MAXIMUM_ROAD_JSON_BYTES: usize = 16 * 1024 * 1024;
     let Some(island) = (unsafe { handle.cast::<Island>().as_mut() }) else {
         error("road grading requires a live exclusively owned island");
@@ -154,7 +171,12 @@ pub unsafe extern "C" fn ApplyCoastalTownRoadsJson(
             return 0;
         }
     };
-    match island.apply_town_roads(&roads) {
+    let result = if extend {
+        island.append_pier_village_roads(&roads)
+    } else {
+        island.apply_town_roads(&roads)
+    };
+    match result {
         Ok(()) => {
             error("");
             1
@@ -173,11 +195,32 @@ pub unsafe extern "C" fn ExportCoastalTownInputJson(
     handle: *const c_void,
     tile_seed: u64,
 ) -> *mut c_char {
+    unsafe { export_town_terrain(handle, tile_seed, true) }
+}
+
+/// Survey a pier village after the pier has been installed. Its separate
+/// ramp footprint still reserves the building area, while the road may join it.
+///
+/// # Safety
+/// The caller must hold an exclusive reference to the live island.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ExportCoastalPierVillageInputJson(
+    handle: *const c_void,
+    tile_seed: u64,
+) -> *mut c_char {
+    unsafe { export_town_terrain(handle, tile_seed, false) }
+}
+
+unsafe fn export_town_terrain(
+    handle: *const c_void,
+    tile_seed: u64,
+    reserve_landing: bool,
+) -> *mut c_char {
     let Some(island) = (unsafe { super::island_ref(handle) }) else {
         error("town terrain export requires a live island handle");
         return ptr::null_mut();
     };
-    match serde_json::to_string(&terrain_input(island, tile_seed))
+    match serde_json::to_string(&terrain_input(island, tile_seed, reserve_landing))
         .and_then(|text| CString::new(text).map_err(serde::ser::Error::custom))
     {
         Ok(text) => {
@@ -538,7 +581,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gravel_export_keeps_stair_paint_after_harbour_refinement() {
+    fn gravel_export_keeps_stair_paint_after_harbour_and_village_refinement() {
         use crate::roads::{RoadStation, RoadStrip};
 
         let mut island = Island::shallow_harbour_fixture();
@@ -579,6 +622,33 @@ mod tests {
         assert!(
             !harbour.access_connected,
             "the road is beyond pier access range"
+        );
+
+        let annex = RoadNetwork {
+            strips: vec![RoadStrip {
+                stations: [900., 960.]
+                    .map(|x| RoadStation {
+                        point: Vec2::new(x, 900.),
+                        height: 22.5,
+                    })
+                    .to_vec(),
+                ..road.strips[0].clone()
+            }],
+            ..RoadNetwork::default()
+        };
+        let json = CString::new(serde_json::to_string(&annex).unwrap()).unwrap();
+        let handle = (&raw mut island).cast();
+        assert_eq!(
+            unsafe { AppendCoastalPierVillageRoadsJson(handle, json.as_ptr()) },
+            1
+        );
+        let terrain = island.terrain();
+        for point in [Vec2::new(1300., 700.), Vec2::new(930., 900.)] {
+            assert!(terrain.road_coverage_at(point / ISLAND_WORLD_METRES) > 0.98);
+        }
+        assert_eq!(
+            unsafe { AppendCoastalPierVillageRoadsJson(handle, json.as_ptr()) },
+            -1
         );
 
         let vertices = island.terrain().vertices();

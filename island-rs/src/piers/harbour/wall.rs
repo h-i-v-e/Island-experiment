@@ -1,7 +1,10 @@
 //! Stone breakwater sections and land abutments.
 
 use super::{HarbourFrame, Survey, inside, smoothstep, stations};
-use crate::{DecorationClearance, Mesh, Vec2, Vec3};
+use crate::{
+    DecorationClearance, Mesh, Vec2, Vec3,
+    sea_mask::{LAND_DISTANCE_RANGE_METRES, WaveShelter},
+};
 
 const FOUNDATION_EMBED: f32 = 0.55;
 pub(super) const FOUNDATION_OUTSIDE: f32 = 3.55;
@@ -14,6 +17,49 @@ const PROFILE_POINTS: usize = 10;
 pub(super) struct WallArm {
     nodes: [Vec2; 5],
     root_height: f32,
+}
+
+pub(super) fn wave_shelter(
+    walls: &[WallArm; 2],
+    point: Vec2,
+    mouth: f32,
+    from_shore: f32,
+) -> WaveShelter {
+    const OUTSIDE_BAND: f32 = 10.;
+    const GUIDE_RANGE: f32 = 24.;
+    let first_root = walls[0].nodes[0].y.min(walls[1].nodes[0].y);
+    if point.y < first_root - GUIDE_RANGE || point.y > mouth + GUIDE_RANGE + FOUNDATION_OUTSIDE {
+        return WaveShelter::OPEN;
+    }
+    let [west, east] = walls.map(|arm| arm.easting_at(point.y));
+    let inside = (point.x - west).min(east - point.x);
+    let water_between_arms = smoothstep(-OUTSIDE_BAND, -FOUNDATION_OUTSIDE, inside)
+        * from_shore
+        * (1. - smoothstep(mouth - 12., mouth + 14., point.y));
+
+    let distance = walls.iter().fold(f32::INFINITY, |distance, wall| {
+        let [min, max] = wall.nodes.iter().fold(
+            [Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)],
+            |[min, max], &node| [min.min(node), max.max(node)],
+        );
+        let padding = Vec2::splat(GUIDE_RANGE + FOUNDATION_OUTSIDE);
+        if point.cmpge(min - padding).all() && point.cmple(max + padding).all() {
+            distance.min((wall.distance_to(point) - FOUNDATION_OUTSIDE).max(0.))
+        } else {
+            distance
+        }
+    });
+    let at_wall = 1. - smoothstep(1.5, OUTSIDE_BAND, distance);
+    let wall_distance = if inside <= 0. && distance < GUIDE_RANGE {
+        let fade = smoothstep(OUTSIDE_BAND, GUIDE_RANGE, distance);
+        (LAND_DISTANCE_RANGE_METRES - distance).mul_add(fade, distance)
+    } else {
+        LAND_DISTANCE_RANGE_METRES
+    };
+    WaveShelter {
+        suppression: water_between_arms.max(at_wall),
+        wall_distance,
+    }
 }
 
 impl WallArm {
