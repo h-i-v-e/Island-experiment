@@ -53,6 +53,10 @@ impl SettlementNames {
         model
     }
 
+    pub(crate) fn name(&self, seed: u64) -> String {
+        capitalize(&self.unused_name(seed, &HashSet::new()))
+    }
+
     /// Assigns names in seed order and returns them in the caller's order.
     pub(crate) fn names(&self, seeds: impl IntoIterator<Item = u64>) -> Vec<String> {
         let mut requests: Vec<_> = seeds

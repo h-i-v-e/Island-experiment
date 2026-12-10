@@ -202,6 +202,10 @@ typedef struct { const TreeMeshPrototype *prototypes; int32_t length; } TreeMesh
 typedef struct { ExportMesh mesh; int32_t *offsets; } ExportTreeBillboards;
 typedef struct { ExportTreeBillboards octants[8]; void *offsetsHandle; } ExportTreeBillboardsArray;
 
+/* Writes a generated name as UTF-8 without a terminator. Returns its byte count,
+   or zero if output is null or capacity is too small. */
+MOTU_EXPORT int32_t GenerateMotuSeaName(uint64_t seed, uint8_t *output, int32_t capacity);
+
 MOTU_EXPORT void *CreateMotu(int32_t seed, const MotuOptions *options);
 MOTU_EXPORT void *CreateMotuWithForest(int32_t seed, const MotuOptions *options,
                                         const MotuForestOptions *forestOptions);

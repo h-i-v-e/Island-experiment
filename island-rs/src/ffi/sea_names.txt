@@ -1,0 +1,74 @@
+# Present-day English names from Marine Regions IHO Sea Areas and NOAA.
+# https://www.marineregions.org/sources.php
+# https://oceanservice.noaa.gov/facts/howmanyoceans.html
+Adriatic Sea
+Aegean Sea
+Alboran Sea
+Andaman Sea
+Arabian Sea
+Arctic Ocean
+Atlantic Ocean
+Balearic Sea
+Baltic Sea
+Barents Sea
+Beaufort Sea
+Bellingshausen Sea
+Bering Sea
+Bismarck Sea
+Black Sea
+Camotes Sea
+Caribbean Sea
+Caspian Sea
+Celebes Sea
+Celtic Sea
+Chukchi Sea
+Coral Sea
+Cosmonauts Sea
+Davis Sea
+East China Sea
+East Siberian Sea
+Flores Sea
+Greenland Sea
+Indian Ocean
+Ionian Sea
+Irish Sea
+Irminger Sea
+Java Sea
+Kara Sea
+Labrador Sea
+Laccadive Sea
+Laptev Sea
+Lazarev Sea
+Ligurian Sea
+Lincoln Sea
+Mediterranean Sea
+Molucca Sea
+North Sea
+Norwegian Sea
+Pacific Ocean
+Philippine Sea
+Red Sea
+Riiser-Larsen Sea
+Ross Sea
+Sargasso Sea
+Savu Sea
+Scotia Sea
+Sea of Azov
+Sea of Crete
+Sea of Japan
+Sea of Marmara
+Sea of Okhotsk
+Sea of the Hebrides
+Sibuyan Sea
+Solomon Sea
+Somov Sea
+South China Sea
+Southern Ocean
+Sulu Sea
+Tasman Sea
+Timor Sea
+Tyrrhenian Sea
+Wandel Sea
+Weddell Sea
+White Sea
+Yellow Sea

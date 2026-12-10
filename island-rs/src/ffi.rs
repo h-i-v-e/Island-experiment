@@ -18,6 +18,7 @@ mod coastal_wheat;
 mod desert;
 mod hybrid_forest;
 mod reed_instances;
+mod sea_names;
 mod surface_atlas;
 mod terrain_surface;
 mod terrain_peak;
