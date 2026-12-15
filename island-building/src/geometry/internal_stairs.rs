@@ -42,6 +42,11 @@ impl Assembly {
 }
 
 pub(crate) fn collision(recipe: &BuildingRecipe, layout: &StaircaseLayout) -> Vec<BoxCollider> {
+    if layout.grand {
+        let mut colliders = Vec::new();
+        crate::palladian::grand_stair::GrandStair::new(layout).append_colliders(&mut colliders);
+        return colliders;
+    }
     assemble(recipe, layout).colliders
 }
 
@@ -52,6 +57,11 @@ pub(crate) fn generate(
     colliders: &mut Vec<BoxCollider>,
     supports: &mut Vec<BoxCollider>,
 ) {
+    if layout.grand {
+        crate::palladian::grand_stair::GrandStair::new(layout)
+            .generate(builder, colliders, supports);
+        return;
+    }
     let assembly = assemble(recipe, layout);
     for solid in assembly.solids {
         builder.cube(MaterialSlot::Timber, solid.min, solid.max);

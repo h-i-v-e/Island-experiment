@@ -100,6 +100,8 @@ The studio calls `island-rs` directly in process. Preview and final bake use
 the same evaluator as `island-texture-baker`; parallax mapping is used only for
 the lit height preview and does not alter baked height bytes.
 
+To author buildings with these texture recipes, use [Building Studio](island-building/#palladian-buildings).
+
 Unity and the Bevy viewer select their own linear dirt/stone colours and pass
 them explicitly to the same Rust library API. The library applies those values
 to embedded recipes and returns owned texture maps without writing files or

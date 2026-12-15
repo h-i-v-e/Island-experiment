@@ -83,15 +83,10 @@ pub fn validate_with_base(
         // Door placement needs the composed walls, windows and stair collisions.
         return crate::extensions::generate(resolved.as_ref(), base).map(|_| ());
     }
-    let staircase = crate::stairs::resolve_placement(resolved.as_ref(), base)?;
-    if let Some(placement) = &staircase {
-        crate::openings::apply_entrance_offsets(&mut resolved, &placement.entrance_offsets);
-        crate::stairs::fit_windows(&mut resolved, &placement.layout);
-    }
+    let (staircase, rooms) = crate::fit_floor_plan(&mut resolved, base)?;
     let recipe = resolved.as_ref();
-    validate_structure(recipe)?;
-    let staircase = staircase.map(|p| p.layout);
-    let structure = crate::storeys::near(recipe, 0.25, staircase.as_ref());
+    let mut structure = crate::storeys::near(recipe, 0.25, staircase.as_ref(), &rooms.shafts);
+    crate::palladian::finish_structure(recipe, &rooms, &mut structure)?;
     validate_door_swings(&structure.doors, &structure.colliders)
 }
 
@@ -126,7 +121,7 @@ pub(crate) fn validate_door_swings(
 
 // Validated door dimensions/angles require fewer than 5000 positive sample steps.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-fn swing_blocked(
+pub(crate) fn swing_blocked(
     door: &crate::DoorDescriptor,
     colliders: &[crate::collision::BoxCollider],
 ) -> bool {
@@ -160,6 +155,7 @@ pub(crate) fn validate_structure(recipe: &BuildingRecipe) -> Result<(), Building
     if recipe.church.is_some() {
         crate::church::validate(recipe)?;
     }
+    crate::palladian::validate(recipe)?;
     if checks.0.is_empty() {
         Ok(())
     } else {

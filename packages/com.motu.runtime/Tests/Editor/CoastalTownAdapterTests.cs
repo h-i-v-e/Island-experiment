@@ -140,6 +140,27 @@ namespace Motu.Tests
             Assert.That(town.supports.indices, Is.EqualTo(new[] { 0, 1, 2, 3, 5, 4 }));
         }
 
+        [TestCase(false)]
+        [TestCase(true)]
+        public void PierVillageUsesTheFirstPopulatedFoundationMaterial(bool existingStone)
+        {
+            var town = JsonUtility.FromJson<TownPreparedData>(existingStone
+                ? "{\"support_material\":{\"slot\":\"foundation\",\"albedo_png\":\"town stone\"}}"
+                : "{\"support_material\":null}");
+            town.pier = new TownCapitalPier();
+            var village = new TownPreparedData
+            {
+                instances = new[] { new TownInstance() },
+                settlements = new[] { PierSite("village", 1) },
+                support_material = new TownMaterial { slot = "foundation", albedo_png = "village stone" },
+            };
+            var expected = existingStone ? town.support_material : village.support_material;
+
+            TownNative.MergePierVillage(town, village);
+
+            Assert.That(town.support_material, Is.SameAs(expected));
+        }
+
         private static TownSettlement PierSite(string kind, int buildings) =>
             new TownSettlement { kind = kind, building_count = buildings, centre = new[] { 10f, 10f }, mouth = new[] { 10f, 0f } };
 

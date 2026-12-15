@@ -213,13 +213,11 @@ fn headless_output(document: &StudioDocument, settings: &Settings) -> Result<(),
 }
 
 pub(super) fn preset(name: &str) -> BuildingRecipe {
-    if name == "church" {
-        return BuildingRecipe::gothic_church();
-    }
-    if name == "parish-church" {
-        return BuildingRecipe::parish_church();
-    }
     let mut recipe = match name {
+        "church" => return BuildingRecipe::gothic_church(),
+        "parish-church" => return BuildingRecipe::parish_church(),
+        "palladian" => return BuildingRecipe::palladian(),
+        "palladian-palace" => return BuildingRecipe::palladian_palace(),
         "cottage" => BuildingRecipe::cottage(),
         "workshop" => BuildingRecipe::workshop(),
         _ => BuildingRecipe::hut(),
@@ -757,7 +755,11 @@ fn terrain_preview(
     let sx = slope * heading.sin();
     let sy = slope * heading.cos();
     let height = if state.terrain_slope == 0. {
-        -0.18
+        if recipe.palladian.is_some() {
+            -0.62
+        } else {
+            -0.18
+        }
     } else {
         -crate::extensions::footprints(recipe)
             .map(|bounds| {
@@ -920,7 +922,7 @@ pub fn parse_arguments(
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Island Building Studio\n  --recipe FILE.json | --preset hut|cottage|workshop|church|parish-church\n  --seed N\n  --screenshot NEW.png [--lod 0|1|2|auto] [--view exterior|entrance|interior|extension|stairs|stair-door|foundation|fireplace|roof-end|roof-under|eaves|window|corner|south|east|north|west] [--door-open] [--storey 0..5] [--capture-ui] [--terrain-slope 0..30] [--terrain-heading 0..360] [--hide-stairs]\n  --renderer standard|arrays\n  --validate\n  --export NEW_DIRECTORY\nInteractive: RMB orbit/look, wheel zoom, WASD walkthrough, E toggle nearby door."
+                    "Island Building Studio\n  --recipe FILE.json | --preset hut|cottage|workshop|church|parish-church|palladian|palladian-palace\n  --seed N\n  --screenshot NEW.png [--lod 0|1|2|auto] [--view exterior|entrance|interior|extension|stairs|stair-door|foundation|fireplace|roof-end|roof-under|eaves|window|corner|south|east|north|west] [--door-open] [--storey 0..5] [--capture-ui] [--terrain-slope 0..30] [--terrain-heading 0..360] [--hide-stairs]\n  --renderer standard|arrays\n  --validate\n  --export NEW_DIRECTORY\nInteractive: RMB orbit/look, wheel zoom, WASD walkthrough, E toggle nearby door."
                 );
                 return Ok(None);
             }
@@ -929,11 +931,18 @@ pub fn parse_arguments(
             }
             "--preset" => {
                 settings.preset = args.next().ok_or("--preset needs a name")?;
-                if !["hut", "cottage", "workshop", "church", "parish-church"]
-                    .contains(&settings.preset.as_str())
-                {
+                if !matches!(
+                    settings.preset.as_str(),
+                    "hut"
+                        | "cottage"
+                        | "workshop"
+                        | "church"
+                        | "parish-church"
+                        | "palladian"
+                        | "palladian-palace"
+                ) {
                     return Err(
-                        "Preset must be hut, cottage, workshop, church, or parish-church".into(),
+                        "Preset must be hut, cottage, workshop, church, parish-church, palladian, or palladian-palace".into(),
                     );
                 }
             }
@@ -1038,6 +1047,20 @@ fn lighting_argument(settings: &mut Settings, flag: &str, value: &str) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn palladian_presets_preserve_the_authored_recipes() {
+        for (name, recipe) in [
+            ("palladian", BuildingRecipe::palladian()),
+            ("palladian-palace", BuildingRecipe::palladian_palace()),
+        ] {
+            let settings = parse_arguments(["--preset", name].map(str::to_owned).into_iter())
+                .unwrap()
+                .unwrap();
+            assert_eq!(preset(&settings.preset), recipe);
+        }
+    }
+
     #[test]
     fn capture_arguments_are_strict() {
         assert!(parse_arguments(["--lod", "4"].map(str::to_owned).into_iter()).is_err());

@@ -357,11 +357,11 @@ fn compile_materials(
     ]
     .into_iter()
     .chain(
-        source
-            .recipe
-            .chimney
-            .iter()
-            .flat_map(|_| [MaterialSlot::Chimney, MaterialSlot::Firebox]),
+        [MaterialSlot::Chimney, MaterialSlot::Firebox]
+            .into_iter()
+            .filter(|_| {
+                source.recipe.chimney.is_some() || !source.layout.shared_chimneys.is_empty()
+            }),
     ) {
         handles.entry(slot).or_insert_with(|| {
             materials.add(StandardMaterial {

@@ -1,8 +1,9 @@
 use super::super::{PendingAction, StudioState, Tab};
 use super::units::Dimensions;
-use super::{ACCENT, DIM, PANEL, choose_export, dialogs, request_action};
+use super::{ACCENT, DIM, PALLADIAN_PRESETS, PANEL, choose_export, dialogs, request_action};
 use crate::{
-    BuildingRecipe, PartitionAxis, PartitionRecipe, RoofCovering, RoofKind, StairRun, WallStyle,
+    BuildingRecipe, PalladianRecipe, PartitionAxis, PartitionRecipe, RoofCovering, RoofKind,
+    StairRun, WallStyle, geometry::hip_roof,
 };
 use bevy_egui::egui;
 
@@ -18,16 +19,12 @@ pub(super) fn show(viewport: &mut egui::Ui, context: &egui::Context, state: &mut
             presets(ui, state);
             ui.separator();
             ui.label(egui::RichText::new("RECIPE").small().color(ACCENT));
-            let church = state.document.recipe().church.is_some();
-            if church
-                && !matches!(
-                    state.tab,
-                    Tab::Structure | Tab::Decorations | Tab::Materials | Tab::Grub | Tab::Bake
-                )
-            {
+            let recipe = state.document.recipe();
+            if !tab_available(state.tab, recipe) {
                 state.tab = Tab::Structure;
             }
-            tabs(ui, &mut state.tab, church);
+            tabs(ui, &mut state.tab, recipe);
+            let church = recipe.church.is_some();
             ui.separator();
             let dimensions = super::units::panel(ui, state);
             let mut draft = state.document.recipe().clone();
@@ -66,7 +63,7 @@ pub(super) fn show(viewport: &mut egui::Ui, context: &egui::Context, state: &mut
         });
 }
 
-fn tabs(ui: &mut egui::Ui, tab: &mut Tab, church: bool) {
+fn tabs(ui: &mut egui::Ui, tab: &mut Tab, recipe: &BuildingRecipe) {
     ui.horizontal_wrapped(|ui| {
         for (candidate, label) in [
             (Tab::Structure, "Structure"),
@@ -80,16 +77,21 @@ fn tabs(ui: &mut egui::Ui, tab: &mut Tab, church: bool) {
             (Tab::Grub, "Grub"),
             (Tab::Bake, "LOD / Bake"),
         ] {
-            if !church
-                || matches!(
-                    candidate,
-                    Tab::Structure | Tab::Decorations | Tab::Materials | Tab::Grub | Tab::Bake
-                )
-            {
+            if tab_available(candidate, recipe) {
                 ui.selectable_value(tab, candidate, label);
             }
         }
     });
+}
+
+fn tab_available(tab: Tab, recipe: &BuildingRecipe) -> bool {
+    if recipe.church.is_some() {
+        return matches!(
+            tab,
+            Tab::Structure | Tab::Decorations | Tab::Materials | Tab::Grub | Tab::Bake
+        );
+    }
+    recipe.palladian.is_none() || !matches!(tab, Tab::Extensions | Tab::Chimney)
 }
 
 fn presets(ui: &mut egui::Ui, state: &mut StudioState) {
@@ -113,6 +115,13 @@ fn presets(ui: &mut egui::Ui, state: &mut StudioState) {
     if ui.button("Parish church · one front tower").clicked() {
         request_action(state, PendingAction::New("parish-church".into()));
     }
+    ui.horizontal_wrapped(|ui| {
+        for (name, label) in PALLADIAN_PRESETS {
+            if ui.button(label).clicked() {
+                request_action(state, PendingAction::New(name.into()));
+            }
+        }
+    });
 }
 
 fn thumbnail(ui: &egui::Ui, response: &egui::Response, name: &str, label: &str) {
@@ -179,7 +188,11 @@ fn thumbnail(ui: &egui::Ui, response: &egui::Response, name: &str, label: &str) 
 }
 
 fn structure(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
-    ui.heading("A place to arrive");
+    ui.heading(if draft.palladian.is_some() {
+        "Palladian structure"
+    } else {
+        "A place to arrive"
+    });
     ui.label(egui::RichText::new("Structure and identity").color(DIM));
     ui.add(egui::TextEdit::singleline(&mut draft.name).hint_text("Building name"));
     ui.horizontal(|ui| {
@@ -191,6 +204,13 @@ fn structure(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensio
     });
     footprint(ui, draft, dimensions);
     dimensions.length(ui, "Storey wall height", &mut draft.wall_height, 1);
+    if let Some(palladian) = &mut draft.palladian {
+        let previous = palladian.pediment_rise;
+        portico(ui, palladian);
+        if previous.to_bits() != palladian.pediment_rise.to_bits() {
+            draft.roof.rise = palladian.pediment_rise;
+        }
+    }
     super::storeys::show(ui, draft);
     scalar(ui, "Wall thickness", &mut draft.wall_thickness, 0.01, " m");
     scalar(
@@ -200,10 +220,50 @@ fn structure(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensio
         0.01,
         " m",
     );
-    wall_style(ui, draft, dimensions);
+    if draft.palladian.is_none() {
+        wall_style(ui, draft, dimensions);
+    }
     foundation(ui, draft);
     ui.separator();
     ui.label(egui::RichText::new("Finished structural surfaces, clear windows and hinged doors. No furniture is generated.").small().color(DIM));
+}
+
+fn portico(ui: &mut egui::Ui, palladian: &mut PalladianRecipe) {
+    ui.separator();
+    ui.strong("Entrance portico");
+    ui.horizontal(|ui| {
+        ui.label("Columns");
+        ui.selectable_value(&mut palladian.columns, 4, "4");
+        ui.selectable_value(&mut palladian.columns, 6, "6");
+    });
+    ui.horizontal(|ui| {
+        ui.label("Share of façade width");
+        let mut percent = palladian.portico_width_ratio * 100.;
+        if ui
+            .add(
+                egui::DragValue::new(&mut percent)
+                    .range(30.0..=70.0)
+                    .suffix("%"),
+            )
+            .changed()
+        {
+            palladian.portico_width_ratio = percent / 100.;
+        }
+    });
+    for (label, value, range) in [
+        ("Portico depth", &mut palladian.portico_depth, 1.5..=7.0),
+        ("Pediment rise", &mut palladian.pediment_rise, 0.8..=4.0),
+    ] {
+        ui.horizontal(|ui| {
+            ui.label(label);
+            ui.add(
+                egui::DragValue::new(value)
+                    .speed(0.025)
+                    .range(range)
+                    .suffix(" m"),
+            );
+        });
+    }
 }
 
 fn footprint(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
@@ -282,26 +342,34 @@ fn foundation(ui: &mut egui::Ui, draft: &mut BuildingRecipe) {
         0.01,
         " m",
     );
-    ui.checkbox(&mut draft.foundation.stairs, "Generate entrance stairs");
-    ui.horizontal(|ui| {
-        ui.label("Stair direction");
-        ui.selectable_value(
-            &mut draft.foundation.stair_run,
-            StairRun::Outward,
-            "Outward",
-        );
-        ui.selectable_value(
-            &mut draft.foundation.stair_run,
-            StairRun::AlongWall,
-            "Along wall",
-        );
-    });
-    if draft.foundation.stair_run == StairRun::AlongWall {
+    if draft.palladian.is_some() {
         ui.label(
-            egui::RichText::new("Turns toward the longer wall edge beside each door.")
+            egui::RichText::new("The south entrance steps extend from the portico.")
                 .small()
                 .color(DIM),
         );
+    } else {
+        ui.checkbox(&mut draft.foundation.stairs, "Generate entrance stairs");
+        ui.horizontal(|ui| {
+            ui.label("Stair direction");
+            ui.selectable_value(
+                &mut draft.foundation.stair_run,
+                StairRun::Outward,
+                "Outward",
+            );
+            ui.selectable_value(
+                &mut draft.foundation.stair_run,
+                StairRun::AlongWall,
+                "Along wall",
+            );
+        });
+        if draft.foundation.stair_run == StairRun::AlongWall {
+            ui.label(
+                egui::RichText::new("Turns toward the longer wall edge beside each door.")
+                    .small()
+                    .color(DIM),
+            );
+        }
     }
     let depth = -crate::geometry::foundation::bounds(draft).min[2];
     ui.label(format!("30° terrain · {depth:.2} m foundation depth"));
@@ -480,11 +548,17 @@ fn partition_controls(
 }
 
 fn roof(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
-    ui.heading("A sheltered silhouette");
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut draft.roof.kind, RoofKind::Gable, "Gable");
-        ui.selectable_value(&mut draft.roof.kind, RoofKind::Shed, "Single slope");
-    });
+    let palladian = draft.palladian.is_some();
+    if palladian {
+        ui.heading("Hipped roof");
+        ui.label("The roof and portico share the same rise above the cornice.");
+    } else {
+        ui.heading("A sheltered silhouette");
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut draft.roof.kind, RoofKind::Gable, "Gable");
+            ui.selectable_value(&mut draft.roof.kind, RoofKind::Shed, "Single slope");
+        });
+    }
     ui.separator();
     ui.label("Roof covering");
     let previous = draft.roof.covering;
@@ -494,7 +568,9 @@ fn roof(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
             (RoofCovering::Slate, "Slate"),
             (RoofCovering::Thatch, "Thatch"),
         ] {
-            ui.selectable_value(&mut draft.roof.covering, covering, label);
+            if !palladian || covering != RoofCovering::Thatch {
+                ui.selectable_value(&mut draft.roof.covering, covering, label);
+            }
         }
     });
     if draft.roof.covering != previous {
@@ -528,30 +604,37 @@ fn roof(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
 }
 
 fn roof_dimensions(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
+    let original = draft.palladian.map_or(draft.roof.rise, |p| p.pediment_rise);
+    let mut rise = original;
     if let Some(grid) = dimensions
         .grid
         .filter(|_| dimensions.surface == Some(crate::MaterialSlot::Roof))
     {
-        let run = if draft.roof.kind == RoofKind::Gable {
-            draft.width * 0.5
-        } else {
-            draft.width
+        let run = match draft.roof.kind {
+            RoofKind::Gable => draft.width * 0.5,
+            RoofKind::Shed => draft.width,
+            RoofKind::Hip => hip_roof::run(draft),
         };
         let overhang = draft.roof.overhang
-            * if draft.roof.kind == RoofKind::Gable {
-                1.
-            } else {
+            * if draft.roof.kind == RoofKind::Shed {
                 2.
+            } else {
+                1.
             };
-        let mut slope = (run + overhang) * (1. + (draft.roof.rise / run).powi(2)).sqrt();
+        let mut slope = (run + overhang) * (1. + (rise / run).powi(2)).sqrt();
         if dimensions.length(ui, "Eave-to-top slope", &mut slope, 0) {
             let pitch = grid.metres[0];
             slope = slope.max(((run + overhang) / pitch).floor() * pitch + pitch);
-            draft.roof.rise = run * ((slope / (run + overhang)).powi(2) - 1.).sqrt();
+            rise = run * ((slope / (run + overhang)).powi(2) - 1.).sqrt();
         }
-        ui.label(format!("Rise {:.3} m", draft.roof.rise));
+        ui.label(format!("Rise {rise:.3} m"));
         let mut length = draft.depth + 2. * draft.roof.overhang;
-        if dimensions.length(ui, "Gable-to-gable length", &mut length, 1) {
+        let label = if draft.roof.kind == RoofKind::Hip {
+            "East/west eave length"
+        } else {
+            "Gable-to-gable length"
+        };
+        if dimensions.length(ui, label, &mut length, 1) {
             draft.depth = length - 2. * draft.roof.overhang;
         }
         ui.label(
@@ -560,7 +643,14 @@ fn roof_dimensions(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Di
                 .color(DIM),
         );
     } else {
-        dimensions.length(ui, "Rise", &mut draft.roof.rise, 1);
+        dimensions.length(ui, "Rise", &mut rise, 1);
+    }
+    if rise.to_bits() != original.to_bits() {
+        if let Some(style) = &mut draft.palladian {
+            rise = rise.clamp(0.8, 4.);
+            style.pediment_rise = rise;
+        }
+        draft.roof.rise = rise;
     }
 }
 
@@ -693,6 +783,10 @@ fn board_materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut St
             ui.label(
                 egui::RichText::new(if draft.church.is_some() {
                     "Stone surfaces · built-in material"
+                } else if draft.palladian.is_some()
+                    && matches!(target, dialogs::MaterialTarget::Ceiling)
+                {
+                    "Plain plaster · built-in material"
                 } else {
                     "Wooden boards · built-in material"
                 })

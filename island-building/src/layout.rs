@@ -13,6 +13,8 @@ pub struct BuildingLayout {
     pub floor_heights: Vec<f32>,
     #[serde(default)]
     pub staircase: Option<crate::StaircaseLayout>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shared_chimneys: Vec<crate::geometry::chimney::SharedChimney>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub church: Option<crate::ChurchLayout>,
     pub bounds_min: [f32; 3],
@@ -56,7 +58,13 @@ pub(crate) fn resolve(
     let opening = recipe
         .openings
         .iter()
-        .find(|o| o.kind == crate::OpeningKind::Door)
+        .find(|o| recipe.palladian.is_some() && crate::palladian::is_main_entrance(o))
+        .or_else(|| {
+            recipe
+                .openings
+                .iter()
+                .find(|o| o.kind == crate::OpeningKind::Door)
+        })
         .expect("validated exterior door");
     let stair_room = usize::from(staircase.as_ref().is_some_and(|s| s.stairwell.is_some()));
     let mut layout = BuildingLayout {
@@ -67,6 +75,7 @@ pub(crate) fn resolve(
             .map(|i| recipe.floor_height(i))
             .collect(),
         staircase,
+        shared_chimneys: Vec::new(),
         church: None,
         bounds_min: [
             -recipe.width * 0.5 - exterior_margin,
@@ -121,11 +130,15 @@ pub(crate) fn resolve(
     let foundation = crate::geometry::foundation::bounds(recipe);
     for bounds in std::iter::once(foundation)
         .chain(crate::geometry::foundation::stairs(recipe).map(|stairs| stairs.bounds))
+        .chain(crate::palladian::exterior_bounds(recipe))
     {
         for axis in 0..3 {
             layout.bounds_min[axis] = layout.bounds_min[axis].min(bounds.min[axis]);
             layout.bounds_max[axis] = layout.bounds_max[axis].max(bounds.max[axis]);
         }
+    }
+    if let Some(style) = recipe.palladian {
+        layout.footprint[1] += style.portico_depth;
     }
     layout
 }

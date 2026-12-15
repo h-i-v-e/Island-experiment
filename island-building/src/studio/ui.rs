@@ -15,6 +15,10 @@ use bevy_egui::{EguiContexts, egui};
 const PANEL: egui::Color32 = egui::Color32::from_rgb(7, 14, 21);
 const ACCENT: egui::Color32 = egui::Color32::from_rgb(76, 196, 228);
 const DIM: egui::Color32 = egui::Color32::from_rgb(126, 148, 163);
+const PALLADIAN_PRESETS: [(&str, &str); 2] = [
+    ("palladian", "Palladian civic hall"),
+    ("palladian-palace", "Palladian palace"),
+];
 
 #[allow(clippy::too_many_arguments, clippy::needless_pass_by_value)]
 pub(super) fn draw(
@@ -121,7 +125,10 @@ fn toolbar(viewport: &mut egui::Ui, state: &mut StudioState) {
                         ("hut", "Coastal hut"),
                         ("cottage", "Island cottage"),
                         ("workshop", "Harbour workshop"),
-                    ] {
+                    ]
+                    .into_iter()
+                    .chain(PALLADIAN_PRESETS)
+                    {
                         if ui.button(label).clicked() {
                             request_action(state, PendingAction::New(name.into()));
                             ui.close();
@@ -255,9 +262,9 @@ fn camera_buttons(ui: &mut egui::Ui, state: &StudioState, controls: &mut CameraC
         }
         if ui
             .add_enabled(
-                prototype
-                    .as_ref()
-                    .is_some_and(|prototype| prototype.recipe.chimney.is_some()),
+                prototype.as_ref().is_some_and(|p| {
+                    p.recipe.chimney.is_some() || !p.layout.shared_chimneys.is_empty()
+                }),
                 egui::Button::new("Fireplace").small(),
             )
             .clicked()

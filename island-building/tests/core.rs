@@ -2505,14 +2505,15 @@ fn check_covering_flue_clearance(prototype: &BuildingPrototype) {
     let recipe = &prototype.recipe;
     let chimney = recipe.chimney.as_ref().unwrap();
     let stack = island_building::geometry::chimney::stack_bounds(recipe).unwrap();
-    let roof_x = match recipe.roof.kind {
-        RoofKind::Gable => 0_f32.clamp(stack.min[0], stack.max[0]),
-        RoofKind::Shed => stack.max[0],
-    };
-    let slope_height = match recipe.roof.kind {
-        RoofKind::Gable => recipe.roof.rise * (1. - roof_x.abs() / (recipe.width * 0.5)),
-        RoofKind::Shed => recipe.roof.rise * (roof_x / recipe.width + 0.5),
-    };
+    let slope_height = recipe.roof.rise
+        * match recipe.roof.kind {
+            RoofKind::Gable => {
+                let roof_x = 0_f32.clamp(stack.min[0], stack.max[0]);
+                1. - roof_x.abs() / (recipe.width * 0.5)
+            }
+            RoofKind::Shed => stack.max[0] / recipe.width + 0.5,
+            RoofKind::Hip => unreachable!("hip roofs do not support chimneys"),
+        };
     let (thickness, detail) = match recipe.roof.covering {
         RoofCovering::Thatch => (recipe.roof.thickness.max(0.45), 0.22),
         RoofCovering::Slate => (recipe.roof.thickness, 0.025),

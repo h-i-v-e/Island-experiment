@@ -6,7 +6,7 @@ use std::path::Path;
 const SURFACES: [(MaterialSlot, &str); 9] = [
     (MaterialSlot::Wall, "Exterior walls"),
     (MaterialSlot::Floor, "Floor boards"),
-    (MaterialSlot::Ceiling, "Ceiling boards"),
+    (MaterialSlot::Ceiling, "Ceiling"),
     (MaterialSlot::Timber, "Frame timber"),
     (MaterialSlot::Roof, "Roof"),
     (MaterialSlot::Foundation, "Foundation / stairs"),

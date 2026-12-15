@@ -155,7 +155,9 @@ namespace Motu.Towns
             town.stair_feet = Append(town.stair_feet, village.stair_feet);
             town.footpath_blockers = Append(town.footpath_blockers, village.footpath_blockers);
             if (string.IsNullOrEmpty(town.roads_json)) town.roads_json = village.roads_json;
-            town.support_material ??= village.support_material;
+            // JsonUtility reads a native null material as an object with empty texture fields.
+            if (string.IsNullOrEmpty(town.support_material?.albedo_png))
+                town.support_material = village.support_material;
             town.support_colliders = Append(town.support_colliders, village.support_colliders);
             town.stair_colliders = Append(town.stair_colliders, village.stair_colliders);
             town.routing_blockers = Append(town.routing_blockers, village.routing_blockers);

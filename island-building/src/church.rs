@@ -277,6 +277,7 @@ pub(crate) fn generate(
             storeys: 1,
             floor_heights: vec![0.],
             staircase: None,
+            shared_chimneys: Vec::new(),
             church: Some(plan.layout()),
             bounds_min: min,
             bounds_max: max,

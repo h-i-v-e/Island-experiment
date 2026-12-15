@@ -1,6 +1,7 @@
 use super::{StudioCamera, StudioObserver, StudioState, StudioSun, Tab};
 use crate::{
-    BuildingPrototype,
+    BuildingPrototype, BuildingRecipe, RoofKind,
+    geometry::hip_roof,
     interaction::{BuildingInstance, BuildingObserver, LodMode},
     render::native_to_bevy,
 };
@@ -41,7 +42,11 @@ impl CameraControls {
         self.walkthrough = false;
         self.target = Vec3::new(0., recipe.wall_height * 0.5, 0.);
         self.distance = recipe.width.max(recipe.depth) * 2.25;
-        if recipe.chimney.is_some() || recipe.storeys > 1 || !recipe.extensions.is_empty() {
+        if recipe.palladian.is_some()
+            || recipe.chimney.is_some()
+            || recipe.storeys > 1
+            || !recipe.extensions.is_empty()
+        {
             let [min, max] = crate::render::above_ground_bounds(prototype).map(native_to_bevy);
             self.target = (min + max) * 0.5;
             let radius = min.distance(max) * 0.5;
@@ -67,21 +72,7 @@ impl CameraControls {
             self.yaw = entrance[0].atan2(-entrance[1]) + 0.5;
         }
         if view == "entrance" {
-            self.target = native_to_bevy(prototype.layout.entrance) + Vec3::Y * 1.2;
-            self.distance = 5.5;
-            self.pitch = 0.1;
-            let entrance = prototype.layout.entrance;
-            self.yaw = entrance[0].atan2(-entrance[1]);
-            if recipe.church.is_some() {
-                let height = prototype
-                    .doors
-                    .iter()
-                    .map(|d| d.hinge[2] + d.height)
-                    .fold(0., f32::max);
-                self.target = native_to_bevy(entrance) + Vec3::Y * height * 0.5;
-                self.distance = height * 1.7;
-                self.pitch = 0.03;
-            }
+            self.frame_entrance(prototype);
         }
         if view == "interior" {
             self.frame_interior(prototype);
@@ -99,21 +90,7 @@ impl CameraControls {
             self.frame(prototype, "interior");
         }
         if matches!(view, "roof-end" | "roof-under") {
-            let x = if recipe.roof.kind == crate::RoofKind::Gable {
-                0.
-            } else {
-                recipe.width * 0.5
-            };
-            self.target = native_to_bevy([
-                x,
-                -recipe.depth * 0.5 - recipe.roof.overhang,
-                crate::geometry::chimney::roof_height(recipe, x)
-                    - recipe.roof.effective_thickness()
-                    - 0.35,
-            ]);
-            self.distance = 3.3;
-            self.pitch = if view == "roof-under" { -0.30 } else { 0.04 };
-            self.yaw = 0.22;
+            self.frame_roof_edge(recipe, view == "roof-under");
         }
         if view == "eaves" {
             self.frame_eaves(prototype);
@@ -130,6 +107,70 @@ impl CameraControls {
             self.distance = 2.;
             self.yaw = 0.78;
             self.pitch = 0.08;
+        }
+    }
+
+    fn frame_entrance(&mut self, prototype: &BuildingPrototype) {
+        let recipe = &prototype.recipe;
+        if let Some(palladian) = &recipe.palladian {
+            let height = hip_roof::height_at(recipe, 0., 0.);
+            let width = recipe.width * palladian.portico_width_ratio;
+            self.target = native_to_bevy([
+                0.,
+                -recipe.depth * 0.5 - palladian.portico_depth * 0.5,
+                height * 0.46,
+            ]);
+            self.distance = width.max(height).max(palladian.portico_depth) * 1.65;
+            self.pitch = 0.1;
+            self.yaw = 0.;
+            return;
+        }
+
+        let entrance = prototype.layout.entrance;
+        self.yaw = entrance[0].atan2(-entrance[1]);
+        if recipe.church.is_some() {
+            let height = prototype
+                .doors
+                .iter()
+                .map(|d| d.hinge[2] + d.height)
+                .fold(0., f32::max);
+            self.target = native_to_bevy(entrance) + Vec3::Y * height * 0.5;
+            self.distance = height * 1.7;
+            self.pitch = 0.03;
+        } else {
+            self.target = native_to_bevy(entrance) + Vec3::Y * 1.2;
+            self.distance = 5.5;
+            self.pitch = 0.1;
+        }
+    }
+
+    fn frame_roof_edge(&mut self, recipe: &BuildingRecipe, underside: bool) {
+        let y = -recipe.depth * 0.5 - recipe.roof.overhang;
+        self.yaw = 0.22;
+        self.distance = 3.3;
+        self.pitch = if underside { -0.30 } else { 0.04 };
+        if recipe.roof.kind == RoofKind::Hip {
+            let x = recipe.width * 0.43;
+            let eave = hip_roof::height_at(recipe, x, y) - recipe.roof.effective_thickness();
+            if underside {
+                self.target = native_to_bevy([x, y, eave - 0.35]);
+            } else {
+                let rise =
+                    hip_roof::height_at(recipe, 0., 0.) - recipe.roof.effective_thickness() - eave;
+                self.target = native_to_bevy([x, y, eave + rise * 0.5]);
+                self.distance = self.distance.max(rise * 2.4);
+                self.pitch = 0.34;
+            }
+        } else {
+            let x = if recipe.roof.kind == RoofKind::Gable {
+                0.
+            } else {
+                recipe.width * 0.5
+            };
+            let z = crate::geometry::chimney::roof_height(recipe, x)
+                - recipe.roof.effective_thickness()
+                - 0.35;
+            self.target = native_to_bevy([x, y, z]);
         }
     }
 
@@ -203,26 +244,39 @@ impl CameraControls {
             .staircase
             .as_ref()
             .map(|s| s.point(s.span() * 0.5, s.landing_depth * 0.5, height + 0.025));
-        let feet = [
-            [x, y, height + 0.025],
-            [-x, y, height + 0.025],
-            [x, -y, height + 0.025],
-            [-x, -y, height + 0.025],
-            [0., 0., height + 0.025],
-        ]
-        .into_iter()
-        .chain(landing)
-        .find(|p| {
-            inspection_position_clear(prototype, *p)
-                && prototype.support_colliders.iter().any(|b| {
-                    (b.max[2] - height).abs() < 0.001
-                        && p[0] >= b.min[0]
-                        && p[0] <= b.max[0]
-                        && p[1] >= b.min[1]
-                        && p[1] <= b.max[1]
-                })
-        })
-        .unwrap_or([0., 0., height + 0.025]);
+        let front_hall = prototype
+            .layout
+            .staircase
+            .as_ref()
+            .filter(|s| s.grand)
+            .map(|s| {
+                [
+                    s.bounds.max[0] * 0.68,
+                    (-y).midpoint(s.opening.min[1]),
+                    height + 0.025,
+                ]
+            });
+        let feet = front_hall
+            .into_iter()
+            .chain([
+                [x, y, height + 0.025],
+                [-x, y, height + 0.025],
+                [x, -y, height + 0.025],
+                [-x, -y, height + 0.025],
+                [0., 0., height + 0.025],
+            ])
+            .chain(landing)
+            .find(|p| {
+                inspection_position_clear(prototype, *p)
+                    && prototype.support_colliders.iter().any(|b| {
+                        (b.max[2] - height).abs() < 0.001
+                            && p[0] >= b.min[0]
+                            && p[0] <= b.max[0]
+                            && p[1] >= b.min[1]
+                            && p[1] <= b.max[1]
+                    })
+            })
+            .unwrap_or([0., 0., height + 0.025]);
         self.feet = native_to_bevy(feet);
         self.walkthrough = true;
         self.target = native_to_bevy([0., 0., height + 1.3]);
@@ -282,16 +336,29 @@ impl CameraControls {
         };
         let level = self.storey.min(prototype.recipe.storeys - 2);
         let base = prototype.recipe.floor_height(level);
-        self.feet = native_to_bevy(stairs.point(
-            stairs.width * 0.5,
-            stairs.landing_depth * 0.5,
-            base + 0.025,
-        ));
-        self.target = native_to_bevy(stairs.point(
-            stairs.width * 0.5,
-            stairs.landing_depth + stairs.run(),
-            base + prototype.recipe.floor_height(1) * 0.5 + 0.7,
-        ));
+        let near = stairs.landing_depth;
+        let far = near + stairs.run();
+        let half = base + prototype.recipe.floor_height(1) * 0.5;
+        let (eye, target) = if stairs.grand {
+            // The upper gallery gives a three-quarter view into all three flights.
+            let gallery = stairs.span() + stairs.width;
+            (
+                stairs.point(
+                    gallery + 0.48,
+                    far + near * 0.55,
+                    stairs.floor_heights[usize::from(level) + 1] + 0.025,
+                ),
+                stairs.point(stairs.span() * 0.45, near + stairs.run() * 0.4, half),
+            )
+        } else {
+            let lane = stairs.width * 0.5;
+            (
+                stairs.point(lane, near * 0.5, base + 0.025),
+                stairs.point(lane, far, half + 0.7),
+            )
+        };
+        self.feet = native_to_bevy(eye);
+        self.target = native_to_bevy(target);
         self.walkthrough = true;
         self.aim(self.target);
     }
@@ -341,12 +408,16 @@ impl CameraControls {
     fn frame_eaves(&mut self, prototype: &BuildingPrototype) {
         let recipe = &prototype.recipe;
         let eye_height = 1.65;
-        let top =
-            recipe.eaves_height() + recipe.roof.rise + recipe.roof.effective_thickness() + 0.22;
+        let eaves = if recipe.palladian.is_some() {
+            crate::palladian::cornice_height(recipe)
+        } else {
+            recipe.eaves_height()
+        };
+        let top = eaves + recipe.roof.rise + recipe.roof.effective_thickness() + 0.22;
         self.target = native_to_bevy([
             0.,
             -recipe.depth * 0.5 - recipe.roof.overhang,
-            recipe.eaves_height() + recipe.roof.rise * 0.35,
+            eaves + recipe.roof.rise * 0.35,
         ]);
         self.distance = (recipe.width.max(recipe.depth) * 2.).max((top - eye_height) * 2.4);
         self.pitch = ((eye_height - self.target.y) / self.distance).asin();
@@ -355,6 +426,24 @@ impl CameraControls {
 
     fn frame_fireplace(&mut self, prototype: &BuildingPrototype) -> bool {
         let recipe = &prototype.recipe;
+        let floor = recipe.floor_height(self.storey);
+        for chimney in &prototype.layout.shared_chimneys {
+            let [x, y] = chimney.centre;
+            let [nx, ny, _] = chimney.facing.normal();
+            // Look along the mantel return when there is room beside the hearth.
+            for (distance, shift) in [(2.9, 1.9), (2.8, 0.45), (2.1, 0.35), (1.5, 0.25), (1.1, 0.)]
+            {
+                let feet = [
+                    x + nx * distance + ny * shift,
+                    y + ny * distance - nx * shift,
+                    floor + 0.025,
+                ];
+                if inspection_position_clear(prototype, feet) {
+                    self.look_at_fireplace(feet, [x, y, floor + 1.05]);
+                    return true;
+                }
+            }
+        }
         let Some(chimney) = &recipe.chimney else {
             return false;
         };
@@ -380,13 +469,17 @@ impl CameraControls {
         let Some(position) = position else {
             return false;
         };
+        self.look_at_fireplace(position, target);
+        true
+    }
+
+    fn look_at_fireplace(&mut self, position: [f32; 3], target: [f32; 3]) {
         self.walkthrough = true;
         self.feet = native_to_bevy(position);
         self.target = native_to_bevy(target);
         let look = self.target - (self.feet + Vec3::Y * 1.65);
         self.yaw = (-look.x).atan2(-look.z);
         self.pitch = (-look.y / look.length()).asin();
-        true
     }
 
     pub fn enter_walkthrough(&mut self, prototype: &BuildingPrototype) {
@@ -652,6 +745,26 @@ mod tests {
                 * Quat::from_rotation_x(-controls.pitch)
                 * Vec3::NEG_Z;
             assert!(look.dot((target - controls.feet - Vec3::Y * 1.65).normalize()) > 0.9999);
+        }
+    }
+
+    #[test]
+    fn shared_fireplace_view_stays_in_the_room_on_the_selected_floor() {
+        let mut recipe = BuildingRecipe::palladian_palace();
+        recipe.atlas_size = 128;
+        let prototype = generate(&recipe).unwrap();
+        let [x, y] = prototype.layout.shared_chimneys[0].centre;
+        let mut controls = CameraControls::default();
+        for storey in 0..recipe.storeys {
+            controls.storey = storey;
+            controls.frame(&prototype, "fireplace");
+            let feet = bevy_to_native(controls.feet);
+            assert!(controls.walkthrough && inspection_position_clear(&prototype, feet));
+            assert!((feet[2] - recipe.floor_height(storey) - 0.025).abs() < 0.001);
+            assert!(controls.target.abs_diff_eq(
+                native_to_bevy([x, y, recipe.floor_height(storey) + 1.05]),
+                0.001
+            ));
         }
     }
 

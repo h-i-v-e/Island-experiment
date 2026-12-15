@@ -23,7 +23,8 @@ use crate::{
 };
 
 const SNAPSHOT_MAGIC: [u8; 8] = *b"MOTUSNP\0";
-const SNAPSHOT_VERSION: u16 = 23;
+const SNAPSHOT_VERSION: u16 = 24;
+const PRE_WEATHERED_CAVES_VERSION: u16 = 23;
 const PRE_ESTUARY_SNAPSHOT_VERSION: u16 = 22;
 const PRE_DESERT_SNAPSHOT_VERSION: u16 = 21;
 const PRE_SHRUB_SNAPSHOT_VERSION: u16 = 20;
@@ -199,7 +200,7 @@ pub(super) fn load(path: &Path) -> io::Result<Island> {
     } else {
         None
     };
-    let estuary_locks = if version == SNAPSHOT_VERSION {
+    let estuary_locks = if version >= PRE_WEATHERED_CAVES_VERSION {
         bincode_options()
             .with_limit(MAXIMUM_DECOMPRESSED_BYTES)
             .deserialize_from(&mut decoder)
@@ -351,6 +352,7 @@ fn read_header(file: &mut File) -> io::Result<(u16, u64)> {
         PRE_SHRUB_SNAPSHOT_VERSION
             | PRE_DESERT_SNAPSHOT_VERSION
             | PRE_ESTUARY_SNAPSHOT_VERSION
+            | PRE_WEATHERED_CAVES_VERSION
             | SNAPSHOT_VERSION
     ) {
         return Err(invalid_data(format!(

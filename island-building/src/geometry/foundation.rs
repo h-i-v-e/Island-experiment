@@ -13,7 +13,7 @@ pub const TREAD_THICKNESS: f32 = 0.045;
 pub const TREAD_OVERHANG: f32 = 0.015;
 const LANDING: f32 = 0.8;
 // Clear the permanent stone cap without coplanar faces; doors have 6 mm clearance.
-const LANDING_HEIGHT: f32 = 0.002;
+pub(crate) const LANDING_HEIGHT: f32 = 0.002;
 
 #[must_use]
 pub fn bounds(recipe: &BuildingRecipe) -> BoxCollider {
@@ -70,7 +70,8 @@ pub fn stairs(recipe: &BuildingRecipe) -> impl Iterator<Item = StairLayout<'_>> 
 }
 
 fn stair_layout<'a>(recipe: &BuildingRecipe, opening: &'a OpeningRecipe) -> StairLayout<'a> {
-    let width = opening.width + 0.3;
+    let portico = crate::palladian::entrance_landing(recipe, opening);
+    let width = portico.map_or(opening.width + 0.3, |[width, _]| width);
     let orientation = recipe.foundation.stair_run;
     let normal = opening.facade.normal();
     let tangent = opening.facade.tangent();
@@ -79,7 +80,7 @@ fn stair_layout<'a>(recipe: &BuildingRecipe, opening: &'a OpeningRecipe) -> Stai
     let side = if opening.offset > 0. { -1. } else { 1. };
     let (direction, landing, origin, landing_bounds) = match orientation {
         StairRun::Outward => {
-            let landing = recipe.foundation.outset + LANDING;
+            let landing = portico.map_or(recipe.foundation.outset + LANDING, |[_, depth]| depth);
             let origin = opening.facade.point(recipe, opening.offset, 0., -landing);
             (
                 normal,

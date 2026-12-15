@@ -28,6 +28,7 @@ pub enum MaterialSlot {
     Stairs,
     StoneSlab,
     StairTreads,
+    Marble,
 }
 impl MaterialSlot {
     #[must_use]

@@ -174,13 +174,6 @@ namespace Motu.Islands
                 name = "Island terrain LOD2 material (procedural only)",
             };
             terrainLod2Material.EnableKeyword("MOTU_TERRAIN_LOD2");
-            var sun = RenderSettings.sun;
-            grassMaterial.SetVector(
-                "_GrassLightDirection",
-                sun != null ? -sun.transform.forward : Vector3.down);
-            grassMaterial.SetColor(
-                "_GrassLightColor",
-                sun != null ? sun.color * sun.intensity : Color.white);
             grassMaterial.SetColor("_GrassAmbientColor", RenderSettings.ambientLight);
             riverNoiseTexture = Rendering.RiverNoise;
             if (riverNoiseTexture == null)

@@ -215,7 +215,7 @@ fn candidate(
         inward: outward,
         length: root.width * 0.7 + 3.0,
         floor_clearance: o.floor_roughness + 0.15,
-        exterior: false,
+        profile: super::portal::PortalProfile::Interior,
         section: passage::section(mouth_width, mouth_height),
     };
     let mut nodes = vec![

@@ -130,9 +130,6 @@ namespace Motu.Islands
         private void SyncHostLighting()
         {
             if (grassMaterial == null) return;
-            var light = RenderSettings.sun;
-            grassMaterial.SetVector("_GrassLightDirection", light != null ? -light.transform.forward : Vector3.down);
-            grassMaterial.SetColor("_GrassLightColor", light != null ? light.color * light.intensity : Color.black);
             grassMaterial.SetColor("_GrassAmbientColor", RenderSettings.ambientLight);
         }
 

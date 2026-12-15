@@ -85,6 +85,29 @@ namespace Motu.Tests
             finally { Object.DestroyImmediate(host); }
         }
 
+        [TestCase(IslandTerrainShape.CoastalStrip, false)]
+        [TestCase(IslandTerrainShape.Island, true)]
+        public void CaveSettingsApplyOnlyToStandaloneIslands(IslandTerrainShape shape, bool cavesEnabled)
+        {
+            var profile = new IslandGenerationProfile(
+                new IslandGenerationSettings { TerrainShape = shape, UseSnapshotCache = true },
+                new IslandRiverSettings(), new IslandForestSettings(), new IslandReedSettings(),
+                new IslandFernSettings(), new IslandRenderingSettings(), new IslandDebugSettings(),
+                new IslandCaveSettings { Enabled = true });
+
+            var request = new IslandGenerationRequest(42, Vector2Int.zero, profile, default);
+            Assert.That(request.Caves.Enabled, Is.EqualTo(cavesEnabled));
+            Assert.That(request.CaveOptions.enabled, Is.EqualTo(cavesEnabled ? 1u : 0u));
+            Assert.That(profile.Caves.Enabled, Is.True);
+
+            profile.Caves.Enabled = false;
+            var disabled = new IslandGenerationRequest(42, Vector2Int.zero, profile, default);
+            if (cavesEnabled)
+                Assert.That(request.SnapshotPath, Is.Not.EqualTo(disabled.SnapshotPath));
+            else
+                Assert.That(request.SnapshotPath, Is.EqualTo(disabled.SnapshotPath));
+        }
+
         [Test]
         public void EveryCoastalSettingAndShapeParticipatesInTheSnapshotKey()
         {

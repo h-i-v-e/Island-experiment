@@ -8,6 +8,15 @@ use crate::{
 
 pub(super) fn show(ui: &mut egui::Ui, draft: &mut BuildingRecipe, serial: u64, units: Dimensions) {
     ui.heading("Doors & windows");
+    if draft.palladian.is_some() {
+        ui.label(
+            egui::RichText::new(
+                "Keep a ground-floor door centred on the south façade to meet the portico.",
+            )
+            .small()
+            .color(DIM),
+        );
+    }
     defaults(ui, &mut draft.opening_defaults, units);
     let mut automatic = draft.opening_generation.is_some();
     if ui
@@ -66,7 +75,12 @@ fn automatic_controls(ui: &mut egui::Ui, draft: &mut BuildingRecipe, units: Dime
         0.025,
         " m",
     );
-    ui.label(egui::RichText::new("One entrance per selected wall. Windows redistribute as the building resizes, leaving space for corners, fireplaces and partition ends. Edits below override generated values.").small().color(DIM));
+    let hint = if draft.palladian.is_some() {
+        "Window positions are shared across floors. A door replaces only the windows it needs space for."
+    } else {
+        "One entrance per selected wall. Windows redistribute as the building resizes, leaving space for corners, fireplaces and partition ends. Edits below override generated values."
+    };
+    ui.label(egui::RichText::new(hint).small().color(DIM));
     let slots = match crate::openings::generated_slots(draft) {
         Ok(slots) => slots,
         Err(error) => {
@@ -153,6 +167,24 @@ fn generated_controls(
     if reset {
         settings.overrides.retain(|o| o.id != before.id);
     } else {
+        if draft.palladian.is_some()
+            && before.kind == OpeningKind::Window
+            && (before.facade != after.facade || before.offset.to_bits() != after.offset.to_bits())
+        {
+            let bay = crate::openings::bay_id(&before.id);
+            for edit in settings
+                .overrides
+                .iter_mut()
+                .filter(|o| crate::openings::bay_id(&o.id) == bay)
+            {
+                if before.facade != after.facade {
+                    edit.facade = None;
+                }
+                if before.offset.to_bits() != after.offset.to_bits() {
+                    edit.offset = None;
+                }
+            }
+        }
         record_override(settings, before, &after, disabled);
     }
 }

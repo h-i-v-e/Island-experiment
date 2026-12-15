@@ -22,6 +22,7 @@ impl Points {
         minimum: Vec3,
         maximum: Vec3,
         anchors: impl IntoIterator<Item = Vec3>,
+        includes: &impl Fn(Vec3) -> bool,
     ) -> Self {
         let minimum = minimum.as_dvec3() - DVec3::splat(TOLERANCE);
         let maximum = maximum.as_dvec3() + DVec3::splat(TOLERANCE);
@@ -40,7 +41,7 @@ impl Points {
             used[i as usize] = true;
         }
         for (i, p) in mesh.vertices.iter_mut().enumerate() {
-            if used[i] {
+            if used[i] && includes(*p) {
                 *p = result.intern(*p, &mut weld_bins);
             }
         }
@@ -130,7 +131,17 @@ pub(crate) fn repair(
     maximum: Vec3,
     anchors: impl IntoIterator<Item = Vec3>,
 ) {
-    let points = Points::new(mesh, minimum, maximum, anchors);
+    repair_where(mesh, minimum, maximum, anchors, |_| true);
+}
+
+pub(super) fn repair_where(
+    mesh: &mut Mesh,
+    minimum: Vec3,
+    maximum: Vec3,
+    anchors: impl IntoIterator<Item = Vec3>,
+    includes: impl Fn(Vec3) -> bool,
+) {
+    let points = Points::new(mesh, minimum, maximum, anchors, &includes);
     let triangles = std::mem::take(&mut mesh.triangles);
     for t in triangles.chunks_exact(3) {
         let mut boundary = Vec::new();
@@ -138,6 +149,9 @@ pub(crate) fn repair(
             let a = t[side];
             let b = t[(side + 1) % 3];
             boundary.push(a);
+            if !includes(mesh.vertices[a as usize]) || !includes(mesh.vertices[b as usize]) {
+                continue;
+            }
             for (blend, p) in points.splits(mesh.vertices[a as usize], mesh.vertices[b as usize]) {
                 let normal = mesh.normals[a as usize]
                     .lerp(mesh.normals[b as usize], blend)

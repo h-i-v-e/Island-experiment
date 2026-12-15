@@ -11,6 +11,8 @@ use crate::{BuildingError, BuildingRecipe, Facade, collision::BoxCollider};
 pub const TREAD_THICKNESS: f32 = 0.07;
 pub const RAIL_HEIGHT: f32 = 0.95;
 pub const FLIGHT_GAP: f32 = 0.12;
+// Space for the newel caps where adjacent marble flights meet at the half-landing.
+pub(crate) const GRAND_FLIGHT_GAP: f32 = 0.32;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -57,6 +59,9 @@ impl Default for StaircaseRecipe {
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct StaircaseLayout {
+    /// A double-width central flight with two flanking returns.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grand: bool,
     /// Auto placement may turn the flights 180 degrees along the chosen axis.
     #[serde(default)]
     pub reversed: bool,
@@ -184,7 +189,11 @@ impl StaircaseLayout {
     }
     #[must_use]
     pub fn span(&self) -> f32 {
-        self.width * 2. + FLIGHT_GAP
+        if self.grand {
+            4. * self.width + 2. * GRAND_FLIGHT_GAP
+        } else {
+            2. * self.width + FLIGHT_GAP
+        }
     }
     #[must_use]
     pub fn point(&self, across: f32, along: f32, height: f32) -> [f32; 3] {
@@ -256,7 +265,7 @@ pub(crate) fn resolve_placement(
     if recipe.storeys == 1 {
         return Ok(None);
     }
-    if let Some(wall) = recipe.staircase.wall
+    if let Some(wall) = recipe.stair_settings().wall
         && recipe
             .chimney
             .as_ref()
@@ -269,7 +278,7 @@ pub(crate) fn resolve_placement(
             ),
         ));
     }
-    let merge_unit = if recipe.staircase.enclosed {
+    let merge_unit = if recipe.stair_settings().enclosed {
         crate::units::MaterialGrid::load(recipe, base, crate::MaterialSlot::Wall)?.metres[0]
     } else {
         0.
@@ -295,7 +304,7 @@ pub(crate) fn resolve_placement(
             }
         }
     }
-    if let Some(wall) = recipe.staircase.wall {
+    if let Some(wall) = recipe.stair_settings().wall {
         return Err(BuildingError::new(
             "staircase.wall",
             format!(
@@ -317,7 +326,7 @@ fn layout(
     merge_unit: f32,
     reversed: bool,
 ) -> StaircaseLayout {
-    let settings = recipe.staircase;
+    let settings = recipe.stair_settings();
     let pitch = recipe.floor_height(1);
     let risers = (pitch * 0.5 / settings.target_riser).ceil().max(1.) as u16;
     let empty = BoxCollider {
@@ -325,6 +334,7 @@ fn layout(
         max: [0.; 3],
     };
     let mut result = StaircaseLayout {
+        grand: recipe.palladian.is_some(),
         reversed,
         stairwell: None,
         axis,
@@ -342,17 +352,40 @@ fn layout(
         opening: empty,
         bounds: empty,
     };
+    // Leave an open gallery alongside the marble returns so they can be seen from the hall.
+    let gallery = if result.grand { result.width } else { 0. };
     result.opening = result.rectangle(
-        [0., 0., 0.],
-        [result.span(), result.length(), recipe.eaves_height()],
+        [-gallery, 0., 0.],
+        [
+            result.span() + gallery,
+            result.length(),
+            recipe.eaves_height(),
+        ],
     );
     result.bounds = result.opening;
-    result.bounds.min[2] = -TREAD_THICKNESS;
-    result.bounds.max[2] = recipe.floor_height(recipe.storeys - 1) + RAIL_HEIGHT;
+    if result.grand {
+        // Gallery posts stand on the room side of the opening.
+        for axis in 0..2 {
+            result.bounds.min[axis] -= 0.28;
+            result.bounds.max[axis] += 0.28;
+        }
+    }
+    result.bounds.min[2] = if result.grand {
+        -recipe.floor_thickness.max(0.16)
+    } else {
+        -TREAD_THICKNESS
+    };
+    result.bounds.max[2] =
+        recipe.floor_height(recipe.storeys - 1) + if result.grand { 1.04 } else { RAIL_HEIGHT };
+    let slab = if result.grand {
+        recipe.floor_thickness
+    } else {
+        TREAD_THICKNESS
+    };
     for &height in &result.floor_heights {
         result.landings.push(result.rectangle(
-            [0., 0., height - TREAD_THICKNESS],
-            [result.span(), result.landing_depth, height],
+            [-gallery, 0., height - slab],
+            [result.span() + gallery, result.landing_depth, height],
         ));
     }
     for &height in result
@@ -362,24 +395,28 @@ fn layout(
     {
         let z = height + pitch * 0.5;
         result.turn_landings.push(result.rectangle(
-            [0., result.landing_depth + result.run(), z - TREAD_THICKNESS],
+            [0., result.landing_depth + result.run(), z - slab],
             [result.span(), result.length(), z],
         ));
     }
-    if recipe.staircase.enclosed {
+    if recipe.stair_settings().enclosed {
         result.stairwell = enclosure::resolve(recipe, &result, merge_unit);
     }
     result
 }
 
 fn clear(recipe: &BuildingRecipe, layout: &StaircaseLayout) -> Option<Vec<BoxCollider>> {
-    if recipe.staircase.enclosed && layout.stairwell.is_none() {
+    if recipe.stair_settings().enclosed && layout.stairwell.is_none() {
         return None;
     }
-    let reserved = layout
-        .stairwell
-        .as_ref()
-        .map_or(layout.opening, |s| s.bounds);
+    let reserved = layout.stairwell.as_ref().map_or(
+        if layout.grand {
+            layout.bounds
+        } else {
+            layout.opening
+        },
+        |s| s.bounds,
+    );
     if !keeps_chimney_wall_clear(recipe, reserved) {
         return None;
     }
@@ -489,7 +526,7 @@ pub(crate) fn enclosure_thickness(recipe: &BuildingRecipe) -> f32 {
 }
 
 fn check_enclosure(recipe: &BuildingRecipe) -> Result<(), BuildingError> {
-    if recipe.storeys == 1 || !recipe.staircase.enclosed {
+    if recipe.storeys == 1 || !recipe.stair_settings().enclosed {
         return Ok(());
     }
     let door = recipe.opening_defaults.door;

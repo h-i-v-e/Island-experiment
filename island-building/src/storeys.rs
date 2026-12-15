@@ -40,6 +40,7 @@ pub(crate) fn near(
     recipe: &BuildingRecipe,
     roof_pitch: f32,
     stairs: Option<&StaircaseLayout>,
+    shafts: &[BoxCollider],
 ) -> Structure {
     if recipe.storeys == 1 {
         let (near, doors, colliders) = geometry::generate_with_roof_pitch(recipe, roof_pitch);
@@ -67,6 +68,7 @@ pub(crate) fn near(
             storey + 1 == recipe.storeys,
             roof_pitch,
             stairs,
+            shafts,
         );
         builder.append(level.near, height);
         for door in &mut level.doors {

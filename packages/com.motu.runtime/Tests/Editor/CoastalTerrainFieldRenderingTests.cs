@@ -157,72 +157,54 @@ namespace Motu.Tests
             }
         }
 
-        [TestCase(0f, 1f, 0f, 0)]
-        [TestCase(20f, 1f, 0f, 1)]
-        [TestCase(35f, 1f, 0f, 1)]
-        [TestCase(55f, 1f, 0f, 2)]
-        [TestCase(0f, .989f, 0f, 1)]
-        [TestCase(0f, .99f, 0f, 1)]
-        [TestCase(0f, 1f, 1f, 1)]
-        public void LowSoilRichnessSelectsSandDirtAndStoneBySlope(
-            float degrees, float deficit, float dirtPaint, int expectedLayer)
+        [TestCase(0f, 1f, 0f, 0f, 2)]
+        [TestCase(20f, 1f, 0f, 0f, 2)]
+        [TestCase(55f, 1f, 0f, 0f, 2)]
+        [TestCase(0f, .989f, 0f, 0f, 1)]
+        [TestCase(0f, .99f, 0f, 0f, 1)]
+        [TestCase(0f, 1f, 1f, 0f, 1)]
+        [TestCase(0f, 1f, 0f, 1f, 0)]
+        [TestCase(0f, .989f, 0f, 1f, 0)]
+        public void LowSoilRichnessExposesRockAndBeachPaintRetainsSand(
+            float degrees, float deficit, float dirtPaint, float beachCoverage, int expectedLayer)
         {
             if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat))
                 Assert.Ignore("Terrain coverage comparison requires floating-point render targets.");
-            var material = new Material(Shader.Find("Hidden/Motu/Tests/Coastal Terrain Field"));
-            var target = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat);
-            var readback = new Texture2D(1, 1, TextureFormat.RGBAFloat, false, true);
-            var previous = RenderTexture.active;
-            try
+            using var fixture = new DryGroundProbe();
+            fixture.Material.SetFloat("_ProbeSoilDeficit", deficit);
+            fixture.Material.SetFloat("_ProbeNormalUp", Mathf.Cos(degrees * Mathf.Deg2Rad));
+            fixture.Material.SetFloat("_ProbeDirtOverride", dirtPaint);
+            fixture.Material.SetFloat("_ProbeBeachCoverage", beachCoverage);
+
+            for (var pass = 1; pass <= 2; pass++)
             {
-                material.SetFloat("_ProbeDryGround", 1f);
-                material.SetFloat("_ProbeSoilDeficit", deficit);
-                material.SetFloat("_ProbeNormalUp", Mathf.Cos(degrees * Mathf.Deg2Rad));
-                material.SetFloat("_ProbeDirtOverride", dirtPaint);
-                var coverage = Sample(material, target, readback, 100f, 0, 100f);
+                fixture.Material.SetFloat("_ProbeDryGround", pass);
+                var coverage = fixture.Read();
                 for (var layer = 0; layer < 3; layer++)
                     Assert.That(coverage[layer], Is.EqualTo(layer == expectedLayer ? 1f : 0f).Within(.01f));
                 if (deficit == 1f && dirtPaint == 0)
                     Assert.That(coverage.w, Is.EqualTo(0f).Within(.01f));
             }
-            finally
-            {
-                RenderTexture.active = previous;
-                Object.DestroyImmediate(readback);
-                Object.DestroyImmediate(target);
-                Object.DestroyImmediate(material);
-            }
         }
 
         [Test]
-        public void DryGroundKeepsNoiseAndLayerHeightAtItsSlopeTransitions()
+        public void DryGroundBlendsFromDirtToRockWithoutProducingSand()
         {
             if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat))
                 Assert.Ignore("Terrain coverage comparison requires floating-point render targets.");
             using var fixture = new DryGroundProbe();
             fixture.Material.SetFloat("_ProbeSoilDeficit", .995f);
-            Assert.That(fixture.Read().x, Is.EqualTo(.5f).Within(.015f));
+            var coverage = fixture.Read();
+            Assert.That(coverage.x, Is.EqualTo(0f));
+            Assert.That(coverage.y, Is.EqualTo(.5f).Within(.015f));
+            Assert.That(coverage.z, Is.EqualTo(.5f).Within(.015f));
 
-            fixture.Material.SetFloat("_ProbeSoilDeficit", 1f);
-            fixture.Material.SetFloat("_ProbeNormalUp", Mathf.Cos(10f * Mathf.Deg2Rad));
-            fixture.SetNoise(new Color(.5f, .5f, .5f));
-            Assert.That(fixture.Read().x, Is.EqualTo(.5f).Within(.04f));
-            fixture.Material.SetFloat("_BeachEdgeNoiseStrength", .25f);
-            fixture.SetNoise(new Color(1f, 1f, 1f));
-            Assert.That(fixture.Read().x, Is.GreaterThan(.75f));
-
-            fixture.Material.SetFloat("_BeachEdgeNoiseStrength", 0f);
-            fixture.SetNoise(new Color(1f, 0f, .5f));
-            var sand = fixture.Read();
+            fixture.SetNoise(new Color(1f, 1f, 0f));
             fixture.Material.SetFloat("_ProbeDryGround", 2f);
-            Assert.That(Mathf.Abs(fixture.Read().x - sand.x), Is.GreaterThan(.1f));
-
-            fixture.Material.SetFloat("_ProbeDryGround", 1f);
-            fixture.Material.SetFloat("_ProbeNormalUp", Mathf.Cos(45f * Mathf.Deg2Rad));
-            Assert.That(fixture.Read().z, Is.EqualTo(.5f).Within(.04f));
-            fixture.Material.SetFloat("_RockBoundaryNoiseStrength", .25f);
-            fixture.SetNoise(new Color(0f, 0f, 0f));
-            Assert.That(fixture.Read().z, Is.GreaterThan(.75f));
+            var distant = fixture.Read();
+            Assert.That(distant.x, Is.EqualTo(0f));
+            Assert.That(distant.y + distant.z, Is.EqualTo(1f).Within(.01f));
+            Assert.That(Mathf.Abs(distant.z - coverage.z), Is.GreaterThan(.1f));
         }
 
         private sealed class DryGroundProbe : System.IDisposable

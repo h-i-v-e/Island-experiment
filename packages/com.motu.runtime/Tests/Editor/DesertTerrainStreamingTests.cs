@@ -33,7 +33,8 @@ namespace Motu.Tests
                 Assert.That(renderer.sharedMaterial, Is.SameAs(material.Material));
                 Assert.That(renderer.sharedMaterial.shader.name, Is.EqualTo("Motu/Terrain Unified"));
                 Assert.That(renderer.sharedMaterial.IsKeywordEnabled("MOTU_TERRAIN_LOD2"), Is.True);
-                Assert.That(renderer.sharedMaterial.GetColor("_GroundDirtColor"), Is.EqualTo(colours.Dirt));
+                Assert.That(Vector4.Distance(renderer.sharedMaterial.GetColor("_RockColor"), colours.Stone),
+                    Is.LessThan(.0001f));
                 Assert.That(tile.HasActiveCollider, Is.False);
 
                 var block = new MaterialPropertyBlock();
@@ -71,8 +72,7 @@ namespace Motu.Tests
                 Assert.That(tile.HasActiveCollider, Is.False);
                 Assert.That(tile.TryGetTerrainSurface(point, out var surface), Is.True);
                 Assert.That(surface.GroundHeight, Is.EqualTo(height));
-                Assert.That(surface.Kind, Is.EqualTo(TerrainSurfaceKind.Sand)
-                    .Or.EqualTo(TerrainSurfaceKind.Dirt).Or.EqualTo(TerrainSurfaceKind.Stone));
+                Assert.That(surface.Kind, Is.EqualTo(TerrainSurfaceKind.Stone));
             }
             finally { Object.DestroyImmediate(host); }
         }

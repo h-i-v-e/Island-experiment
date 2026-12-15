@@ -129,12 +129,9 @@ namespace Motu.World
         internal bool TryGetTerrainSurface(Vector3 worldPosition, out TerrainSurfaceSample sample)
         {
             sample = default;
-            if (!TryGetGroundHeight(worldPosition, out var height, out var normal)) return false;
+            if (!TryGetGroundHeight(worldPosition, out var height)) return false;
 
-            // Match the dry-ground slope cutoffs in TerrainCoverageCommon.
-            var kind = normal.y >= 0.9848078f ? TerrainSurfaceKind.Sand
-                : normal.y >= 0.7071068f ? TerrainSurfaceKind.Dirt : TerrainSurfaceKind.Stone;
-            sample = new TerrainSurfaceSample(kind, height, transform.position.y);
+            sample = new TerrainSurfaceSample(TerrainSurfaceKind.Stone, height, transform.position.y);
             return true;
         }
 

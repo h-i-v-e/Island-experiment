@@ -177,6 +177,8 @@ namespace Motu.Islands
             TownDependencies = Array.Empty<TownDependencyData>();
             if (CoastalStripOptions.HasValue)
             {
+                // Use the effective cave setting for generation and the snapshot key.
+                Profile.Caves.Enabled = false;
                 TownRecipeJson = Profile.Towns.CaptureJson(out var dependencies, out var villageRecipe);
                 VillageRecipeJson = villageRecipe;
                 TownDependencies = dependencies;

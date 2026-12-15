@@ -1,4 +1,7 @@
-//! Wall-attached masonry fireplace, open soot-lined hood/flue and roof penetration.
+//! Single and back-to-back fireplaces, open soot-lined hoods, flues and roof penetrations.
+mod shared;
+pub use shared::SharedChimney;
+
 use super::Builder;
 use crate::{
     BuildingRecipe, ChimneyRecipe, Facade, MaterialSlot, RoofKind, collision::BoxCollider,
@@ -12,11 +15,22 @@ const CAP_OVERHANG: f32 = 0.06;
 struct Frame<'a> {
     recipe: &'a BuildingRecipe,
     chimney: &'a ChimneyRecipe,
+    shared: Option<&'a SharedChimney>,
     stack_uv: bool,
     storey: u8,
 }
 impl Frame<'_> {
     fn point(&self, u: f32, v: f32, z: f32) -> [f32; 3] {
+        if let Some(shared) = self.shared {
+            let [x, y] = shared.centre;
+            let [nx, ny, _] = shared.facing.normal();
+            let depth = v - self.centre();
+            return [
+                x + ny * u + nx * depth,
+                y - nx * u + ny * depth,
+                z + self.recipe.floor_height(self.storey),
+            ];
+        }
         self.chimney.facade.point(
             self.recipe,
             self.chimney.offset + u,
@@ -30,6 +44,32 @@ impl Frame<'_> {
         } else {
             super::top_storey_ceiling_top(self.recipe)
         }
+    }
+    fn paired(&self) -> bool {
+        self.shared.is_some_and(|s| s.double_sided)
+    }
+    fn breast_material(&self) -> MaterialSlot {
+        if self.shared.is_some() {
+            MaterialSlot::Interior
+        } else {
+            MaterialSlot::Chimney
+        }
+    }
+    fn firebox_back(&self) -> f32 {
+        self.front() - self.chimney.firebox_depth
+    }
+    fn hearth(&self) -> BoxCollider {
+        let c = self.chimney;
+        let width = c.width * 0.5 + 0.1;
+        let back = if self.paired() {
+            self.back() - c.hearth_depth
+        } else {
+            self.back()
+        };
+        self.bounds(
+            [-width, back, 0.],
+            [width, self.front() + c.hearth_depth, c.hearth_height],
+        )
     }
     fn back(&self) -> f32 {
         self.recipe.wall_thickness
@@ -66,11 +106,12 @@ impl Frame<'_> {
     fn solid(
         &self,
         b: &mut Builder,
+        material: MaterialSlot,
         colliders: &mut Vec<BoxCollider>,
         min: [f32; 3],
         max: [f32; 3],
     ) {
-        self.cube(b, MaterialSlot::Chimney, min, max);
+        self.cube(b, material, min, max);
         colliders.push(self.bounds(min, max));
     }
     fn face(&self, b: &mut Builder, slot: MaterialSlot, points: [[f32; 3]; 4]) {
@@ -81,7 +122,7 @@ impl Frame<'_> {
     }
     fn project_uvs(&self, b: &mut Builder, slot: MaterialSlot, start: usize) {
         let bounds = if self.stack_uv {
-            stack_bounds(self.recipe).expect("enabled chimney")
+            self.shaft_footprint()
         } else {
             self.bounds(
                 [-self.chimney.width * 0.5, self.back(), 0.],
@@ -96,6 +137,13 @@ impl Frame<'_> {
         {
             *uv = crate::units::box_uv(bounds, *point, *normal);
         }
+    }
+    fn shaft_footprint(&self) -> BoxCollider {
+        let (min, max) = self.stack_local();
+        self.bounds(
+            [min[0], min[1], self.hood_end()],
+            [max[0], max[1], self.hood_end()],
+        )
     }
     fn stack_local(&self) -> ([f32; 2], [f32; 2]) {
         (
@@ -118,13 +166,12 @@ pub fn stack_bounds(recipe: &BuildingRecipe) -> Option<BoxCollider> {
     let frame = Frame {
         recipe,
         chimney,
+        shared: None,
         stack_uv: false,
         storey: 0,
     };
-    let (min, max) = frame.stack_local();
-    let mut bounds = frame.bounds([min[0], min[1], frame.hood_end()], [max[0], max[1], 0.]);
+    let mut bounds = frame.shaft_footprint();
     bounds.max[2] = highest_roof(recipe, bounds) + chimney.height_above_roof;
-    bounds.min[2] = frame.hood_end();
     Some(bounds)
 }
 /// Static, deliberately non-walkable hearth footprint and height.
@@ -142,17 +189,11 @@ pub fn hearth_bounds_on_floor(recipe: &BuildingRecipe, storey: u8) -> Option<Box
     let frame = Frame {
         recipe,
         chimney,
+        shared: None,
         stack_uv: false,
         storey,
     };
-    Some(frame.bounds(
-        [-chimney.width * 0.5 - 0.1, frame.back(), 0.],
-        [
-            chimney.width * 0.5 + 0.1,
-            frame.front() + chimney.hearth_depth,
-            chimney.hearth_height,
-        ],
-    ))
+    Some(frame.hearth())
 }
 #[must_use]
 pub fn fireplace_centre(recipe: &BuildingRecipe) -> Option<[f32; 3]> {
@@ -168,6 +209,7 @@ pub fn fireplace_centre_on_floor(recipe: &BuildingRecipe, storey: u8) -> Option<
     let frame = Frame {
         recipe,
         chimney,
+        shared: None,
         stack_uv: false,
         storey,
     };
@@ -177,15 +219,15 @@ pub fn fireplace_centre_on_floor(recipe: &BuildingRecipe, storey: u8) -> Option<
         chimney.hearth_height + chimney.firebox_height * 0.5,
     ))
 }
-/// Top of the structural roof, including its vertical slab thickness.
+/// Top of the structural roof midway between the north and south walls, including its thickness.
 #[must_use]
 pub fn roof_height(recipe: &BuildingRecipe, x: f32) -> f32 {
-    recipe.eaves_height()
-        + recipe.roof.effective_thickness()
-        + match recipe.roof.kind {
-            RoofKind::Gable => recipe.roof.rise * (1. - x.abs() / (recipe.width * 0.5)),
-            RoofKind::Shed => recipe.roof.rise * (x / recipe.width + 0.5),
-        }
+    let rise = match recipe.roof.kind {
+        RoofKind::Gable => recipe.roof.rise * (1. - x.abs() / (recipe.width * 0.5)),
+        RoofKind::Shed => recipe.roof.rise * (x / recipe.width + 0.5),
+        RoofKind::Hip => return super::hip_roof::height_at(recipe, x, 0.),
+    };
+    recipe.eaves_height() + recipe.roof.effective_thickness() + rise
 }
 #[must_use]
 pub fn highest_roof(recipe: &BuildingRecipe, bounds: BoxCollider) -> f32 {
@@ -219,6 +261,7 @@ pub(crate) fn near(b: &mut Builder, recipe: &BuildingRecipe, colliders: &mut Vec
         let frame = Frame {
             recipe,
             chimney,
+            shared: None,
             stack_uv: false,
             storey,
         };
@@ -227,17 +270,30 @@ pub(crate) fn near(b: &mut Builder, recipe: &BuildingRecipe, colliders: &mut Vec
     let frame = Frame {
         recipe,
         chimney,
+        shared: None,
         stack_uv: true,
         storey: 0,
     };
-    let (min, max) = frame.stack_local();
     let top = stack_bounds(recipe).expect("enabled chimney").max[2];
+    roof_stack(b, &frame, top, Some(colliders));
+    flashing(b, recipe, MaterialSlot::Chimney, true);
+}
+
+fn roof_stack(
+    b: &mut Builder,
+    frame: &Frame<'_>,
+    top: f32,
+    colliders: Option<&mut Vec<BoxCollider>>,
+) {
+    let recipe = frame.recipe;
+    let (min, max) = frame.stack_local();
     let bottom = recipe.floor_height(recipe.storeys - 1) + super::top_storey_ceiling_top(recipe);
-    let wall = flue_wall(chimney);
-    ring(b, &frame, min, max, bottom, top - CAP_HEIGHT, wall, true);
-    cap(b, &frame, min, max, top, wall, true);
+    let wall = flue_wall(frame.chimney);
+    ring(b, frame, min, max, bottom, top - CAP_HEIGHT, wall, true);
+    cap(b, frame, min, max, top, wall, true);
+    let Some(colliders) = colliders else { return };
     colliders.extend(shell_solids(
-        &frame,
+        frame,
         (min, max),
         (
             [min[0] + wall, min[1] + wall],
@@ -245,13 +301,26 @@ pub(crate) fn near(b: &mut Builder, recipe: &BuildingRecipe, colliders: &mut Vec
         ),
         [bottom, top],
     ));
-    flashing(b, recipe, MaterialSlot::Chimney, true);
 }
 
 fn floor_fireplace(b: &mut Builder, frame: &Frame<'_>, colliders: &mut Vec<BoxCollider>) {
     fireplace_body(b, frame, colliders);
     breast(b, frame);
-    surround(b, frame, colliders);
+    fireplace_face(b, frame, colliders);
+    if let Some(shared) = frame.shared.filter(|s| s.double_sided) {
+        let reverse = SharedChimney {
+            facing: Facade::ALL[(shared.facing.index() + 2) % 4],
+            ..*shared
+        };
+        fireplace_face(
+            b,
+            &Frame {
+                shared: Some(&reverse),
+                ..*frame
+            },
+            colliders,
+        );
+    }
     let frame = Frame {
         stack_uv: true,
         ..*frame
@@ -297,43 +366,55 @@ fn fireplace_body(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollide
     let c = f.chimney;
     let half = c.width * 0.5;
     let opening = c.firebox_width * 0.5;
-    let back = f.front() - c.firebox_depth;
+    let back = f.firebox_back();
     let top = f.hood_start();
-    let hearth = hearth_bounds_on_floor(f.recipe, f.storey).expect("enabled fireplace");
+    let hearth = f.hearth();
     super::slabs::stone_box(b, MaterialSlot::StoneSlab, hearth);
     colliders.push(hearth);
     f.solid(
         b,
+        f.breast_material(),
         colliders,
         [-half, f.back(), c.hearth_height],
         [-opening, f.front(), top],
     );
     f.solid(
         b,
+        f.breast_material(),
         colliders,
         [opening, f.back(), c.hearth_height],
         [half, f.front(), top],
     );
+    // The two recesses stop at opposite faces of the same masonry divider.
+    let wall_start = if f.paired() {
+        f.back() + c.firebox_depth
+    } else {
+        f.back()
+    };
     f.solid(
         b,
+        MaterialSlot::Chimney,
         colliders,
-        [-opening, f.back(), c.hearth_height],
+        [-opening, wall_start, c.hearth_height],
         [opening, back, top],
     );
-    f.solid(
-        b,
-        colliders,
-        [-opening, f.front() - LINTEL_DEPTH, f.opening_top()],
-        [opening, f.front(), top],
-    );
-    let z0 = c.hearth_height + 0.001;
-    let z1 = top;
+}
+
+fn firebox_lining(b: &mut Builder, f: &Frame<'_>) {
+    let opening = f.chimney.firebox_width * 0.5;
+    let z0 = f.chimney.hearth_height + 0.001;
+    let z1 = f.hood_start();
     let left = -opening + 0.001;
     let right = opening - 0.001;
-    let rear = back + 0.001;
+    let rear = f.firebox_back() + 0.001;
+    let fireback = if f.shared.is_some() {
+        MaterialSlot::StoneSlab
+    } else {
+        MaterialSlot::Firebox
+    };
     f.face(
         b,
-        MaterialSlot::Firebox,
+        fireback,
         [
             [right, rear, z0],
             [left, rear, z0],
@@ -361,15 +442,29 @@ fn fireplace_body(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollide
             [right, f.front(), z1],
         ],
     );
-    // The exposed floor is the same uninterrupted stone hearth as the apron.
+}
+
+fn fireplace_face(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollider>) {
+    let opening = f.chimney.firebox_width * 0.5;
+    let top = f.hood_start();
+    let left = -opening + 0.001;
+    let right = opening - 0.001;
+    f.solid(
+        b,
+        f.breast_material(),
+        colliders,
+        [-opening, f.front() - LINTEL_DEPTH, f.opening_top()],
+        [opening, f.front(), top],
+    );
+    firebox_lining(b, f);
     f.face(
         b,
         MaterialSlot::Firebox,
         [
             [left, f.front() - LINTEL_DEPTH - 0.001, f.opening_top()],
             [right, f.front() - LINTEL_DEPTH - 0.001, f.opening_top()],
-            [right, f.front() - LINTEL_DEPTH - 0.001, z1],
-            [left, f.front() - LINTEL_DEPTH - 0.001, z1],
+            [right, f.front() - LINTEL_DEPTH - 0.001, top],
+            [left, f.front() - LINTEL_DEPTH - 0.001, top],
         ],
     );
     f.face(
@@ -382,6 +477,10 @@ fn fireplace_body(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollide
             [left, f.front() - LINTEL_DEPTH, f.opening_top() - 0.001],
         ],
     );
+    surround(b, f, colliders);
+    if f.shared.is_some() {
+        shared::grate(b, f, colliders);
+    }
 }
 fn breast(b: &mut Builder, f: &Frame<'_>) {
     let c = f.chimney;
@@ -392,14 +491,19 @@ fn breast(b: &mut Builder, f: &Frame<'_>) {
         [c.width * 0.5, f.front()],
         f.hood_start(),
     );
-    // Keep the visible stone courses vertical; only the hidden throat narrows.
+    // Only the hidden throat narrows. The breast rises vertically to the ceiling.
     let outer1 = rectangle(
         [-c.width * 0.5, f.back()],
         [c.width * 0.5, f.front()],
         f.ceiling(),
     );
+    let rear = if f.paired() {
+        f.back() + LINTEL_DEPTH
+    } else {
+        f.firebox_back()
+    };
     let inner0 = rectangle(
-        [-c.firebox_width * 0.5, f.front() - c.firebox_depth],
+        [-c.firebox_width * 0.5, rear],
         [c.firebox_width * 0.5, f.front() - LINTEL_DEPTH],
         f.hood_start(),
     );
@@ -412,7 +516,7 @@ fn breast(b: &mut Builder, f: &Frame<'_>) {
         let next = (edge + 1) % 4;
         f.face(
             b,
-            MaterialSlot::Chimney,
+            f.breast_material(),
             [outer0[edge], outer0[next], outer1[next], outer1[edge]],
         );
         f.face(
@@ -427,10 +531,15 @@ fn breast(b: &mut Builder, f: &Frame<'_>) {
         );
     }
 }
-/// Raised jambs, header and projecting shelf share the adjacent room-wall material.
+/// Raised jambs, header and projecting shelf on one side of a fireplace.
 fn surround(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollider>) {
     let c = f.chimney;
     let opening = c.firebox_width * 0.5;
+    let material = if f.shared.is_some() {
+        MaterialSlot::Marble
+    } else {
+        MaterialSlot::Interior
+    };
     let border = ((c.width - c.firebox_width) * 0.5).min(0.18);
     let back = f.front() - 0.005;
     let front = f.front() + 0.045;
@@ -448,16 +557,17 @@ fn surround(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollider>) {
             [-opening - border, back, f.opening_top()],
             [opening + border, front, header],
         ),
-        (
-            [-c.width * 0.5 - 0.1, back, header],
-            [
-                c.width * 0.5 + 0.1,
-                f.front() + c.hearth_depth.min(0.12),
-                header + 0.1,
-            ],
-        ),
     ] {
-        f.cube(b, MaterialSlot::Interior, min, max);
+        f.cube(b, material, min, max);
+        colliders.push(f.bounds(min, max));
+    }
+    if f.shared.is_some() {
+        shared::mantel(b, f, colliders, header);
+    } else {
+        let half = c.width * 0.5 + 0.1;
+        let min = [-half, back, header];
+        let max = [half, f.front() + c.hearth_depth.min(0.12), header + 0.1];
+        f.cube(b, material, min, max);
         colliders.push(f.bounds(min, max));
     }
 }
@@ -583,6 +693,7 @@ pub(crate) fn middle(b: &mut Builder, recipe: &BuildingRecipe) {
     let f = Frame {
         recipe,
         chimney,
+        shared: None,
         stack_uv: true,
         storey: 0,
     };

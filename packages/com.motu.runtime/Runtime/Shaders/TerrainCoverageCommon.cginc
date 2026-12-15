@@ -137,9 +137,7 @@ half MotuTerrainLocalUp(half3 worldNormal, float4x4 worldToIsland)
     return normalize(mul((float3x3)worldToIsland, worldNormal)).y;
 }
 
-void MotuSlopeCoverage(
-    float3 localPosition, float localNormalUp, MotuTerrainNoise noise,
-    out half dirt, out half sand)
+half MotuSlopeDirt(float3 localPosition, float localNormalUp, MotuTerrainNoise noise)
 {
     // Give the breakup room on coarse triangles even when the interpolated
     // normal changes sharply. Convert screen derivatives to slope per metre.
@@ -149,9 +147,8 @@ void MotuSlopeCoverage(
     float3 slopeDelta = ddx(localNormalUp) * dy - ddy(localNormalUp) * dx;
     float slopePerMetre = length(slopeDelta) * rsqrt(max(dot(area, area), 1.0e-12));
     float slopeWidth = clamp(slopePerMetre * 6.0, 0.055, 0.22);
-    half dirtWeight = saturate(0.5 + (localNormalUp - 0.7071068) / (2.0 * slopeWidth)); // cos(45°)
-    float sandWidth = clamp(slopePerMetre * 3.0, 0.007, 0.027);
-    half sandWeight = saturate(0.5 + (localNormalUp - 0.9848078) / (2.0 * sandWidth)); // cos(10°)
+    const float cutoffUp = 0.7071068; // cos(45 degrees)
+    half slopeWeight = saturate(0.5 + (localNormalUp - cutoffUp) / (2.0 * slopeWidth));
 
     // Break up partial dirt coverage in world space. Fade subpixel octaves
     // independently so the wider mottling still reads on distant terrain.
@@ -163,8 +160,7 @@ void MotuSlopeCoverage(
     half edgeNoise = clamp(0.60h * noise.broad.g
         + 0.85h * patchWeight * (noise.patch.r * 2.0h - 1.0h)
         + 0.30h * detailWeight * noise.detail.b, -1.0h, 1.0h);
-    dirt = MotuTerrainWeightPatch(dirtWeight, edgeNoise * (2.0h * _RockBoundaryNoiseStrength), 0.24h);
-    sand = MotuTerrainWeightPatch(sandWeight, edgeNoise * (2.0h * _BeachEdgeNoiseStrength), 0.24h);
+    return MotuTerrainWeightPatch(slopeWeight, edgeNoise * (2.0h * _RockBoundaryNoiseStrength), 0.24h);
 }
 
 MotuTerrainCoverage MotuBuildTerrainCoverage(
@@ -190,16 +186,15 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
 
     half forcedDirt = saturate(max(material.r, 1.0h - environment.w));
     half uncultivated = 1.0h - MotuWheatGroundCoverage(localPosition.xz);
-    // Soil deficit is one minus richness. Blend in dry ground within the lowest 1%.
+    // Blend exposed ground to rock within the lowest 1% of soil richness.
     half dryGround = smoothstep(0.99, 1.0, soilDeficit)
         * step(0.0h, elevation) * uncultivated
         * (1.0h - max(forcedDirt, result.river));
     result.dryGround = dryGround;
 
     // Take slope from this tile's geometry, including when lighting uses an atlas.
-    half slopeDirt, drySand;
-    MotuSlopeCoverage(localPosition, localNormalUp, result.noise, slopeDirt, drySand);
-    result.dirt = lerp(slopeDirt, 1.0h, forcedDirt);
+    half slopeDirt = MotuSlopeDirt(localPosition, localNormalUp, result.noise);
+    result.dirt = lerp(slopeDirt, 1.0h, forcedDirt) * (1.0h - dryGround);
     result.rock = 1.0h - result.dirt;
     result.topProjection = smoothstep(0.0h, 0.30h, max(slopeDirt, forcedDirt));
 
@@ -228,7 +223,6 @@ MotuTerrainCoverage MotuBuildTerrainCoverage(
     result.beach = max(
         result.beach,
         step(elevation, 0.0h) * sandStrength);
-    result.beach = lerp(result.beach, drySand, dryGround);
 
     half forestNoise = clamp(
         result.noise.detail.g * 0.70h + result.noise.detail.b * 0.30h,

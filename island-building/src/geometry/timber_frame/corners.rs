@@ -19,7 +19,7 @@ fn reach(recipe: &BuildingRecipe, facade: Facade, sign: f32) -> f32 {
 
 fn height(recipe: &BuildingRecipe, x: f32) -> f32 {
     let roof = match recipe.roof.kind {
-        RoofKind::Gable => recipe.wall_height,
+        RoofKind::Gable | RoofKind::Hip => recipe.wall_height,
         RoofKind::Shed => {
             crate::geometry::chimney::roof_height(recipe, x) - recipe.roof.effective_thickness()
         }

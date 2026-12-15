@@ -91,7 +91,7 @@ pub(crate) fn build(cave: &mut Cave, o: &CaveOptions) -> Result<Vec<Mesh>, Strin
         inward: -cave.inward,
         length: ENTRANCE_BLEND_LENGTH,
         floor_clearance: o.floor_roughness + 0.15,
-        exterior: false,
+        profile: super::portal::PortalProfile::Interior,
         section: cave.portal.section.clone(),
     };
     mesh = reverse.join_volume(mesh, &cave.entrance_collider.vertices);
@@ -103,19 +103,10 @@ pub(crate) fn build(cave: &mut Cave, o: &CaveOptions) -> Result<Vec<Mesh>, Strin
     }
     // Both render-LOD cutting and the entrance collider must see the additional
     // contour samples introduced by the volume's throat.
-    let (min, max) = cave.portal.throat_bounds();
-    super::stitch::repair(
-        &mut cave.entrance_collider,
-        min,
-        max,
-        cave.portal.throat_anchors(&mesh.vertices),
-    );
-    super::stitch::repair(
-        &mut mesh,
-        min,
-        max,
-        cave.portal.throat_anchors(&cave.entrance_collider.vertices),
-    );
+    cave.portal
+        .stitch_throat(&mut cave.entrance_collider, &mesh.vertices);
+    cave.portal
+        .stitch_throat(&mut mesh, &cave.entrance_collider.vertices);
     let mut result = Vec::new();
     for triangles in mesh.triangles.chunks(10_000 * 3) {
         let mut part = Mesh::default();

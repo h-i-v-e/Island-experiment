@@ -17,28 +17,47 @@ pub(super) fn show(ui: &mut egui::Ui, recipe: &mut BuildingRecipe) {
     ));
     egui::CollapsingHeader::new("Internal staircase")
         .default_open(true)
-        .show(ui, |ui| staircase_controls(ui, &mut recipe.staircase));
+        .show(ui, |ui| {
+            staircase_controls(ui, &mut recipe.staircase, recipe.palladian.is_some());
+        });
 }
 
-fn staircase_controls(ui: &mut egui::Ui, stairs: &mut StaircaseRecipe) {
-    ui.checkbox(&mut stairs.enclosed, "Enclose stairwell");
-    if stairs.enclosed {
-        ui.label("One openable door per floor · shared door dimensions");
-        ui.horizontal(|ui| {
-            ui.label("Stair doors");
-            ui.selectable_value(&mut stairs.door_style, crate::DoorStyle::Plank, "Plank");
-            ui.selectable_value(
-                &mut stairs.door_style,
-                crate::DoorStyle::FrameAndPanel,
-                "Frame & panel",
-            );
-        });
+fn staircase_controls(ui: &mut egui::Ui, stairs: &mut StaircaseRecipe, grand: bool) {
+    if grand {
+        ui.label("Grand marble staircase");
+    } else {
+        ui.checkbox(&mut stairs.enclosed, "Enclose stairwell");
+        if stairs.enclosed {
+            ui.label("One openable door per floor · shared door dimensions");
+            ui.horizontal(|ui| {
+                ui.label("Stair doors");
+                ui.selectable_value(&mut stairs.door_style, crate::DoorStyle::Plank, "Plank");
+                ui.selectable_value(
+                    &mut stairs.door_style,
+                    crate::DoorStyle::FrameAndPanel,
+                    "Frame & panel",
+                );
+            });
+        }
+        wall_selector(ui, &mut stairs.wall);
     }
-    wall_selector(ui, &mut stairs.wall);
-    scalar(ui, "Flight width", &mut stairs.width, 0.025, " m");
+    scalar(
+        ui,
+        if grand {
+            "Side flight width"
+        } else {
+            "Flight width"
+        },
+        &mut stairs.width,
+        0.025,
+        " m",
+    );
     scalar(ui, "Tread going", &mut stairs.going, 0.01, " m");
     scalar(ui, "Maximum riser", &mut stairs.target_riser, 0.005, " m");
     scalar(ui, "Landing depth", &mut stairs.landing_depth, 0.025, " m");
+    if grand {
+        return;
+    }
     if stairs.wall.is_none() {
         automatic_placement(ui, stairs);
     }

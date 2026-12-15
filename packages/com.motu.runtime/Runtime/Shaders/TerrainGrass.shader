@@ -18,8 +18,6 @@ Shader "Motu/Terrain Grass"
         _GrassColorNoiseWorldSize ("Grass Colour Noise Repeat (metres)", Float) = 2048
         [NoScaleOffset] [HideInInspector] _GrassPatchNoise ("Global Weather Noise", 2D) = "white" {}
         _GrassPatchNoiseWorldSize ("Grass Patch Repeat (metres)", Float) = 32
-        [HideInInspector] _GrassLightDirection ("Light Direction", Vector) = (0, 1, 0, 0)
-        [HideInInspector] _GrassLightColor ("Light Color", Color) = (1, 1, 1, 1)
         [HideInInspector] _GrassAmbientColor ("Ambient Color", Color) = (0.42, 0.46, 0.52, 1)
         [NoScaleOffset] _CliffNoise3D ("Terrain 3D Noise", 3D) = "gray" {}
         [HideInInspector] _ForestFloorEdgeNoiseStrength ("Forest Floor Edge Noise Strength", Float) = 0.22

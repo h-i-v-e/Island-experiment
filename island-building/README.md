@@ -11,20 +11,86 @@ cargo run --manifest-path island-building/Cargo.toml --features studio --bin bui
 cargo run --manifest-path island-building/Cargo.toml --features studio --bin building-studio -- --recipe island-building/recipes/cottage.json
 ```
 
-On macOS, package an ad-hoc signed app with the debug executable already built in
-the shared repository target:
+On macOS, build and install the ad-hoc signed app in `/Applications`, which
+Finder shows in its Applications sidebar:
+
+```sh
+./island-building/install-macos.sh
+open "/Applications/Building Studio.app"
+```
+
+The installer builds release by default. Pass `--debug` for a debug build or
+`--output-dir "$HOME/Applications"` to install for your account only. Close
+Building Studio before updating it.
+
+To build the app bundle in the repository's `island-building/dist` folder:
 
 ```sh
 island-building/package-macos.sh --debug
 open "island-building/dist/Building Studio.app"
 ```
 
-The default package command builds release; `--debug` uses incremental development
-artifacts. `--no-build` reuses an executable you have already verified is current.
-The bundle includes the building recipes, the wooden plank, floorboard, rough stone, solid slab, daub, slate and thatch material recipes,
-and this README in `Contents/Resources`.
-Packaging automatically replaces the old bundle after the new app builds and passes
-signature verification, and honours `CARGO_TARGET_DIR`.
+Both commands use `island-building/target` by default, the same directory used by
+the Cargo commands above. If you set `CARGO_TARGET_DIR`, give Building Studio a
+directory of its own to avoid mixing Rust libraries with Unity builds.
+`--no-build` reuses an existing executable from the selected target directory.
+The bundle includes the Palladian app icon, building recipes, material recipes and
+this README. A previous Building Studio app is replaced after the new bundle
+passes signature verification.
+
+## Palladian buildings
+
+Choose **New → Palladian civic hall** for a two-storey civic building, or
+**New → Palladian palace** for a larger three-storey building. Both use the
+same Palladian formula with a columned portico, a triangular pediment, a
+hipped roof and entrance steps that fit the terrain.
+
+The entrance faces a central marble staircase. A double-width flight rises to
+a shared half-landing, where two flanking flights turn back to the gallery.
+The arrangement repeats up to the top floor, with carved marble balustrades
+along the flights and galleries. Three arches on tapered marble columns support
+each half-landing and floor landing. Adjust **Structure → Internal staircase →
+Side flight width** to size the returns. The centre flight is twice that width.
+
+The left, right and rear galleries share a two-metre clear width, measured
+from the outer balustrade posts to the door casings. If a fixed window or door
+requires more space, all three galleries widen together. Panelled doors open
+into rooms along the exterior walls. The side rooms extend to the front façade
+on every floor, framing a rectangular entrance hall around the staircase.
+
+In each preset, the two rooms on each side and the two at the rear share
+three chimney stacks. Each room has a 55 cm deep firebox and its own iron
+grate, with a solid masonry back between adjoining rooms. The chimney breast
+matches the interior wall finish. The marble mantel wraps around both sides
+of the breast to the wall. The stair hall stays clear.
+Where a wing has no space for a dividing wall, its single room gets a
+one-sided fireplace. Choose a storey and select **Fireplace** to inspect it.
+
+Profiled skirting boards follow the walls of every room and gallery, stopping
+at door casings. Above the hearth stone, the top of the skirting continues
+around the chimney breast to the marble fireplace surround. A concave plaster
+scotia follows the ceiling around the breast. The boards use the door trim
+colour and the scotia uses the ceiling finish.
+
+Windows have a 100 mm moulded interior surround and a projecting sill.
+The surround narrows where a neighbouring opening or partition leaves less
+space. The exterior casing and the glass area stay the same.
+
+Use **Structure** to adjust the portico width, projection, column count and
+pediment rise. The frieze wraps around all four walls. The pediment and main
+roof share a ridge height. Changing the rise in either **Structure** or **Roof**
+adjusts both. Older recipes use the pediment rise.
+
+In **Openings**, generated windows share a position across storeys. Moving one
+window moves the whole bay. A wider door omits only the ground-floor windows
+that would overlap its frame. Keep a centred ground-floor entrance on the
+south façade so it opens onto the portico.
+Use **Materials** to assign texture recipes authored in Material Studio.
+
+```sh
+cargo run --release --manifest-path island-building/Cargo.toml --features studio --bin building-studio -- --preset palladian
+cargo run --release --manifest-path island-building/Cargo.toml --features studio --bin building-studio -- --preset palladian-palace
+```
 
 ## Decoration anchors
 
@@ -84,8 +150,8 @@ for either compiler. It waits for shader compilation and for GPU completion on
 each frame before collecting synchronized frame intervals. Run serial comparisons with new output paths:
 
 ```sh
-CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path island-building/Cargo.toml --features studio --example render_benchmark -- --renderer standard --buildings 32 --variants 1 --lod 0 --output /tmp/building-standard.json
-CARGO_TARGET_DIR="$PWD/target" cargo run --manifest-path island-building/Cargo.toml --features studio --example render_benchmark -- --renderer arrays --buildings 32 --variants 1 --lod 0 --output /tmp/building-arrays.json
+cargo run --manifest-path island-building/Cargo.toml --features studio --example render_benchmark -- --renderer standard --buildings 32 --variants 1 --lod 0 --output /tmp/building-standard.json
+cargo run --manifest-path island-building/Cargo.toml --features studio --example render_benchmark -- --renderer arrays --buildings 32 --variants 1 --lod 0 --output /tmp/building-arrays.json
 ```
 
 Repeat with 1/32/128 buildings, multiple variants, church and thatched recipes,

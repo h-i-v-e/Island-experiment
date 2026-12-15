@@ -223,6 +223,14 @@ fn player_capsule_climbs_and_descends_every_flight_at_all_lods_with_entrance_sta
 
 #[cfg(feature = "bevy")]
 #[test]
+fn palace_walkthrough_climbs_both_returns_and_reaches_the_top_gallery() {
+    let mut recipe = BuildingRecipe::palladian_palace();
+    recipe.atlas_size = 128;
+    walk(&recipe);
+}
+
+#[cfg(feature = "bevy")]
+#[test]
 fn capsule_routes_remain_clear_with_thatch_timber_low_ceilings_and_the_other_axis() {
     let mut recipe = building(3);
     recipe.wall_height = 2.4;
@@ -271,9 +279,18 @@ fn walk(recipe: &BuildingRecipe) {
     instance.stairs_visible = false;
     let root = GlobalTransform::IDENTITY;
     let mut path = Vec::new();
-    let lane = stairs.width * 0.5;
-    let other = stairs.width + island_building::stairs::FLIGHT_GAP + lane;
+    let side = stairs.width * 0.5;
+    let lane = if stairs.grand {
+        stairs.span() * 0.5
+    } else {
+        side
+    };
     for level in 0..2 {
+        let other = if stairs.grand && level == 0 {
+            side
+        } else {
+            stairs.span() - side
+        };
         let z = stairs.floor_heights[level];
         let middle = stairs.landing_depth + stairs.run() + stairs.landing_depth * 0.5;
         let points = [
@@ -307,7 +324,7 @@ fn walk(recipe: &BuildingRecipe) {
         instance.current_lod = lod;
         let mut feet = path[0];
         feet[2] = 0.025;
-        for point in path.iter().chain(path.iter().rev()) {
+        for (index, point) in path.iter().chain(path.iter().rev()).enumerate() {
             let proposed = native_to_bevy([point[0], point[1], feet[2]]);
             let support = instance
                 .support_capsule_point(&root, proposed, 0.26, 0.28)
@@ -320,6 +337,9 @@ fn walk(recipe: &BuildingRecipe) {
                 bevy_to_native(next)
             );
             feet = bevy_to_native(next);
+            if index + 1 == path.len() {
+                assert!((feet[2] - stairs.floor_heights[2] - 0.025).abs() < 0.001);
+            }
         }
         assert!((feet[2] - 0.025).abs() < 0.0001);
     }

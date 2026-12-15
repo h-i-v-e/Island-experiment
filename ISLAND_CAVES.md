@@ -106,8 +106,9 @@ them in the normal terrain and fur-grass rendering paths.
 Each render LOD clips its own entrance triangles and builds a connecting lip
 from those exact cut edges to the common tunnel throat. This avoids both a
 whole-roof replacement and a gap between a coarse terrain LOD and the entrance.
-The arch uses 48 segments, with a wider upper rounding (30 percent height flare)
-and a smaller side flare (18 percent width). The lip uses a subdivided cubic curve tangent to
+New caves have a flared rock mouth with a slightly leaning crown. The wider
+shoulder varies by island position. Both sides ease into the 48-segment tunnel
+arch. The lip uses a subdivided cubic curve tangent to
 the original terrain and to the passage. Smooth normals blend across the join;
 the rendered lip and its collider use the same curve. Shared cut endpoints are
 resolved once before meshing, including floor/wall corners and differing source

@@ -3,8 +3,7 @@ use crate::{BuildingRecipe, DoorDescriptor, OpeningKind, OpeningRecipe, collisio
 
 struct Entrance<'a> {
     opening: &'a OpeningRecipe,
-    leaf: DoorDescriptor,
-    hinge: [f32; 3],
+    leaves: Vec<(DoorDescriptor, [f32; 3])>,
     offset: f32,
 }
 
@@ -18,11 +17,15 @@ impl<'a> Entrances<'a> {
                 .iter()
                 .filter(|o| o.kind == OpeningKind::Door)
                 .map(|opening| {
-                    let leaf = crate::geometry::door_leaf(recipe, opening);
+                    let leaves = crate::geometry::entrance::leaves(recipe, opening)
+                        .map(|leaf| {
+                            let hinge = leaf.hinge;
+                            (leaf, hinge)
+                        })
+                        .collect();
                     Entrance {
                         opening,
-                        hinge: leaf.hinge,
-                        leaf,
+                        leaves,
                         offset: opening.offset,
                     }
                 })
@@ -45,10 +48,6 @@ impl<'a> Entrances<'a> {
                     }) {
                         return false;
                     }
-                    let tangent = opening.facade.tangent();
-                    entrance.leaf.hinge = std::array::from_fn(|axis| {
-                        entrance.hinge[axis] + tangent[axis] * (offset - opening.offset)
-                    });
                     let feet =
                         opening
                             .facade
@@ -56,12 +55,13 @@ impl<'a> Entrances<'a> {
                     if shapes.iter().any(|s| s.intersects_capsule(feet, 0.28, 1.8)) {
                         return false;
                     }
-                    if crate::validation::validate_door_swings(
-                        std::slice::from_ref(&entrance.leaf),
-                        shapes,
-                    )
-                    .is_err()
-                    {
+                    let tangent = opening.facade.tangent();
+                    if entrance.leaves.iter_mut().any(|(leaf, original_hinge)| {
+                        leaf.hinge = std::array::from_fn(|axis| {
+                            original_hinge[axis] + tangent[axis] * (offset - opening.offset)
+                        });
+                        crate::validation::swing_blocked(leaf, shapes)
+                    }) {
                         return false;
                     }
                     entrance.offset = offset;

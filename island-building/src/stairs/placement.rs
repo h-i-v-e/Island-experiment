@@ -10,10 +10,10 @@ pub(super) struct Candidate {
 
 pub(super) fn candidates(recipe: &BuildingRecipe) -> Vec<Candidate> {
     let mut result = Vec::new();
-    let axis_preference = match recipe.staircase.wall {
+    let axis_preference = match recipe.stair_settings().wall {
         Some(Facade::North | Facade::South) => StairAxis::X,
         Some(Facade::East | Facade::West) => StairAxis::Y,
-        None => recipe.staircase.axis,
+        None => recipe.stair_settings().axis,
     };
     for axis in [StairAxis::Y, StairAxis::X] {
         if axis_preference != StairAxis::Auto && axis_preference != axis {
@@ -47,14 +47,14 @@ fn axis_candidates(recipe: &BuildingRecipe, axis: StairAxis, result: &mut Vec<Ca
         return;
     }
     let min = max.map(|r| -r);
-    let fixed = if let Some(wall) = recipe.staircase.wall {
+    let fixed = if let Some(wall) = recipe.stair_settings().wall {
         let normal = wall.normal();
         let axis = usize::from(normal[1].abs() > 0.5);
         let mut position = [None; 2];
         position[axis] = Some(normal[axis] * max[axis]);
         position
     } else {
-        recipe.staircase.position.map_or([None; 2], |p| p.map(Some))
+        recipe.stair_settings().position.map_or([None; 2], |p| p.map(Some))
     };
     let offsets = |axis: usize| {
         fixed[axis].into_iter().chain(

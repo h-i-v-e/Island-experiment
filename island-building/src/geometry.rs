@@ -2,13 +2,15 @@
 // Geometric corner and axis names follow the local mathematical notation.
 #![allow(clippy::many_single_char_names)]
 use crate::{
-    BuildingLod, BuildingMesh, BuildingRecipe, DoorDescriptor, Facade, HingeSide, MaterialSlot,
-    MeshPart, OpeningKind, PartitionAxis, RoofCovering, RoofKind, collision::BoxCollider,
+    BuildingLod, BuildingMesh, BuildingRecipe, DoorDescriptor, Facade, MaterialSlot, MeshPart,
+    OpeningKind, PartitionAxis, RoofCovering, RoofKind, collision::BoxCollider,
 };
 pub mod chimney;
 pub(crate) mod door_panels;
+pub(crate) mod entrance;
 pub mod foundation;
 pub(crate) mod hardware;
+pub(crate) mod hip_roof;
 pub(crate) mod interior_wall;
 pub(crate) mod internal_stairs;
 pub(crate) mod roof_covering;
@@ -21,9 +23,10 @@ pub(crate) mod windows;
 use std::collections::BTreeMap;
 
 const DOOR_THICKNESS: f32 = 0.055;
-const DOOR_EDGE_CLEARANCE: f32 = 0.003;
-const DOOR_FLOOR_CLEARANCE: f32 = 0.006;
+pub(crate) const DOOR_EDGE_CLEARANCE: f32 = 0.003;
+pub(crate) const DOOR_FLOOR_CLEARANCE: f32 = 0.006;
 const DOOR_JAMB_CLEARANCE: f32 = 0.001;
+const DOOR_FRAME_WIDTH: f32 = 0.07;
 pub(crate) const DOOR_FRAME_FLOOR_CLEARANCE: f32 = 0.02;
 const CEILING_THICKNESS: f32 = 0.08;
 
@@ -32,6 +35,17 @@ pub(crate) struct Builder {
     parts: BTreeMap<MaterialSlot, BuildingMesh>,
 }
 impl Builder {
+    /// Reopen a generated LOD, whose parts already have one entry per material.
+    pub(crate) fn from_lod(lod: BuildingLod) -> Self {
+        Self {
+            parts: lod
+                .parts
+                .into_iter()
+                .map(|part| (part.material, part.mesh))
+                .collect(),
+        }
+    }
+
     pub(crate) fn append(&mut self, lod: BuildingLod, height: f32) {
         for part in lod.parts {
             let mesh = self.mesh(part.material);
@@ -184,7 +198,7 @@ fn room(
             }
             OpeningKind::Door => {
                 frame(b, r, opening, false);
-                doors.push(door_leaf(r, opening));
+                doors.extend(entrance::leaves(r, opening));
             }
         }
     }
@@ -206,6 +220,7 @@ pub(crate) fn generate_level(
     top: bool,
     roof_pitch: f32,
     stairs: Option<&crate::stairs::StaircaseLayout>,
+    shafts: &[BoxCollider],
 ) -> crate::storeys::Structure {
     let mut b = Builder::default();
     let mut colliders = Vec::new();
@@ -220,10 +235,10 @@ pub(crate) fn generate_level(
         colliders.push(floor);
         supports.push(floor);
     } else {
-        intermediate_floor(&mut b, r, stairs, &mut colliders, &mut supports);
+        intermediate_floor(&mut b, r, stairs, shafts, &mut colliders, &mut supports);
     }
     if top {
-        roof_ceiling(&mut b, r, &mut colliders);
+        roof_ceiling(&mut b, r, shafts, &mut colliders);
     }
     let cut = stairs.filter(|_| !top).map(|s| s.opening);
     room(&mut b, r, &mut colliders, &mut doors, cut.as_slice());
@@ -242,6 +257,7 @@ fn intermediate_floor(
     b: &mut Builder,
     r: &BuildingRecipe,
     stairs: Option<&crate::stairs::StaircaseLayout>,
+    shafts: &[BoxCollider],
     colliders: &mut Vec<BoxCollider>,
     supports: &mut Vec<BoxCollider>,
 ) {
@@ -253,13 +269,14 @@ fn intermediate_floor(
         .map(|s| s.opening)
         .into_iter()
         .chain(chimney::stack_bounds(r))
+        .chain(shafts.iter().copied())
         .collect();
     for cell in crate::storeys::cells(floor, &cuts) {
         floor_cell(b, r, cell, floor, &cuts);
         colliders.push(cell);
         supports.push(cell);
     }
-    if let Some(stairs) = stairs {
+    if let Some(stairs) = stairs.filter(|s| !s.grand) {
         timber_frame::joists::landing_header(b, r, stairs, colliders);
     }
 }
@@ -377,25 +394,28 @@ fn slabs(b: &mut Builder, r: &BuildingRecipe, colliders: &mut Vec<BoxCollider>) 
     };
     ground_floor(b, r, floor);
     colliders.push(floor);
-    roof_ceiling(b, r, colliders);
+    roof_ceiling(b, r, &[], colliders);
 }
 
-fn roof_ceiling(b: &mut Builder, r: &BuildingRecipe, colliders: &mut Vec<BoxCollider>) {
-    let min = [
-        -r.width * 0.5 + r.wall_thickness,
-        -r.depth * 0.5 + r.wall_thickness,
-    ];
-    let max = [
-        r.width * 0.5 - r.wall_thickness,
-        r.depth * 0.5 - r.wall_thickness,
-    ];
-    let ceilings: Vec<_> = chimney::roof_cells(r, min, max)
-        .into_iter()
-        .map(|(a, c)| BoxCollider {
-            min: [a[0], a[1], ceiling_height(r)],
-            max: [c[0], c[1], ceiling_top(r)],
-        })
-        .collect();
+fn roof_ceiling(
+    b: &mut Builder,
+    r: &BuildingRecipe,
+    shafts: &[BoxCollider],
+    colliders: &mut Vec<BoxCollider>,
+) {
+    let x = r.width * 0.5 - r.wall_thickness;
+    let y = r.depth * 0.5 - r.wall_thickness;
+    let slab = BoxCollider {
+        min: [-x, -y, ceiling_height(r)],
+        max: [x, y, ceiling_top(r)],
+    };
+    let stack = chimney::stack_bounds(r);
+    let cuts = if stack.is_some() {
+        stack.as_slice()
+    } else {
+        shafts
+    };
+    let ceilings = crate::storeys::cells(slab, cuts);
     let start = b.mesh(MaterialSlot::Ceiling).positions.len();
     slabs::joined_boxes(b, MaterialSlot::Ceiling, &ceilings);
     let mesh = b.mesh(MaterialSlot::Ceiling);
@@ -514,37 +534,6 @@ fn window(
     let min = std::array::from_fn(|i| p[0][i].min(p[2][i]) - 0.006);
     let max = std::array::from_fn(|i| p[0][i].max(p[2][i]) + 0.006);
     colliders.push(BoxCollider { min, max });
-}
-
-pub(crate) fn door_leaf(r: &BuildingRecipe, opening: &crate::OpeningRecipe) -> DoorDescriptor {
-    let right = opening.hinge == HingeSide::Right;
-    let tangent = opening.facade.tangent();
-    let angle = tangent[1].atan2(tangent[0]) + if right { std::f32::consts::PI } else { 0. };
-    let hinge = opening.facade.point(
-        r,
-        opening.offset
-            + if right {
-                opening.width * 0.5 - DOOR_EDGE_CLEARANCE
-            } else {
-                -opening.width * 0.5 + DOOR_EDGE_CLEARANCE
-            },
-        DOOR_FLOOR_CLEARANCE,
-        // The inside face sits flush with the lining. Pivot at that face so the
-        // thickness swings into the opening rather than through the hinge jamb.
-        r.wall_thickness + DOOR_JAMB_CLEARANCE,
-    );
-    door_leaf_at(
-        opening.id.clone(),
-        [opening.width, opening.height],
-        hinge,
-        [
-            angle,
-            opening.swing_degrees.to_radians() * if right { -1. } else { 1. },
-        ],
-        opening.door_style,
-        true,
-        if right { 0.5 } else { -0.5 },
-    )
 }
 
 /// Dimensions are the clear opening; angles are the closed yaw and signed swing.
@@ -677,6 +666,28 @@ pub(crate) fn wall(
         );
     }
 }
+pub(crate) fn frame_bounds(r: &BuildingRecipe, o: &crate::OpeningRecipe) -> BoxCollider {
+    if o.kind == OpeningKind::Window {
+        return if r.palladian.is_some() {
+            windows::inside_bounds(r, o)
+        } else {
+            windows::bounds(r, o)
+        };
+    }
+    let half = o.width * 0.5 + DOOR_FRAME_WIDTH;
+    let a = o.facade.point(r, o.offset - half, o.sill, -0.045);
+    let b = o.facade.point(
+        r,
+        o.offset + half,
+        o.sill + o.height + DOOR_FRAME_WIDTH,
+        r.wall_thickness + DOOR_JAMB_CLEARANCE,
+    );
+    BoxCollider {
+        min: std::array::from_fn(|i| a[i].min(b[i])),
+        max: std::array::from_fn(|i| a[i].max(b[i])),
+    }
+}
+
 pub(crate) fn frame(b: &mut Builder, r: &BuildingRecipe, o: &crate::OpeningRecipe, mullions: bool) {
     let f = o.facade;
     let a = o.offset - o.width * 0.5;
@@ -688,10 +699,11 @@ pub(crate) fn frame(b: &mut Builder, r: &BuildingRecipe, o: &crate::OpeningRecip
     } else {
         z - 0.05
     };
+    let width = DOOR_FRAME_WIDTH;
     let mut bars = vec![
-        (a - 0.07, a, bottom, top + 0.07),
-        (c, c + 0.07, bottom, top + 0.07),
-        (a, c, top, top + 0.07),
+        (a - width, a, bottom, top + width),
+        (c, c + width, bottom, top + width),
+        (a, c, top, top + width),
     ];
     if o.kind == OpeningKind::Window {
         bars.push((a, c, z - 0.07, z));
@@ -712,17 +724,12 @@ pub(crate) fn frame(b: &mut Builder, r: &BuildingRecipe, o: &crate::OpeningRecip
         b.cube(MaterialSlot::Trim, min, max);
     }
 }
-fn partition(
-    b: &mut Builder,
-    r: &BuildingRecipe,
-    p: &crate::PartitionRecipe,
-    colliders: &mut Vec<BoxCollider>,
-) {
+pub(crate) fn partition_bounds(r: &BuildingRecipe, p: &crate::PartitionRecipe) -> BoxCollider {
     let half = match p.axis {
         PartitionAxis::X => r.width * 0.5 - r.wall_thickness,
         PartitionAxis::Y => r.depth * 0.5 - r.wall_thickness,
     };
-    let bounds = match p.axis {
+    match p.axis {
         PartitionAxis::X => BoxCollider {
             min: [-half, p.offset - r.wall_thickness * 0.5, 0.],
             max: [half, p.offset + r.wall_thickness * 0.5, ceiling_top(r)],
@@ -731,7 +738,16 @@ fn partition(
             min: [p.offset - r.wall_thickness * 0.5, -half, 0.],
             max: [p.offset + r.wall_thickness * 0.5, half, ceiling_top(r)],
         },
-    };
+    }
+}
+
+fn partition(
+    b: &mut Builder,
+    r: &BuildingRecipe,
+    p: &crate::PartitionRecipe,
+    colliders: &mut Vec<BoxCollider>,
+) {
+    let bounds = partition_bounds(r, p);
     let door = Some(interior_wall::Doorway {
         centre: p.door_offset,
         width: p.door_width,
@@ -808,7 +824,7 @@ fn gable(b: &mut Builder, r: &BuildingRecipe, f: Facade) {
                 );
             }
         }
-        RoofKind::Gable => {}
+        RoofKind::Gable | RoofKind::Hip => {}
     }
 }
 pub(crate) fn roof(b: &mut Builder, r: &BuildingRecipe, detailed: bool, course_pitch: f32) {
@@ -850,6 +866,8 @@ pub(crate) fn roof(b: &mut Builder, r: &BuildingRecipe, detailed: bool, course_p
             h - rise * r.roof.overhang / r.width,
             h + rise + rise * r.roof.overhang / r.width,
         )],
+        // The Palladian frieze and hip use the height of the whole building.
+        RoofKind::Hip => return,
     };
     for (x0, x1, z0, z1) in spans {
         let section = RoofSection {

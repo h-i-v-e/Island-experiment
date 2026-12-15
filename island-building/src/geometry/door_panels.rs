@@ -234,15 +234,18 @@ pub(super) fn near(width: f32, height: f32, thickness: f32) -> BuildingMesh {
     builder.finish().parts.remove(0).mesh
 }
 
-pub(crate) fn proxy(builder: &mut Builder, recipe: &BuildingRecipe, opening: &OpeningRecipe) {
-    let layout = Layout::new(opening.width, opening.height);
+pub(crate) fn proxy(
+    builder: &mut Builder,
+    recipe: &BuildingRecipe,
+    opening: &OpeningRecipe,
+    start: f32,
+    width: f32,
+) {
+    let layout = Layout::new(width, opening.height);
     let map = |[x, y, z]: [f32; 3]| {
-        opening.facade.point(
-            recipe,
-            opening.offset - opening.width * 0.5 + x,
-            opening.sill + z,
-            0.015 + y,
-        )
+        opening
+            .facade
+            .point(recipe, start + x, opening.sill + z, 0.015 + y)
     };
     for (rect, horizontal) in layout.frames {
         surface_quad(

@@ -1,9 +1,13 @@
 //! An arched opening cut directly into each original render LOD. Only triangles
 //! crossing the entrance are split; the connecting lip is built from those exact
 //! cut edges, so it follows that LOD without copying the roof over the passage.
-use super::{CaveOptions, passage, stitch};
+use super::{CaveOptions, field, passage, stitch};
 use crate::{ISLAND_WORLD_METRES, Mesh, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+
+mod lip;
+mod profile;
+pub use profile::PortalProfile;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Portal {
@@ -11,7 +15,8 @@ pub struct Portal {
     pub inward: Vec2,
     pub length: f32,
     pub floor_clearance: f32,
-    pub exterior: bool,
+    #[serde(alias = "exterior")]
+    pub profile: PortalProfile,
     pub section: Vec<Vec2>,
 }
 #[derive(Clone, Copy)]
@@ -60,7 +65,7 @@ impl Portal {
             inward,
             length: o.transition_length + 2.0,
             floor_clearance: o.approach_step + 2.0 * o.approach_slope.to_radians().tan() + 0.1,
-            exterior: true,
+            profile: PortalProfile::Weathered,
             section: passage::section(o.entrance_width, o.entrance_height),
         }
     }
@@ -89,17 +94,29 @@ impl Portal {
             .iter()
             .map(|q| (self.throat() + self.right() * q.x + Vec3::Z * q.y) / ISLAND_WORLD_METRES)
     }
+    fn at_throat(&self, vertex: Vec3) -> bool {
+        (vertex * ISLAND_WORLD_METRES - self.throat())
+            .truncate()
+            .dot(self.inward)
+            .abs()
+            < 0.002
+    }
+
     pub(crate) fn throat_anchors<'a>(
         &'a self,
         collar: &'a [Vec3],
     ) -> impl Iterator<Item = Vec3> + 'a {
-        self.throat_ring().chain(collar.iter().copied().filter(|p| {
-            (*p * ISLAND_WORLD_METRES - self.throat())
-                .truncate()
-                .dot(self.inward)
-                .abs()
-                < 0.002
-        }))
+        self.throat_ring()
+            .chain(collar.iter().copied().filter(|&p| self.at_throat(p)))
+    }
+
+    pub(super) fn stitch_throat(&self, mesh: &mut Mesh, adjoining: &[Vec3]) {
+        let (min, max) = self.throat_bounds();
+        // A rotated ring's bounding box also contains interior walls. Only the
+        // shared ring needs welding when matching the two finished meshes.
+        stitch::repair_where(mesh, min, max, self.throat_anchors(adjoining), |p| {
+            self.at_throat(p)
+        });
     }
     pub(crate) fn throat_bounds(&self) -> (Vec3, Vec3) {
         self.throat_ring()
@@ -123,9 +140,10 @@ impl Portal {
                 offset: (-along).dot(self.throat()),
             },
         ];
+        let flare = self.profile.flare(self.origin);
         for i in 0..self.section.len() {
-            let a = Self::mouth_section(self.section[i]);
-            let b = Self::mouth_section(self.section[(i + 1) % self.section.len()]);
+            let a = flare.outward(self.section[i]);
+            let b = flare.outward(self.section[(i + 1) % self.section.len()]);
             let edge = b - a;
             let n = Vec2::new(-edge.y, edge.x).normalize();
             let normal = self.right() * n.x + Vec3::Z * n.y;
@@ -156,12 +174,13 @@ impl Portal {
         if !(0.0..=self.length).contains(&along) {
             return false;
         }
+        let flare = self.profile.flare(self.origin);
         self.section
             .iter()
             .zip(self.section.iter().cycle().skip(1))
             .all(|(&a, &b)| {
-                let a = Self::mouth_section(a);
-                let b = Self::mouth_section(b);
+                let a = flare.outward(a);
+                let b = flare.outward(b);
                 let edge = b - a;
                 let normal = Vec2::new(-edge.y, edge.x).normalize();
                 let plane_normal = self.right() * normal.x + Vec3::Z * normal.y;
@@ -176,16 +195,20 @@ impl Portal {
     pub(crate) fn bounds(&self) -> (Vec3, Vec3) {
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
+        let flare = self.profile.flare(self.origin);
         for origin in [self.origin, self.throat()] {
             for q in &self.section {
-                let q = Self::mouth_section(*q);
+                let q = flare.outward(*q);
                 let p = origin + self.right() * q.x + Vec3::Z * q.y;
                 min = min.min(p);
                 max = max.max(p);
             }
         }
         min.z -= self.floor_clearance;
-        (min, max)
+        // Leaning jambs continue below floor level through the approach cut.
+        let allowance =
+            self.right().abs() * (flare.lean.abs() * self.floor_clearance / flare.height);
+        (min - allowance, max + allowance)
     }
     fn triangle(mesh: &Mesh, indices: &[u32]) -> [Vertex; 3] {
         [indices[0], indices[1], indices[2]].map(|i| {
@@ -343,7 +366,7 @@ impl Portal {
             output.push(Edge {
                 a,
                 b,
-                floor: (side == 0 && (self.exterior || (a.n.z > 0.5 && b.n.z > 0.5)))
+                floor: (side == 0 && (self.is_exterior() || (a.n.z > 0.5 && b.n.z > 0.5)))
                     || planes[side].normal.z > 0.999,
             });
         }
@@ -387,7 +410,7 @@ impl Portal {
         // Classify shared corners from position as well, so a tile containing
         // only the wall strip agrees with the neighbouring tile's floor strip.
         let floor = floor
-            || ((self.exterior || source.n.z > 0.5)
+            || ((self.is_exterior() || source.n.z > 0.5)
                 && (source.p - self.origin).truncate().dot(self.inward).abs() < 0.002)
             || source.p.z <= self.origin.z - self.floor_clearance + 0.002;
         let p = self.project_to_throat(source.p, floor);
@@ -397,21 +420,18 @@ impl Portal {
             uv: p.truncate() / ISLAND_WORLD_METRES,
         }
     }
-    fn mouth_section(q: Vec2) -> Vec2 {
-        q * Vec2::new(1.18, 1.30)
+    fn is_exterior(&self) -> bool {
+        self.profile != PortalProfile::Interior
     }
 
     fn project_to_throat(&self, point: Vec3, floor: bool) -> Vec3 {
         let delta = point - self.origin;
-        let mut section_point = Vec2::new(
-            delta.dot(self.right()) / 1.18,
-            if floor {
-                0.0
-            } else {
-                (delta.z / 1.30).max(0.0)
-            },
-        );
-        if !self.exterior && !floor {
+        let mut section_point = self
+            .profile
+            .flare(self.origin)
+            .inward(Vec2::new(delta.dot(self.right()), delta.z));
+        section_point.y = if floor { 0.0 } else { section_point.y.max(0.0) };
+        if !self.is_exterior() && !floor {
             // An indoor doorway can also cut the parent's ceiling at the front
             // plane. Its boundary must land on the child's arch, never float
             // inside the cross-section and leave an open seam.
@@ -452,57 +472,12 @@ impl Portal {
         }
     }
 
-    /// A cubic transition starts tangent to the original terrain and finishes
-    /// along the passage. Its end positions are exact on both shared boundaries.
-    fn lip_vertex(&self, source: Vertex, target: Vertex, t: f32) -> Vertex {
-        if t <= 0.0 {
-            return source;
-        }
-        if t >= 1.0 {
-            return target;
-        }
-        let end = target.p;
-        let delta = end - source.p;
-        let tangent = delta - source.n * delta.dot(source.n);
-        let control_a = tangent * 0.65;
-        // Keep the second exterior control point near the cliff. Advancing it
-        // most of the tunnel depth immediately after a short vertical handle
-        // made the crown bend through almost 90 degrees in just centimetres.
-        // The longer final handle lets the lip round first, then enter the tunnel.
-        let end_handle = if self.exterior { 0.95 } else { 0.4 };
-        let control_b =
-            delta - self.inward.extend(0.0) * delta.dot(self.inward.extend(0.0)) * end_handle;
-        let u = 1.0 - t;
-        let p = source.p
-            + control_a * (3.0 * u * u * t)
-            + control_b * (3.0 * u * t * t)
-            + delta * t.powi(3);
-        let blended_normal = source.n.lerp(target.n, t * t * (3.0 - 2.0 * t));
-        let normal = if self.exterior {
-            // Lighting must follow the cubic's bend. Merely blending endpoint
-            // normals leaves them pointing into the curved surface near the rim,
-            // producing a sharp shadow terminator despite the rounded geometry.
-            let along = (control_a * (3.0 * u * u)
-                + (control_b - control_a) * (6.0 * u * t)
-                + (delta - control_b) * (3.0 * t * t))
-                .normalize_or_zero();
-            (blended_normal - along * blended_normal.dot(along)).normalize_or_zero()
-        } else {
-            blended_normal.normalize_or_zero()
-        };
-        Vertex {
-            p,
-            n: normal,
-            uv: p.truncate() / ISLAND_WORLD_METRES,
-        }
-    }
-
     fn interior_arch_steps(
         &self,
         targets: [Vertex; 2],
         across: usize,
     ) -> Option<Vec<(f32, Vertex)>> {
-        if self.exterior
+        if self.is_exterior()
             || targets
                 .iter()
                 .all(|v| (v.p.z - self.throat().z).abs() < 0.001)
@@ -593,7 +568,7 @@ impl Portal {
     fn append_curved_edge(&self, output: &mut Mesh, [a, b]: [Vertex; 2], targets: [Vertex; 2]) {
         // Subdivide across as well as along the lip so a large source triangle
         // cannot leave a visibly faceted arch. No intermediate mesh is needed.
-        let rings = if self.exterior { 24 } else { 12 };
+        let rings = if self.is_exterior() { 24 } else { 12 };
         let across = (a.p.distance(b.p) / 0.5).ceil().max(1.0) as usize;
         // A ceiling cut may span several arch faces. Include every arch corner
         // so the lip cannot take a chord across the child's curved boundary.
@@ -612,15 +587,12 @@ impl Portal {
             let end = a.lerp(b, pair[1].0);
             let target_a = pair[0].1;
             let target_b = pair[1].1;
+            let left = self.lip_curve(start, target_a);
+            let right = self.lip_curve(end, target_b);
             for j in 0..rings {
                 let t0 = j as f32 / rings as f32;
                 let t1 = (j + 1) as f32 / rings as f32;
-                let corners = [
-                    self.lip_vertex(start, target_a, t0),
-                    self.lip_vertex(end, target_b, t0),
-                    self.lip_vertex(end, target_b, t1),
-                    self.lip_vertex(start, target_a, t1),
-                ];
+                let corners = [left(t0), right(t0), right(t1), left(t1)];
                 for triangle in [
                     [corners[0], corners[1], corners[2]],
                     [corners[0], corners[2], corners[3]],
@@ -723,19 +695,18 @@ mod tests {
             uv: Vec2::ZERO,
         };
         let target = portal.target(source, false);
-        assert_eq!(portal.lip_vertex(source, target, 0.0).n, source.n);
-        assert_eq!(portal.lip_vertex(source, target, 1.0).n, target.n);
-        assert_eq!(portal.lip_vertex(source, target, 0.0).p, source.p);
-        assert_eq!(portal.lip_vertex(source, target, 1.0).p, target.p);
+        let sample = portal.lip_curve(source, target);
+        assert_eq!(sample(0.0).n, source.n);
+        assert_eq!(sample(1.0).n, target.n);
+        assert_eq!(sample(0.0).p, source.p);
+        assert_eq!(sample(1.0).p, target.p);
         assert!(
-            portal.lip_vertex(source, target, 0.05).n.dot(source.n) > 0.97,
+            sample(0.05).n.dot(source.n) > 0.97,
             "The crown must roll away from the cliff gradually."
         );
         for t in [0.02, 0.05, 0.1, 0.25, 0.5, 0.75, 0.95] {
-            let point = portal.lip_vertex(source, target, t);
-            let tangent = (portal.lip_vertex(source, target, t + 0.001).p
-                - portal.lip_vertex(source, target, t - 0.001).p)
-                .normalize();
+            let point = sample(t);
+            let tangent = (sample(t + 0.001).p - sample(t - 0.001).p).normalize();
             assert!(
                 point.n.dot(tangent).abs() < 0.001,
                 "normal cuts across bevel at {t}"
@@ -758,30 +729,47 @@ mod tests {
             n: -Vec3::X,
             uv: Vec2::ZERO,
         };
-        let start = portal.lip_vertex(source, portal.target(source, false), 0.0);
-        let end = portal.lip_vertex(source, portal.target(source, false), 1.0);
+        let sample = portal.lip_curve(source, portal.target(source, false));
+        let start = sample(0.0);
+        let end = sample(1.0);
         assert_eq!(start.p, source.p);
         assert_eq!(start.n, source.n);
         assert!((end.p - portal.project_to_throat(source.p, false)).length() < 0.0001);
-        let start_tangent = (portal
-            .lip_vertex(source, portal.target(source, false), 0.001)
-            .p
-            - start.p)
-            .normalize();
-        let end_tangent = (end.p
-            - portal
-                .lip_vertex(source, portal.target(source, false), 0.999)
-                .p)
-            .normalize();
+        let start_tangent = (sample(0.001).p - start.p).normalize();
+        let end_tangent = (end.p - sample(0.999).p).normalize();
         assert!(start_tangent.dot(source.n).abs() < 0.1);
         assert!(end_tangent.dot(Vec3::X) > 0.999);
         for i in 0..=100 {
-            let v = portal.lip_vertex(source, portal.target(source, false), i as f32 / 100.0);
+            let v = sample(i as f32 / 100.0);
             assert!(v.p.is_finite() && v.n.is_finite());
             assert!((v.n.length() - 1.0).abs() < 0.0001);
             assert!(v.p.y >= end.p.y - 0.0001 && v.p.y <= start.p.y + 0.0001);
         }
     }
+    #[test]
+    fn weathered_sill_stays_level_across_the_floor_and_jamb() {
+        let portal = Portal::new(Vec3::ZERO, Vec2::X, &CaveOptions::default());
+        let source = Vertex {
+            p: Vec3::new(0.0, 3.0, 0.0),
+            n: (Vec3::Z - Vec3::X).normalize(),
+            uv: Vec2::ZERO,
+        };
+        let target = portal.target(source, true);
+        let floor = portal.lip_curve(source, target);
+        let jamb = portal.lip_curve(
+            source,
+            Vertex {
+                n: -portal.right(),
+                ..target
+            },
+        );
+        for i in 0..=24 {
+            let t = i as f32 / 24.0;
+            assert_eq!(floor(t).p.z, 0.0);
+            assert_eq!(floor(t).p, jamb(t).p);
+        }
+    }
+
     #[test]
     fn floor_and_wall_share_every_edge_of_the_rounded_corner() {
         let portal = Portal::new(Vec3::ZERO, Vec2::X, &CaveOptions::default());
@@ -812,11 +800,10 @@ mod tests {
             portal.target(source, false).p,
             "tile-local floor classification split the shared corner"
         );
+        let sample = portal.lip_curve(source, target);
         for ring in 0..24 {
-            let a = portal.lip_vertex(source, target, ring as f32 / 24.0).p;
-            let b = portal
-                .lip_vertex(source, target, (ring + 1) as f32 / 24.0)
-                .p;
+            let a = sample(ring as f32 / 24.0).p;
+            let b = sample((ring + 1) as f32 / 24.0).p;
             let mut uses = [0, 0];
             for triangle in mesh.triangles.chunks_exact(3) {
                 for i in 0..3 {

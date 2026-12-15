@@ -37,8 +37,6 @@ half _GrassBladeWidth;
 fixed4 _GrassColorA;
 fixed4 _GrassColorB;
 float _GrassColorNoiseWorldSize;
-float3 _GrassLightDirection;
-fixed4 _GrassLightColor;
 fixed4 _GrassAmbientColor;
 float4x4 _IslandWorldToLocal;
 
@@ -158,16 +156,12 @@ fixed4 GrassFragment(GrassVertexOutput input) : SV_Target
     half3 lightingNormal = normalize(
         lerp(normal, half3(0.0h, 1.0h, 0.0h), 0.35h)
             + input.windLighting * MotuWindNormalStrength());
-    half3 lightDirection = normalize(_GrassLightDirection);
-    half diffuse = saturate(dot(lightingNormal, lightDirection));
-    UNITY_LIGHT_ATTENUATION(
-        shadowAttenuation,
-        input,
-        input.worldPosition);
+    Light mainLight = GetMainLight(TransformWorldToShadowCoord(input.worldPosition),
+        input.worldPosition, half4(1, 1, 1, 1));
+    half diffuse = saturate(dot(lightingNormal, mainLight.direction));
     MotuCloudLighting cloud = MotuCloudSurfaceLighting(input.worldPosition);
-    half3 direct = _GrassLightColor.rgb
-        * diffuse
-        * shadowAttenuation
+    half3 direct = mainLight.color * diffuse
+        * mainLight.distanceAttenuation * mainLight.shadowAttenuation
         * cloud.directTransmittance;
     direct += MotuAdditionalLighting(input.worldPosition, lightingNormal);
     half3 ambient = _GrassAmbientColor.rgb * cloud.ambientTransmittance;

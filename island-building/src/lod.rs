@@ -38,31 +38,54 @@ fn middle_body(builder: &mut Builder, recipe: &BuildingRecipe, roof: bool) {
     }
     for o in &recipe.openings {
         geometry::frame(builder, recipe, o, o.kind == crate::OpeningKind::Window);
-        if o.kind == crate::OpeningKind::Door && o.door_style == crate::DoorStyle::FrameAndPanel {
-            geometry::door_panels::proxy(builder, recipe, o);
-            continue;
-        }
-        let facade = o.facade;
-        let a = o.offset - o.width * 0.5;
-        let slot = if o.kind == crate::OpeningKind::Window {
-            MaterialSlot::WindowProxy
+        if o.kind == crate::OpeningKind::Door {
+            for span in geometry::entrance::layout(recipe, o).spans() {
+                let gap = if span.width < o.width {
+                    geometry::DOOR_EDGE_CLEARANCE
+                } else {
+                    0.
+                };
+                let start = o.offset - o.width * 0.5 + span.start + gap;
+                let width = span.width - 2. * gap;
+                if o.door_style == crate::DoorStyle::FrameAndPanel {
+                    geometry::door_panels::proxy(builder, recipe, o, start, width);
+                } else {
+                    opening_face(builder, recipe, o, MaterialSlot::Door, start, width);
+                }
+            }
         } else {
-            MaterialSlot::Door
-        };
-        builder.face(
-            slot,
-            [
-                facade.point(recipe, a, o.sill, 0.015),
-                facade.point(recipe, a + o.width, o.sill, 0.015),
-                facade.point(recipe, a + o.width, o.sill + o.height, 0.015),
-                facade.point(recipe, a, o.sill + o.height, 0.015),
-            ],
-        );
+            opening_face(
+                builder,
+                recipe,
+                o,
+                MaterialSlot::WindowProxy,
+                o.offset - o.width * 0.5,
+                o.width,
+            );
+        }
     }
     if roof {
         geometry::roof(builder, recipe, false, 0.25);
     }
     geometry::timber_frame::generate(builder, recipe, false);
+}
+
+fn opening_face(
+    builder: &mut Builder,
+    recipe: &BuildingRecipe,
+    opening: &crate::OpeningRecipe,
+    slot: MaterialSlot,
+    start: f32,
+    width: f32,
+) {
+    let end = start + width;
+    let sill = opening.sill;
+    let top = sill + opening.height;
+    builder.face(
+        slot,
+        [[start, sill], [end, sill], [end, top], [start, top]]
+            .map(|[x, z]| opening.facade.point(recipe, x, z, 0.015)),
+    );
 }
 
 /// Optional chimneys add two atlas rows; legacy recipes retain the original layout.
@@ -194,6 +217,7 @@ fn distant_roof(builder: &mut Builder, recipe: &BuildingRecipe) {
             h - rise * recipe.roof.overhang / recipe.width,
             h + rise + rise * recipe.roof.overhang / recipe.width,
         )],
+        RoofKind::Hip => return geometry::roof(builder, recipe, false, 0.25),
     };
     for (i, (x0, x1, z0, z1)) in spans.into_iter().enumerate() {
         let chart = 4 + i;

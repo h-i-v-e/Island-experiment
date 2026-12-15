@@ -21,6 +21,8 @@ namespace Motu.Tests
             {
                 first = Generate(0);
                 second = Generate(1);
+                Assert.That(CaveNative.GetCaveCount(first), Is.Zero);
+                Assert.That(CaveNative.GetCaveCount(second), Is.Zero);
                 for (var lod = 0; lod <= 3; lod++)
                 {
                     var a = CopyMesh(first, lod);
@@ -58,7 +60,7 @@ namespace Motu.Tests
             };
             var profile = new IslandGenerationProfile(generation, new IslandRiverSettings(),
                 new IslandForestSettings(), new IslandReedSettings(), new IslandFernSettings(),
-                new IslandRenderingSettings(), new IslandDebugSettings(), new IslandCaveSettings { Enabled = false });
+                new IslandRenderingSettings(), new IslandDebugSettings(), new IslandCaveSettings { Enabled = true });
             var request = new IslandGenerationRequest(42, new Vector2Int(section, 0), profile, default);
             var handle = IslandPreparationPipeline.LoadOrGenerateNative(request.RandomSeed, request.Options,
                 request.ForestOptions, request.ReedOptions, request.FernOptions, null, 0,

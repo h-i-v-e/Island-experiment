@@ -8,8 +8,16 @@ pub(super) fn sample(
     opening: &OpeningRecipe,
     point: [f32; 2],
 ) -> Sample {
+    let span = crate::geometry::entrance::layout(recipe, opening).at(point[0]);
+    let point = [point[0] - span.start, point[1]];
+    if span.width < opening.width
+        && (point[0] < crate::geometry::DOOR_EDGE_CLEARANCE
+            || span.width - point[0] < crate::geometry::DOOR_EDGE_CLEARANCE)
+    {
+        return plain(recipe.materials.door.map(|v| v * 0.25), -0.02, 220);
+    }
     let panels = (opening.door_style == DoorStyle::FrameAndPanel)
-        .then(|| crate::geometry::door_panels::sample(opening.width, opening.height, point));
+        .then(|| crate::geometry::door_panels::sample(span.width, opening.height, point));
     let uv = panels.as_ref().map_or(point, |p| p.uv);
     let mut surface = if recipe.materials.door_recipe.is_some() {
         texture(
@@ -21,7 +29,7 @@ pub(super) fn sample(
         )
     } else {
         let groove =
-            panels.is_none() && ((point[0] - opening.width * 0.5) * 9.).rem_euclid(1.) < 0.045;
+            panels.is_none() && ((point[0] - span.width * 0.5) * 9.).rem_euclid(1.) < 0.045;
         plain(
             recipe
                 .materials
@@ -40,8 +48,8 @@ pub(super) fn sample(
         surface.ao =
             (f32::from(surface.ao) * (1. - 0.2 * (panel.recess / 0.013).clamp(0., 1.))) as u8;
     }
-    let knob_x = if opening.hinge == HingeSide::Left {
-        opening.width - 0.078
+    let knob_x = if span.hinge == HingeSide::Left {
+        span.width - 0.078
     } else {
         0.078
     };

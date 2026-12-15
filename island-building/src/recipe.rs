@@ -31,6 +31,9 @@ pub struct BuildingRecipe {
     /// A Gothic church uses a connected cruciform shell instead of rectangular storeys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub church: Option<crate::ChurchRecipe>,
+    /// A classical south portico and stonework on a rectangular building.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palladian: Option<crate::PalladianRecipe>,
     pub roof: RoofRecipe,
     #[serde(default)]
     pub opening_defaults: crate::openings::OpeningDefaults,
@@ -92,6 +95,14 @@ pub enum Facade {
     West,
 }
 impl Facade {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Facade::South => "south",
+            Facade::East => "east",
+            Facade::North => "north",
+            Facade::West => "west",
+        }
+    }
     pub const ALL: [Self; 4] = [Self::South, Self::East, Self::North, Self::West];
     #[must_use]
     pub const fn index(self) -> usize {
@@ -227,6 +238,7 @@ pub struct OpeningRecipe {
 pub enum RoofKind {
     Gable,
     Shed,
+    Hip,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -498,6 +510,7 @@ impl BuildingRecipe {
             foundation: FoundationRecipe::default(),
             walls: WallRecipe::default(),
             church: None,
+            palladian: None,
             roof: RoofRecipe {
                 covering: RoofCovering::StandingSeam,
                 kind: RoofKind::Gable,

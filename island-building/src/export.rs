@@ -508,6 +508,7 @@ fn material_name(slot: MaterialSlot) -> &'static str {
         MaterialSlot::Foundation => "foundation",
         MaterialSlot::Stairs => "stairs",
         MaterialSlot::StoneSlab => "stone_slab",
+        MaterialSlot::Marble => "marble",
         MaterialSlot::StairTreads => "stair_treads",
         MaterialSlot::Ceiling => "ceiling",
         MaterialSlot::Interior => "interior",
@@ -547,7 +548,8 @@ fn material_library(prototype: &BuildingPrototype) -> String {
     ]
     .into_iter()
     .chain(
-        std::iter::once(MaterialSlot::ThatchEnd)
+        [MaterialSlot::Marble, MaterialSlot::ThatchEnd]
+            .into_iter()
             .chain(MaterialSlot::THATCH_SHELLS)
             .filter(|slot| {
                 prototype
@@ -568,6 +570,8 @@ fn material_library(prototype: &BuildingPrototype) -> String {
         let color = if textured { [1.; 3] } else { color };
         let (roughness, metallic) = if slot == MaterialSlot::Hardware {
             (0.24, 0.9)
+        } else if slot == MaterialSlot::Marble {
+            (0.28, 0.)
         } else {
             (0.7, 0.)
         };

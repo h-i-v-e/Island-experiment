@@ -10,6 +10,7 @@ use motu::procedural_textures::{
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, path::Path};
 
+mod marble;
 mod thatch_ends;
 
 pub(crate) fn generate(
@@ -77,11 +78,16 @@ pub(crate) fn generate(
         MaterialSlot::Timber => {
             r.walls.style == WallStyle::WattleAndDaub || r.storeys > 1 || path.is_some()
         }
-        MaterialSlot::Chimney | MaterialSlot::StoneSlab => r.chimney.is_some() || path.is_some(),
+        MaterialSlot::Chimney | MaterialSlot::StoneSlab => {
+            r.chimney.is_some() || (r.palladian.is_some() && r.storeys > 1) || path.is_some()
+        }
         _ => true,
     })
     .map(|(slot, colour, path)| material(r, base, slot, colour, path))
     .collect::<Result<_, _>>()?;
+    if r.palladian.is_some() && r.storeys > 1 {
+        materials.push(marble::texture(r.atlas_size, r.seed));
+    }
     if r.roof.covering == RoofCovering::Thatch {
         let roof = materials
             .iter()
@@ -124,6 +130,7 @@ pub(crate) fn material(
         {
             Some("plaster_colour")
         }
+        MaterialSlot::Ceiling if r.palladian.is_some() => None,
         MaterialSlot::Timber | MaterialSlot::Floor | MaterialSlot::Ceiling => Some("wood_colour"),
         MaterialSlot::Chimney | MaterialSlot::Foundation | MaterialSlot::StoneSlab => {
             Some("stone_colour")
@@ -289,6 +296,15 @@ fn default_material(
         MaterialSlot::Timber => {
             include_bytes!("../../island-rs/texture-recipes/wooden-planks.json")
         }
+        MaterialSlot::Ceiling if recipe.palladian.is_some() => {
+            let mut plaster = builtin(recipe.seed, colour, slot);
+            plaster.name = "Plain plaster".into();
+            if let MaterialModel::LayeredNoise { amplitude, .. } = &mut plaster.material {
+                *amplitude = 0.;
+            }
+            plaster.albedo.variation = 0.;
+            return Ok(plaster);
+        }
         MaterialSlot::Floor | MaterialSlot::Ceiling => {
             include_bytes!("../../island-rs/texture-recipes/wooden-floorboards.json")
         }
@@ -393,6 +409,12 @@ pub(crate) fn prototype_hash(
     if recipe.church.is_some() {
         hash.update(b":church-pews1:belfry2");
     }
+    if recipe.palladian.is_some() {
+        hash.update(b":paired-entrance1:continuous-frieze1:aligned-bays1:interior-mouldings3");
+    }
+    if recipe.palladian.is_some() && recipe.storeys > 1 {
+        hash.update(b":grand-marble-stairs2:gallery-rooms4:shared-hearths3");
+    }
     hash.update(
         serde_json::to_vec(&portable).map_err(|e| BuildingError::new("hash", e.to_string()))?,
     );
@@ -427,6 +449,7 @@ pub fn colour(recipe: &BuildingRecipe, slot: MaterialSlot) -> [f32; 4] {
             }
         }
         MaterialSlot::StoneSlab => m.stone_slab,
+        MaterialSlot::Marble => [0.83, 0.81, 0.76],
         MaterialSlot::Ceiling => m.ceiling,
         MaterialSlot::Interior => m.interior,
         MaterialSlot::Trim => m.trim,

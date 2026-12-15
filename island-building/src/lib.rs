@@ -23,6 +23,8 @@ pub mod model;
 mod native;
 pub mod openings;
 pub use openings::{OpeningDefaults, OpeningDimensions, OpeningGeneration, OpeningOverride};
+mod palladian;
+pub use palladian::PalladianRecipe;
 pub mod recipe;
 pub mod stairs;
 pub mod terrain_support;
@@ -65,32 +67,67 @@ pub fn generate_with_base(
     generate_standard(resolved, base)
 }
 
+fn fit_floor_plan(
+    recipe: &mut std::borrow::Cow<'_, BuildingRecipe>,
+    base: &std::path::Path,
+) -> Result<(Option<StaircaseLayout>, palladian::RoomPlan), BuildingError> {
+    let placement = stairs::resolve_placement(recipe.as_ref(), base)?;
+    let hall = if let Some(stairs) = &placement {
+        openings::apply_entrance_offsets(recipe, &stairs.entrance_offsets);
+        stairs::fit_windows(recipe, &stairs.layout);
+        palladian::Hall::fit(recipe, &stairs.layout)?
+    } else {
+        None
+    };
+    validation::validate_structure(recipe.as_ref())?;
+    let rooms = hall
+        .map(|hall| palladian::RoomPlan::new(recipe, hall))
+        .unwrap_or_default();
+    Ok((placement.map(|p| p.layout), rooms))
+}
+
 pub(crate) fn generate_standard(
     mut resolved: std::borrow::Cow<'_, BuildingRecipe>,
     base: &std::path::Path,
 ) -> Result<BuildingPrototype, BuildingError> {
-    let staircase = stairs::resolve_placement(resolved.as_ref(), base)?;
-    if let Some(placement) = &staircase {
-        openings::apply_entrance_offsets(&mut resolved, &placement.entrance_offsets);
-        stairs::fit_windows(&mut resolved, &placement.layout);
+    // Older Palladian recipes stored an independent (usually lower) hip rise.
+    if let Some(style) = resolved.palladian
+        && resolved.roof.rise.to_bits() != style.pediment_rise.to_bits()
+    {
+        resolved.to_mut().roof.rise = style.pediment_rise;
     }
+    // Older Palladian documents stored the original floorboard tint explicitly.
+    if resolved.palladian.is_some()
+        && resolved.materials.ceiling_recipe.is_none()
+        && resolved.materials.ceiling.map(f32::to_bits) == [0.74_f32, 0.69, 0.59].map(f32::to_bits)
+    {
+        resolved.to_mut().materials.ceiling = palladian::PLASTER_WHITE;
+    }
+    let (staircase, rooms) = fit_floor_plan(&mut resolved, base)?;
     let recipe = resolved.as_ref();
-    validation::validate_structure(recipe)?;
-    let staircase = staircase.map(|p| p.layout);
-    let layout = layout::resolve(recipe, staircase);
+    let mut layout = layout::resolve(recipe, staircase);
     let roof_pitch = if recipe.roof.covering == RoofCovering::Slate {
         units::MaterialGrid::load(recipe, base, MaterialSlot::Roof)?.metres[0]
     } else {
         0.25
     };
-    let mut structure = storeys::near(recipe, roof_pitch, layout.staircase.as_ref());
+    let mut structure = storeys::near(recipe, roof_pitch, layout.staircase.as_ref(), &rooms.shafts);
+    layout.room_count += palladian::finish_structure(recipe, &rooms, &mut structure)?;
     validation::validate_door_swings(&structure.doors, &structure.colliders)?;
     let materials = materials::generate(recipe, base)?;
     let mut middle = lod::middle(recipe);
     let mut distant = lod::distant(recipe);
-    for lod in [&mut structure.near, &mut middle, &mut distant] {
+    for (level, lod) in [&mut structure.near, &mut middle, &mut distant]
+        .into_iter()
+        .enumerate()
+    {
+        palladian::augment(recipe, &rooms, lod, level);
         finalize::lod(lod);
     }
+    for shaft in &rooms.shafts {
+        layout.bounds_max[2] = layout.bounds_max[2].max(shaft.max[2]);
+    }
+    layout.shared_chimneys = rooms.chimneys;
     for door in &mut structure.doors {
         finalize::door(door);
     }

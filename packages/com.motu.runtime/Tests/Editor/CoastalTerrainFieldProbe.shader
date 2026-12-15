@@ -12,6 +12,7 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
         _ProbeSoilDeficit ("Probe dry soil", Float) = 0
         _ProbeDryGround ("Probe dry ground materials", Float) = 0
         _ProbeDirtOverride ("Dirt override", Float) = 0
+        _ProbeBeachCoverage ("Beach coverage", Float) = 0
         _ProbeNormalUp ("Surface normal up component", Float) = 1
         _ProbeSlopeArea ("Slope width, depth and normal gradient", Vector) = (0,0,0,0)
         _ProbeEnvironment ("Terrain environment", Vector) = (0,0,0,1)
@@ -56,6 +57,7 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
             float _ProbeDryGround;
             float _ProbeSoilDeficit;
             half _ProbeDirtOverride;
+            half _ProbeBeachCoverage;
             half _ProbeNormalUp;
             float4 frag(v2f_img input) : SV_Target
             {
@@ -65,7 +67,7 @@ Shader "Hidden/Motu/Tests/Coastal Terrain Field"
                 {
                     MotuTerrainCoverage coverage = MotuBuildTerrainCoverage(
                         _ProbeLocalPosition.xyz, _ProbeNormalUp,
-                        half4(_ProbeDirtOverride, 1, 0, 0), _ProbeEnvironment, _ProbeSoilDeficit);
+                        half4(_ProbeDirtOverride, 1, 0, _ProbeBeachCoverage), _ProbeEnvironment, _ProbeSoilDeficit);
                     half4 layers;
                     half2 sandAndStones;
                     MotuTerrainBaseCandidates(coverage, layers, sandAndStones);

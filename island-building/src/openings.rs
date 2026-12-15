@@ -127,6 +127,11 @@ impl OpeningOverride {
     }
 }
 
+/// A generated bay keeps its identity even when a door replaces the ground window.
+pub(crate) fn bay_id(id: &str) -> &str {
+    id.split_once("-storey-").map_or(id, |(bay, _)| bay)
+}
+
 /// Borrow unchanged manual recipes; otherwise own a small authoring snapshot.
 /// The prototype retains this resolved list for collision, LODs and export.
 pub fn resolve(recipe: &BuildingRecipe) -> Result<Cow<'_, BuildingRecipe>, BuildingError> {
@@ -168,11 +173,11 @@ pub fn generated_slots(recipe: &BuildingRecipe) -> Result<Vec<OpeningRecipe>, Bu
     Ok(recipe
         .opening_generation
         .as_ref()
-        .map_or_else(Vec::new, |s| slots(recipe, s)))
+        .map_or_else(Vec::new, |s| slots(recipe, s, true)))
 }
 
 fn generated(recipe: &BuildingRecipe, settings: &OpeningGeneration) -> Vec<OpeningRecipe> {
-    slots(recipe, settings)
+    slots(recipe, settings, false)
         .into_iter()
         .filter(|opening| {
             opening.kind != OpeningKind::Window
@@ -187,11 +192,19 @@ fn generated(recipe: &BuildingRecipe, settings: &OpeningGeneration) -> Vec<Openi
         .collect()
 }
 
-fn slots(recipe: &BuildingRecipe, settings: &OpeningGeneration) -> Vec<OpeningRecipe> {
+fn slots(
+    recipe: &BuildingRecipe,
+    settings: &OpeningGeneration,
+    include_blocked: bool,
+) -> Vec<OpeningRecipe> {
     (0..recipe.storeys)
         .flat_map(|storey| {
             let local = crate::storeys::recipe_for_storey(recipe, storey);
-            floor_slots(&local, settings, storey)
+            let mut floor = floor_slots(&local, settings, storey);
+            if !include_blocked {
+                omit_blocked_bays(&local, settings, &mut floor);
+            }
+            floor
         })
         .collect()
 }
@@ -234,12 +247,7 @@ fn make_opening(
     offset: f32,
     storey: u8,
 ) -> OpeningRecipe {
-    let wall = match facade {
-        Facade::South => "south",
-        Facade::East => "east",
-        Facade::North => "north",
-        Facade::West => "west",
-    };
+    let wall = facade.name();
     let mut id = match kind {
         OpeningKind::Door => format!("auto-door-{wall}"),
         OpeningKind::Window => format!("auto-window-{wall}-{index}"),
@@ -267,6 +275,22 @@ fn make_opening(
     if let Some(overrides) = settings.overrides.iter().find(|o| o.id == opening.id) {
         overrides.apply(&mut opening);
     }
+    if recipe.palladian.is_some() && kind == OpeningKind::Window {
+        // Only horizontal placement is shared. Sashes and suppression remain per floor.
+        let bay = bay_id(&opening.id);
+        for edit in settings
+            .overrides
+            .iter()
+            .filter(|edit| bay_id(&edit.id) == bay)
+        {
+            if let Some(offset) = edit.offset {
+                opening.offset = offset;
+            }
+            if let Some(facade) = edit.facade {
+                opening.facade = facade;
+            }
+        }
+    }
     opening
 }
 
@@ -278,6 +302,12 @@ fn add_windows(
     openings: &mut Vec<OpeningRecipe>,
 ) {
     let bounds = facade_bounds(recipe, settings, facade);
+    if recipe.palladian.is_some() {
+        // Divide the entire façade first. Obstructions suppress individual slots
+        // without changing the positions or IDs of their neighbours.
+        place_windows(recipe, settings, facade, storey, bounds, &mut 0, openings);
+        return;
+    }
     let blocked = obstructions(
         recipe,
         settings,
@@ -302,7 +332,7 @@ fn facade_bounds(
     [-half + margin, half - margin]
 }
 
-fn clear_spans(bounds: [f32; 2], mut blocked: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+pub(crate) fn clear_spans(bounds: [f32; 2], mut blocked: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
     blocked.sort_by(|a, b| a[0].total_cmp(&b[0]));
     let mut result = Vec::new();
     let mut cursor = bounds[0];
@@ -512,6 +542,7 @@ fn regenerate_windows(recipe: &mut BuildingRecipe) {
                 add_windows(&local, settings, facade, storey, &mut floor);
             }
         }
+        omit_blocked_bays(&local, settings, &mut floor);
         result.extend(floor.into_iter().filter(|o| {
             !settings
                 .overrides
@@ -544,9 +575,15 @@ fn obstructions(
                     .any(|v| v.id == o.id && v.disabled)
         })
         .map(|o| {
+            // Fixed Palladian bays only need clearance for the two 7 cm casings.
+            let gap = if recipe.palladian.is_some() && kind == OpeningKind::Window {
+                0.14
+            } else {
+                0.3
+            };
             [
-                o.offset - o.width * 0.5 - 0.3,
-                o.offset + o.width * 0.5 + 0.3,
+                o.offset - o.width * 0.5 - gap,
+                o.offset + o.width * 0.5 + gap,
             ]
         })
         .collect();
@@ -622,6 +659,25 @@ fn place_windows(
         ));
         *index += 1;
     }
+}
+
+fn omit_blocked_bays(
+    recipe: &BuildingRecipe,
+    settings: &OpeningGeneration,
+    floor: &mut Vec<OpeningRecipe>,
+) {
+    if recipe.palladian.is_none() {
+        return;
+    }
+    let blocked = Facade::ALL
+        .map(|facade| obstructions(recipe, settings, facade, OpeningKind::Window, floor, None));
+    floor.retain(|o| {
+        let half = o.width * 0.5;
+        o.kind == OpeningKind::Door
+            || blocked[o.facade.index()]
+                .iter()
+                .all(|&[a, b]| o.offset + half <= a || o.offset - half >= b)
+    });
 }
 
 fn validate_settings(recipe: &BuildingRecipe) -> Result<(), BuildingError> {

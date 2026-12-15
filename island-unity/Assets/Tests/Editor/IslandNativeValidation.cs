@@ -719,8 +719,7 @@ namespace Motu.Editor
                         "_GrassPatchNoise", "_GrassPatchNoiseWorldSize",
                         "_GrassColorA", "_GrassColorB", "_GrassColorNoiseWorldSize",
                         "_GrassPlayerPosition", "_GrassRadius", "_GrassHeight",
-                        "_GrassLightDirection",
-                        "_GrassLightColor", "_GrassAmbientColor",
+                        "_GrassAmbientColor",
                         "_SandPatchNoiseWorldSize", "_RockBoundaryNoiseStrength",
                         "_SnowMacroNoiseMetres",
                     };

@@ -449,7 +449,7 @@ fn clean(mut result: Vec<Point>) -> Vec<Point> {
     result
 }
 
-fn subtract(polygon: Vec<Point>, cut: &[Point]) -> Vec<Vec<Point>> {
+pub(super) fn subtract(polygon: Vec<Point>, cut: &[Point]) -> Vec<Vec<Point>> {
     if polygon.is_empty() {
         return Vec::new();
     }
