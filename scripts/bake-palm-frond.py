@@ -68,7 +68,7 @@ def bake(size, supersample):
 
 def main():
     repo = Path(__file__).resolve().parents[1]
-    default_output = repo / "packages/com.motu.runtime/Runtime/Resources/Motu/PalmFrond.png"
+    default_output = repo / "planet-bevy/assets/forest/PalmFrond.png"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=default_output)
     parser.add_argument("--size", type=int, default=1024)

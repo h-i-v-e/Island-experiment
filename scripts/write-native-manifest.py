@@ -19,6 +19,7 @@ for path in sorted(inputs):
 build = 'cargo build --release --lib --locked --no-default-features --features surface-atlas'
 if strip := os.environ.get('CARGO_PROFILE_RELEASE_STRIP'):
     build = f'CARGO_PROFILE_RELEASE_STRIP={shlex.quote(strip)} {build}'
+bindings = json.loads((ROOT / 'packages/com.motu.bindings/package.json').read_text())
 data = {
     'abi_version': 3, 'target': 'aarch64-apple-darwin', 'library': plugin.name,
     'sha256': hashlib.sha256(plugin.read_bytes()).hexdigest(),
@@ -28,8 +29,6 @@ data = {
     'build': build,
     'features': ['surface-atlas'], 'terrain_surface_atlas_version': 2,
     'supported_player_architecture': 'Apple Silicon', 'render_pipeline': 'Universal',
-    'unity_version': next(line.split(': ', 1)[1] for line in
-                          (ROOT / 'island-unity/ProjectSettings/ProjectVersion.txt').read_text().splitlines()
-                          if line.startswith('m_EditorVersion: '))
+    'unity_version': f"{bindings['unity']}.{bindings['unityRelease']}",
 }
 plugin.with_name('native-artifact.json').write_text(json.dumps(data, indent=2) + '\n')

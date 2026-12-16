@@ -8,8 +8,7 @@ use bevy::{
     prelude::*,
 };
 
-const FROND: &[u8] =
-    include_bytes!("../../../packages/com.motu.runtime/Runtime/Resources/Motu/PalmFrond.png");
+const FROND: &[u8] = include_bytes!("../../assets/forest/PalmFrond.png");
 
 pub(super) fn image() -> Image {
     let mut image = Image::from_buffer(

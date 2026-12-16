@@ -3,7 +3,7 @@
 ## Unity Post-processing Stack v2
 
 The scalable ambient-obscurance algorithm in
-`island-unity/Assets/Shaders/RealTimeAmbientOcclusion.shader` is adapted from
+TerraNullius at `Packages/com.motu.runtime/Runtime/Shaders/RealTimeAmbientOcclusion.shader` is adapted from
 Unity Technologies' Post-processing Stack v2 `ScalableAO` implementation:
 <https://github.com/Unity-Technologies/PostProcessing>.
 

@@ -162,7 +162,7 @@ cargo run --release \
   --manifest-path island-rs/Cargo.toml \
   --bin island-texture-baker -- \
   --recipe island-rs/texture-recipes/cracked-stone.json \
-  --output island-unity/Assets/Generated/Textures/CrackedStone \
+  --output artifacts/Textures/CrackedStone \
   --profile motu_unity_terrain \
   --normal-convention direct-x
 ```

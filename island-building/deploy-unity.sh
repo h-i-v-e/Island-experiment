@@ -3,7 +3,7 @@
 set -eu
 crate_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 repository_dir=$(dirname -- "$crate_dir")
-plugin_dir=${MOTU_PLUGIN_DIR:-"$repository_dir/packages/com.motu.runtime/Runtime/Plugins/macOS"}
+plugin_dir=${MOTU_PLUGIN_DIR:-"$repository_dir/packages/com.motu.bindings/Runtime/Plugins/macOS"}
 task_target_dir=${CARGO_TARGET_DIR:-"$repository_dir/target"}
 case "$task_target_dir" in /*) ;; *) task_target_dir="$PWD/$task_target_dir" ;; esac
 if [ "$(uname -s)" != Darwin ] || [ "$(uname -m)" != arm64 ]; then

@@ -10,3 +10,15 @@
 # Local Python tool caches
 __pycache__/
 *.py[cod]
+
+# Local editor caches and recovery assets left by the retired Unity demo.
+/island-unity/Library/
+/island-unity/Logs/
+/island-unity/Temp/
+/island-unity/UserSettings/
+/island-unity/*.csproj
+/island-unity/*.slnx
+/island-unity/Assets/_Recovery*
+/island-unity/Assets/TutorialInfo*
+/island-unity/Assets/ai.meshy*
+/island-unity/Assets/Textures/Pirate Ship High Poly Waterline [12].png*

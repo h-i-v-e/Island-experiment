@@ -3,6 +3,7 @@
 
 Uses the existing Island native ABI; Planet never needs that library at runtime.
 Run after island-rs/deploy-unity.sh, passing the Island checkout as the argument.
+Optionally pass the TerraNullius checkout as a second argument to record shader hashes.
 """
 import ctypes as c
 import hashlib
@@ -57,7 +58,7 @@ def linear(value):
 def main():
     root = Path(sys.argv[1]).resolve()
     output = Path(__file__).resolve().parents[1] / "assets/terrain"
-    library = root / "packages/com.motu.runtime/Runtime/Plugins/macOS/libmotu.dylib"
+    library = root / "packages/com.motu.bindings/Runtime/Plugins/macOS/libmotu.dylib"
     native = c.CDLL(str(library))
     native.BakeMotuMaterialTextures.argtypes = [c.POINTER(Inputs), c.POINTER(Options), c.POINTER(TextureSet)]
     native.BakeMotuMaterialTextures.restype = c.c_uint8
@@ -92,13 +93,16 @@ def main():
         output.mkdir(parents=True, exist_ok=True)
         for name, data in maps.items():
             (output / f"{name}.png").write_bytes(png(size, size * len(LAYERS), data))
-        source = root / "packages/com.motu.runtime/Runtime/Shaders"
         provenance = {"resolution": size, "normal_convention": "OpenGL", "palette_srgb": palette,
                       "layers": metadata, "native_sha256": hashlib.sha256(library.read_bytes()).hexdigest(),
                       "recipe_sha256": {name: hashlib.sha256((root / "island-rs/texture-recipes" / name).read_bytes()).hexdigest()
-                                        for name in ("Dirt.json", "ForestFloor.json", "cracked-stone.json", "rounded-river-stones.json", "Beach.json", "FallenStones.json")},
-                      "source_sha256": {name: hashlib.sha256((source / name).read_bytes()).hexdigest()
-                                        for name in ("TerrainDetail.shader", "TerrainCoverageCommon.cginc", "TerrainRockCommon.cginc")}}
+                                        for name in ("Dirt.json", "ForestFloor.json", "cracked-stone.json", "rounded-river-stones.json", "Beach.json", "FallenStones.json")}}
+        if len(sys.argv) > 2:
+            source = Path(sys.argv[2]) / "Packages/com.motu.runtime/Runtime/Shaders"
+            provenance["source_sha256"] = {
+                name: hashlib.sha256((source / name).read_bytes()).hexdigest()
+                for name in ("TerrainDetail.shader", "TerrainCoverageCommon.cginc", "TerrainRockCommon.cginc")
+            }
         (output / "source.json").write_text(json.dumps(provenance, indent=2) + "\n")
         print(f"Baked {len(LAYERS)} Unity terrain layers to {output}")
     finally:
