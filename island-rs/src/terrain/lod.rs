@@ -8,6 +8,8 @@ const NORMAL_ATTRIBUTE_WEIGHT: f32 = 0.1;
 const PAVEMENT_ATTRIBUTE_WEIGHT: f32 = 0.1;
 const MAXIMUM_SIMPLIFICATION_ERROR: f32 = 1.0;
 const MAXIMUM_GRADED_LOD_ERROR_METRES: f32 = 2.0;
+const WATER_LOD1_ERROR_METRES: f32 = 0.5;
+const WATER_LOD2_ERROR_METRES: f32 = 0.75;
 
 type LockFeatures<'a> = dyn Fn(&Mesh, &mut [bool]) + 'a;
 
@@ -31,23 +33,47 @@ pub(super) fn regenerate_lods(
 
     refresh_surface_attributes(lod0);
     let index = TriangleIndex::new(lod0);
-    *lod1 = if estuary_locks.is_empty()
-        && lake_shore.is_empty()
-        && water.iter().all(|surface| surface.vertices.is_empty())
-    {
-        simplify_mesh(lod0, lod1_target)
-    } else {
-        simplify_mesh_preserving(
-            lod0,
-            lod1_target,
-            Some(&|mesh, locks| {
-                lock_water_detail(mesh, &index, water, lake_shore, locks);
-                lock_estuary_vertices(mesh, locks, estuary_locks);
-            }),
+    if lake_shore.is_empty() && water.iter().all(|surface| surface.vertices.is_empty()) {
+        *lod1 = simplify_estuary_lod(lod0, lod1_target, estuary_locks);
+        *lod2 = simplify_estuary_lod(lod1, lod2_target, estuary_locks);
+        return index;
+    }
+
+    let mut locks = lod0.perimeter_mask();
+    lock_water_detail(lod0, &index, water, lake_shore, &mut locks);
+    lock_estuary_vertices(lod0, &mut locks, estuary_locks);
+
+    // Each interior vertex in a triangulated surface costs about two triangles.
+    // If the water alone leaves less than the far mesh's budget for dry land,
+    // bound geometric error at both distances instead of collapsing whole hills.
+    let locked_indices = locks
+        .iter()
+        .filter(|&&locked| locked)
+        .count()
+        .saturating_mul(6);
+    let water_over_budget = locked_indices.saturating_add(lod2_target) >= lod1_target;
+    *lod1 = simplify_with_locks(
+        lod0,
+        lod1_target,
+        &mut locks,
+        true,
+        None,
+        water_over_budget.then_some(WATER_LOD1_ERROR_METRES),
+    );
+    *lod2 = if water_over_budget {
+        let mut locks = lod1.perimeter_mask();
+        lock_estuary_vertices(lod1, &mut locks, estuary_locks);
+        simplify_with_locks(
+            lod1,
+            lod2_target,
+            &mut locks,
+            true,
             None,
+            Some(WATER_LOD2_ERROR_METRES),
         )
+    } else {
+        simplify_estuary_lod(lod1, lod2_target, estuary_locks)
     };
-    *lod2 = simplify_estuary_lod(lod1, lod2_target, estuary_locks);
 
     index
 }
@@ -242,17 +268,44 @@ fn simplify_mesh_preserving(
     if let Some(lock_features) = lock_features {
         lock_features(source, &mut vertex_locks);
     }
-    let mut simplified =
-        simplify_mesh_inner(source, target_index_count, false, &vertex_locks, pavement);
-    repair_coastal_simplification(&mut simplified, lock_features.is_some());
+    simplify_with_locks(
+        source,
+        target_index_count,
+        &mut vertex_locks,
+        lock_features.is_some(),
+        pavement,
+        pavement.map(|_| MAXIMUM_GRADED_LOD_ERROR_METRES),
+    )
+}
+
+fn simplify_with_locks(
+    source: &Mesh,
+    target_index_count: usize,
+    vertex_locks: &mut [bool],
+    preserve_features: bool,
+    pavement: Option<&[f32]>,
+    maximum_error_metres: Option<f32>,
+) -> Mesh {
+    let simplify = |planar, locks: &[bool]| {
+        let mut mesh = simplify_mesh_inner(
+            source,
+            target_index_count,
+            planar,
+            locks,
+            pavement,
+            maximum_error_metres,
+        );
+        repair_coastal_simplification(&mut mesh, preserve_features);
+        mesh
+    };
+    let simplified = simplify(false, vertex_locks);
     if projected_triangles_valid(&simplified) {
         return simplified;
     }
     // A valid 3D collapse can invert a height-field triangle in XY. Retry in
     // the support plane with height as a weighted attribute rather than move
     // generated vertices or repair rivers after they have been built.
-    let mut planar = simplify_mesh_inner(source, target_index_count, true, &vertex_locks, pavement);
-    repair_coastal_simplification(&mut planar, lock_features.is_some());
+    let mut planar = simplify(true, vertex_locks);
     if projected_triangles_valid(&planar) {
         return planar;
     }
@@ -261,11 +314,10 @@ fn simplify_mesh_preserving(
         // face. Retain the valid source faces around those rejected vertices
         // before retrying with the same geometric error limit.
         for _ in 0..2 {
-            if !lock_rejected_grade_faces(source, &planar, &mut vertex_locks) {
+            if !lock_rejected_grade_faces(source, &planar, vertex_locks) {
                 break;
             }
-            planar = simplify_mesh_inner(source, target_index_count, true, &vertex_locks, pavement);
-            repair_coastal_simplification(&mut planar, true);
+            planar = simplify(true, vertex_locks);
             if projected_triangles_valid(&planar) {
                 return planar;
             }
@@ -340,6 +392,7 @@ fn simplify_mesh_inner(
     planar: bool,
     vertex_locks: &[bool],
     pavement: Option<&[f32]>,
+    maximum_error_metres: Option<f32>,
 ) -> Mesh {
     let target_index_count = target_index_count
         .min(source.triangles.len())
@@ -374,11 +427,9 @@ fn simplify_mesh_inner(
             attributes.push(pavement[index]);
         }
     }
-    // A dense locked road corridor can fill the target by itself. Limit the
-    // error in island-space units so the rest of the terrain keeps its shape.
-    let (maximum_error, options) = if pavement.is_some() {
+    let (maximum_error, options) = if let Some(metres) = maximum_error_metres {
         (
-            MAXIMUM_GRADED_LOD_ERROR_METRES / super::ISLAND_WORLD_METRES,
+            metres / super::ISLAND_WORLD_METRES,
             SimplifyOptions::Regularize | SimplifyOptions::ErrorAbsolute,
         )
     } else {
@@ -689,6 +740,48 @@ mod tests {
                 let (height, _) =
                     sample_mesh_surface(mesh, &index, 0.5, 0.75 * f32::from(step) / 64.0);
                 assert!(height < 0.0, "estuary closed at step {step}");
+            }
+        }
+    }
+
+    #[test]
+    fn dense_shoreline_locks_leave_room_for_the_surrounding_terrain() {
+        let mut terrain = Mesh::delaunay(&[Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y]);
+        for _ in 0..6 {
+            terrain = terrain.tessellated();
+        }
+        // A 250 m patch with a 20 m hill beside the locked shoreline.
+        let peak = Vec2::new(0.03125, 0.0625);
+        for point in &mut terrain.vertices {
+            *point *= 0.125;
+            let distance = point.truncate().distance(peak);
+            point.z = (0.01 - 0.4 * distance).max(0.0);
+        }
+        let shore: Vec<_> = terrain.vertices.iter().map(|p| p.x == 0.0625).collect();
+        let mut lod1 = Mesh {
+            triangles: vec![0; 24],
+            ..Mesh::default()
+        };
+        let mut lod2 = Mesh {
+            triangles: vec![0; 12],
+            ..Mesh::default()
+        };
+        regenerate_lods(
+            &mut terrain,
+            &mut lod1,
+            &mut lod2,
+            &shore,
+            [&Mesh::default(); 2],
+            &[],
+        );
+        for mesh in [&lod1, &lod2] {
+            let index = TriangleIndex::new(mesh);
+            for step in -6..=6 {
+                let x = peak.x + step as f32 / 512.0;
+                let (height, _) = sample_mesh_surface(mesh, &index, x, peak.y);
+                let expected = 0.01 - 0.4 * (x - peak.x).abs();
+                let error = (height - expected).abs() * crate::ISLAND_WORLD_METRES;
+                assert!(error < 1.0, "hill displaced by {error} m at {x}");
             }
         }
     }

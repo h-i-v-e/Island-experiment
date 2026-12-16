@@ -2434,10 +2434,13 @@ mod sea_proximity_tests {
             changed > 100,
             "a real island must have its offshore shelves lowered"
         );
+        // Check exact positions without scanning the full bed for every LOD vertex.
+        let position = |point: &Vec3| point.to_array().map(f32::to_bits);
+        let bed: HashSet<_> = deepened.terrain.vertices().iter().map(position).collect();
         for lod in &deepened.coarser_lods {
             for vertex in &lod.vertices {
                 assert!(
-                    deepened.terrain.vertices().contains(vertex),
+                    bed.contains(&position(vertex)),
                     "LOD must use the final bed"
                 );
             }
