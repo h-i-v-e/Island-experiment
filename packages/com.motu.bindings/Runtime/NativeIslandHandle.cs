@@ -54,6 +54,61 @@ namespace Motu.Interop
             }
         }
 
+        internal bool TryGetNearestRiverBank(uint divisions, uint tile, UnityEngine.Vector3 origin,
+            out UnityEngine.Vector3 position)
+        {
+            lock (sync)
+            {
+                position = default;
+                return !disposed && RiverBankNative.TryGetNearestRiverBank(
+                    value, divisions, tile, origin, out position) != 0;
+            }
+        }
+
+        internal bool TryGetNearestTimber(uint divisions, uint tile, UnityEngine.Vector3 origin,
+            out UnityEngine.Vector3 position)
+        {
+            lock (sync)
+            {
+                position = default;
+                return !disposed && TimberNative.TryGetNearestTimber(
+                    value, divisions, tile, origin, out position) != 0;
+            }
+        }
+
+        // Preparation may take a full mesh pass. Keep the island alive without
+        // holding the disposal lock while the worker builds its index.
+        public bool PrepareWildlifeCoast()
+        {
+            Lease lease;
+            lock (sync)
+            {
+                if (disposed) return false;
+                references++;
+                lease = new Lease(this, value);
+            }
+            using (lease) return WildlifeCoastNative.PrepareWildlifeCoast(lease.Value);
+        }
+
+        // Outside XY is allowed for seam searches. Only the owning section can
+        // classify sea. A known result without a nearby coast has infinite position.
+        public bool TryGetWildlifeCoast(UnityEngine.Vector3 nativePoint, float radiusMetres,
+            out UnityEngine.Vector3 nearestNative, out UnityEngine.Vector2 inland, out bool isSea)
+        {
+            lock (sync)
+            {
+                nearestNative = UnityEngine.Vector3.positiveInfinity;
+                inland = default;
+                isSea = false;
+                if (disposed || WildlifeCoastNative.TryGetWildlifeCoast(value, nativePoint,
+                    radiusMetres, out var result) == 0) return false;
+                nearestNative = result.Nearest;
+                inland = result.Inland;
+                isSea = result.IsSea != 0;
+                return true;
+            }
+        }
+
         // A worker must hold a lease until all native reads and export copies end.
         // Runtime disposal never waits for that worker on Unity's main thread.
         internal Lease Acquire()

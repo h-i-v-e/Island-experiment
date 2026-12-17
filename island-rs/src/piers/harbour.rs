@@ -32,7 +32,7 @@ const MOUTH_WALL_OFFSET: f32 = CHANNEL_HALF_WIDTH + 6.5;
 // Clear the masonry and leave the hull room to straighten before the first bend.
 const CHANNEL_JOIN_PAST_MOUTH: f32 = 24.;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HarbourPlan {
     pub(crate) layout: PierLayout,
     frame: HarbourFrame,
@@ -42,7 +42,7 @@ pub(crate) struct HarbourPlan {
     exit: HarbourExit,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 enum HarbourExit {
     Straight { natural_water: f32 },
     Channel,
@@ -204,7 +204,7 @@ impl HarbourPlan {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct HarbourFrame {
     origin: Vec2,
     axis: Vec2,

@@ -1,3 +1,7 @@
+#[cfg(feature = "surface-atlas")]
+mod atlas;
+mod prepared;
+
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
@@ -24,6 +28,8 @@ use crate::{
 
 const SNAPSHOT_MAGIC: [u8; 8] = *b"MOTUSNP\0";
 const SNAPSHOT_VERSION: u16 = 24;
+const PREPARED_MAGIC: [u8; 8] = *b"MOTUPRP\0";
+const PREPARED_VERSION: u16 = 1;
 const PRE_WEATHERED_CAVES_VERSION: u16 = 23;
 const PRE_ESTUARY_SNAPSHOT_VERSION: u16 = 22;
 const PRE_DESERT_SNAPSHOT_VERSION: u16 = 21;
@@ -101,24 +107,36 @@ pub(super) fn save(island: &Island, path: &Path) -> io::Result<()> {
             "saved island snapshots must precede harbour, town road and cart-track preparation",
         ));
     }
-    validate_island(island)?;
-    let temporary_path = temporary_path(path);
-    let result = save_to_temporary_file(island, &temporary_path)
-        .and_then(|()| replace_file(&temporary_path, path));
-    if result.is_err() {
-        let _ = fs::remove_file(&temporary_path);
-    }
-    result
+    save_atomic(island, path, None)
 }
 
-fn save_to_temporary_file(island: &Island, path: &Path) -> io::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .read(true)
-        .create_new(true)
-        .open(path)?;
-    file.write_all(&[0_u8; HEADER_LENGTH as usize])?;
+#[derive(Clone, Copy)]
+struct Preparation<'a> {
+    key: &'a [u8; 32],
+    town: &'a [u8],
+}
 
+fn save_atomic(
+    island: &Island,
+    path: &Path,
+    preparation: Option<Preparation<'_>>,
+) -> io::Result<()> {
+    validate_island(island)?;
+    let format = if preparation.is_some() {
+        Format::Prepared
+    } else {
+        Format::Generated
+    };
+    write_atomic(path, format, |encoder| {
+        write_island(island, encoder, preparation)
+    })
+}
+
+fn write_island(
+    island: &Island,
+    encoder: &mut PayloadWriter,
+    preparation: Option<Preparation<'_>>,
+) -> io::Result<()> {
     let snapshot = IslandSnapshotRef {
         caves: &island.caves,
         seed: island.seed,
@@ -141,19 +159,62 @@ fn save_to_temporary_file(island: &Island, path: &Path) -> io::Result<()> {
         forest_options: island.forest_options,
         decorations: island.decorations(),
     };
-    {
-        let mut encoder = zstd::stream::write::Encoder::new(file, ZSTD_COMPRESSION_LEVEL)?;
-        bincode_options()
-            .serialize_into(&mut encoder, &snapshot)
-            .map_err(invalid_data)?;
-        bincode_options()
-            .serialize_into(&mut encoder, &island.coastal_strip)
-            .map_err(invalid_data)?;
-        bincode_options()
-            .serialize_into(&mut encoder, &island.estuary_locks)
-            .map_err(invalid_data)?;
-        file = encoder.finish()?;
+    if let Some(prepared) = &preparation {
+        encoder.write_all(prepared.key)?;
+        encoder.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
+        encoder.write_all(&(prepared.town.len() as u64).to_le_bytes())?;
     }
+    bincode_options()
+        .serialize_into(&mut *encoder, &snapshot)
+        .map_err(invalid_data)?;
+    bincode_options()
+        .serialize_into(&mut *encoder, &island.coastal_strip)
+        .map_err(invalid_data)?;
+    bincode_options()
+        .serialize_into(&mut *encoder, &island.estuary_locks)
+        .map_err(invalid_data)?;
+    if let Some(prepared) = &preparation {
+        prepared::write(island, &mut *encoder)?;
+        encoder.write_all(prepared.town)?;
+    }
+    Ok(())
+}
+
+type PayloadWriter = io::BufWriter<zstd::stream::write::Encoder<'static, File>>;
+
+fn write_atomic(
+    path: &Path,
+    format: Format,
+    write_payload: impl FnOnce(&mut PayloadWriter) -> io::Result<()>,
+) -> io::Result<()> {
+    let temporary_path = temporary_path(path);
+    let file = OpenOptions::new()
+        .write(true)
+        .read(true)
+        .create_new(true)
+        .open(&temporary_path)?;
+    let result = save_to_temporary_file(file, format, write_payload)
+        .and_then(|()| fs::rename(&temporary_path, path));
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary_path);
+    }
+    result
+}
+
+fn save_to_temporary_file(
+    mut file: File,
+    format: Format,
+    write_payload: impl FnOnce(&mut PayloadWriter) -> io::Result<()>,
+) -> io::Result<()> {
+    file.write_all(&[0_u8; HEADER_LENGTH as usize])?;
+    // Batch bincode's small scalar writes before handing them to zstd.
+    let encoder = zstd::stream::write::Encoder::new(file, ZSTD_COMPRESSION_LEVEL)?;
+    let mut encoder = io::BufWriter::with_capacity(128 * 1024, encoder);
+    write_payload(&mut encoder)?;
+    file = encoder
+        .into_inner()
+        .map_err(io::IntoInnerError::into_error)?
+        .finish()?;
     file.flush()?;
 
     let file_length = file.metadata()?.len();
@@ -167,14 +228,19 @@ fn save_to_temporary_file(island: &Island, path: &Path) -> io::Result<()> {
     }
     let checksum = checksum_payload(&mut file, payload_length)?;
     file.seek(SeekFrom::Start(0))?;
-    write_header(&mut file, payload_length, checksum)?;
+    write_header(&mut file, format, payload_length, checksum)?;
     file.flush()?;
     file.sync_all()
 }
 
 pub(super) fn load(path: &Path) -> io::Result<Island> {
+    let (version, mut decoder) = open_payload(path, Format::Generated)?;
+    read_island(&mut decoder, version)
+}
+
+fn open_payload(path: &Path, format: Format) -> io::Result<(u16, io::Take<impl Read>)> {
     let mut file = File::open(path)?;
-    let (version, payload_length) = read_header(&mut file)?;
+    let (version, payload_length) = read_header(&mut file, format)?;
     let actual_length = file.metadata()?.len();
     if actual_length != HEADER_LENGTH + payload_length {
         return Err(invalid_data("snapshot length does not match its header"));
@@ -188,7 +254,12 @@ pub(super) fn load(path: &Path) -> io::Result<Island> {
 
     file.seek(SeekFrom::Start(HEADER_LENGTH))?;
     let compressed = file.take(payload_length);
-    let mut decoder = zstd::stream::read::Decoder::new(compressed)?;
+    let decoder = zstd::stream::read::Decoder::new(compressed)?;
+    let reader = io::BufReader::with_capacity(128 * 1024, decoder);
+    Ok((version, reader.take(MAXIMUM_DECOMPRESSED_BYTES + 1)))
+}
+
+fn read_island(mut decoder: &mut impl Read, version: u16) -> io::Result<Island> {
     let snapshot: IslandSnapshotOwned = bincode_options()
         .with_limit(MAXIMUM_DECOMPRESSED_BYTES)
         .deserialize_from(&mut decoder)
@@ -296,6 +367,8 @@ impl IslandSnapshotOwned {
             forest_stats: self.forest_stats,
             forest_options: self.forest_options,
             decorations: OnceLock::from(self.decorations),
+            river_banks: super::river_banks::RiverBankCache::default(),
+            timber: super::timber::TimberCache::default(),
             #[cfg(feature = "surface-atlas")]
             surface_atlases: super::surface_atlas::SurfaceAtlasCache::default(),
         })
@@ -321,6 +394,12 @@ fn validate_mesh(mesh: &Mesh, label: &str) -> io::Result<()> {
             "{label} mesh attribute lengths do not match its vertex count"
         )));
     }
+    validate_geometry(mesh, label)
+}
+
+// A routing mesh intentionally retains only vertices and connectivity.
+fn validate_geometry(mesh: &Mesh, label: &str) -> io::Result<()> {
+    let vertex_count = mesh.vertices.len();
     if !mesh.triangles.len().is_multiple_of(3)
         || mesh
             .triangles
@@ -340,23 +419,48 @@ fn validate_mesh(mesh: &Mesh, label: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn read_header(file: &mut File) -> io::Result<(u16, u64)> {
+#[derive(Clone, Copy)]
+enum Format {
+    Generated,
+    Prepared,
+    #[cfg(feature = "surface-atlas")]
+    Atlas,
+}
+
+impl Format {
+    fn header(self) -> ([u8; 8], u16) {
+        match self {
+            Self::Generated => (SNAPSHOT_MAGIC, SNAPSHOT_VERSION),
+            Self::Prepared => (PREPARED_MAGIC, PREPARED_VERSION),
+            #[cfg(feature = "surface-atlas")]
+            Self::Atlas => (atlas::MAGIC, atlas::VERSION),
+        }
+    }
+}
+
+fn read_header(file: &mut File, format: Format) -> io::Result<(u16, u64)> {
     let mut magic = [0_u8; 8];
     file.read_exact(&mut magic)?;
-    if magic != SNAPSHOT_MAGIC {
-        return Err(invalid_data("not a Motu generated-island snapshot"));
+    if magic != format.header().0 {
+        return Err(invalid_data("unexpected Motu snapshot format"));
     }
     let version = read_u16(file)?;
-    if !matches!(
-        version,
-        PRE_SHRUB_SNAPSHOT_VERSION
-            | PRE_DESERT_SNAPSHOT_VERSION
-            | PRE_ESTUARY_SNAPSHOT_VERSION
-            | PRE_WEATHERED_CAVES_VERSION
-            | SNAPSHOT_VERSION
-    ) {
+    let supported = match format {
+        Format::Generated => matches!(
+            version,
+            PRE_SHRUB_SNAPSHOT_VERSION
+                | PRE_DESERT_SNAPSHOT_VERSION
+                | PRE_ESTUARY_SNAPSHOT_VERSION
+                | PRE_WEATHERED_CAVES_VERSION
+                | SNAPSHOT_VERSION
+        ),
+        Format::Prepared => version == PREPARED_VERSION,
+        #[cfg(feature = "surface-atlas")]
+        Format::Atlas => version == atlas::VERSION,
+    };
+    if !supported {
         return Err(invalid_data(format!(
-            "unsupported generated-island snapshot version {version}"
+            "unsupported island snapshot version {version}"
         )));
     }
     let mut format = [0_u8; 2];
@@ -380,9 +484,15 @@ fn read_checksum(file: &mut File) -> io::Result<[u8; 32]> {
     Ok(checksum)
 }
 
-fn write_header(file: &mut File, payload_length: u64, checksum: [u8; 32]) -> io::Result<()> {
-    file.write_all(&SNAPSHOT_MAGIC)?;
-    file.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
+fn write_header(
+    file: &mut File,
+    format: Format,
+    payload_length: u64,
+    checksum: [u8; 32],
+) -> io::Result<()> {
+    let (magic, version) = format.header();
+    file.write_all(&magic)?;
+    file.write_all(&version.to_le_bytes())?;
     file.write_all(&[COMPRESSION_ZSTD, 0])?;
     file.write_all(&payload_length.to_le_bytes())?;
     file.write_all(&checksum)
@@ -420,17 +530,6 @@ fn read_u64(source: &mut impl Read) -> io::Result<u64> {
     let mut bytes = [0_u8; 8];
     source.read_exact(&mut bytes)?;
     Ok(u64::from_le_bytes(bytes))
-}
-
-fn replace_file(temporary_path: &Path, destination: &Path) -> io::Result<()> {
-    match fs::rename(temporary_path, destination) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            fs::remove_file(destination)?;
-            fs::rename(temporary_path, destination)
-        }
-        Err(error) => Err(error),
-    }
 }
 
 fn temporary_path(destination: &Path) -> PathBuf {
@@ -661,6 +760,8 @@ mod tests {
                 forest_stats,
                 forest_options,
                 decorations: OnceLock::from(Decorations::default()),
+                river_banks: super::super::river_banks::RiverBankCache::default(),
+                timber: super::super::timber::TimberCache::default(),
                 #[cfg(feature = "surface-atlas")]
                 surface_atlases: super::super::surface_atlas::SurfaceAtlasCache::default(),
             }
@@ -690,6 +791,7 @@ mod tests {
         let mut file = File::create(path).unwrap();
         write_header(
             &mut file,
+            Format::Generated,
             u64::try_from(compressed.len()).unwrap(),
             checksum,
         )

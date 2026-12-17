@@ -89,7 +89,7 @@ impl CartTrackPlan {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct CartTrackRun {
     pub(crate) link_index: usize,
     pub(crate) points: Vec<[f32; 3]>,

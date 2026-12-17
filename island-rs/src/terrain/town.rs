@@ -97,6 +97,7 @@ impl Island {
         if clearance.is_empty() {
             return Ok(DecorationClearanceStats::default());
         }
+        self.timber.record_clearances(clearance);
         let before = self.forest.placements.len();
         let logs_before = self.forest.logs.len();
         let removed = cleared_trees(&self.forest, clearance);

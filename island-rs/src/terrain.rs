@@ -56,6 +56,7 @@ mod gpu_generation;
 mod harbour;
 mod lod;
 mod material;
+mod river_banks;
 pub(crate) mod road_decorations;
 mod road_grade;
 mod roadside_fields;
@@ -66,12 +67,14 @@ mod spatial_bins;
 #[cfg(feature = "surface-atlas")]
 mod surface_atlas;
 mod surface_maps;
+mod timber;
 pub(crate) mod town;
 mod town_bridges;
 mod town_footpaths;
 pub(crate) mod town_pier;
 mod town_wear;
 mod town_wheat;
+mod wildlife_coast;
 #[cfg(feature = "surface-atlas")]
 pub use surface_atlas::SurfaceAtlas;
 pub use town_footpaths::TownStairFoot;

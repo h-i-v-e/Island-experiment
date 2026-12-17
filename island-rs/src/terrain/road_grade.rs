@@ -157,6 +157,8 @@ impl Island {
         else {
             return attempt(self);
         };
+        let old_banks = mem::take(&mut self.river_banks);
+        let old_timber = mem::take(&mut self.timber.index);
         let mut old_terrain = mem::replace(&mut self.terrain, terrain);
         let old_lods = mem::replace(&mut self.coarser_lods, lods);
         let previous_wear = &mut old_terrain.disturbed_ground;
@@ -186,6 +188,8 @@ impl Island {
 
         let result = attempt(self);
         if !matches!(&result, Ok(Some(_))) {
+            self.river_banks = old_banks;
+            self.timber.index = old_timber;
             self.terrain = old_terrain;
             self.coarser_lods = old_lods;
             let [material, environment, shore, river] = lengths;
@@ -500,7 +504,7 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Corridor {
     start: Vec2,
     end: Vec2,
@@ -600,10 +604,11 @@ impl Corridor {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct CorridorIndex {
     roads: Vec<Corridor>,
     strip_count: usize,
+    #[serde(skip)]
     bins: Vec<Vec<usize>>,
     min: Vec2,
     max: Vec2,
@@ -680,6 +685,31 @@ impl Terrain {
 }
 
 impl CorridorIndex {
+    pub(super) fn restore(self) -> Result<Self, &'static str> {
+        if self.strip_count > self.roads.len()
+            || !self.min.is_finite()
+            || !self.max.is_finite()
+            || !self.min.cmplt(self.max).all()
+            || self.roads.iter().any(|road| {
+                !road.start.is_finite()
+                    || !road.end.is_finite()
+                    || !road.axis.is_finite()
+                    || !road.length.is_finite()
+                    || !road.radius.is_finite()
+                    || !road.core_radius.is_finite()
+                    || !road.shoulder.is_finite()
+            })
+        {
+            return Err("invalid prepared road corridors");
+        }
+        Ok(Self::build_index(
+            self.roads,
+            self.strip_count,
+            self.min,
+            self.max,
+        ))
+    }
+
     fn new(network: &RoadNetwork, min: Vec2, max: Vec2) -> Self {
         let mut joined = network
             .junctions

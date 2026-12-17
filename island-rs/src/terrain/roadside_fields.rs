@@ -151,6 +151,9 @@ impl Island {
             self.forest_options,
             plantings,
         )?;
+        if self.forest.placements().len() != before {
+            self.timber.index.take();
+        }
         for (tree, trunk) in plan
             .windbreaks
             .iter_mut()

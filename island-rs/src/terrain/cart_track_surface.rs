@@ -19,7 +19,7 @@ const MAXIMUM_ALONG_EDGE_METRES: f32 = 2.0;
 const MAXIMUM_ADDED_VERTICES: usize = 320_000;
 const SEAM_ENDPOINT_TOLERANCE_METRES: f32 = 0.001;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Segment {
     run: usize,
     start: Vec2,
@@ -188,9 +188,10 @@ fn smooth_step(value: f32) -> f32 {
 
 /// Spatial index of island-local, metre-scale alignments. Queries use normalized
 /// terrain XY and measure wheel offsets from the nearest point on each run.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct CartTrackSurface {
     segments: Vec<Segment>,
+    #[serde(skip)]
     bins: BTreeMap<usize, Vec<usize>>,
     seam_crossings: [Vec<f32>; 2],
 }
@@ -242,15 +243,20 @@ impl CartTrackSurface {
                 distance_after += segment.length;
             }
         }
-        for (index, segment) in track.segments.iter().enumerate() {
+        track.rebuild_bins();
+        track
+    }
+
+    pub(super) fn rebuild_bins(&mut self) {
+        self.bins.clear();
+        for (index, segment) in self.segments.iter().enumerate() {
             for bin in box_bins(segment.min, segment.max) {
                 let (bin_min, bin_max) = bin_bounds(bin);
                 if segment.overlaps(bin_min, bin_max) {
-                    track.bins.entry(bin).or_default().push(index);
+                    self.bins.entry(bin).or_default().push(index);
                 }
             }
         }
-        track
     }
 
     pub(super) fn is_empty(&self) -> bool {

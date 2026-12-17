@@ -49,11 +49,13 @@ pub struct Island {
     pub(super) distance_to_land: Vec<f32>,
     pub(super) submerged_river_carve: Vec<f32>,
     pub(super) river_mesh: Mesh,
+    pub(super) river_banks: super::river_banks::RiverBankCache,
     pub(super) river_rock_mesh: Mesh,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
     pub(super) reeds: ReedMeshes,
     pub(super) ferns: FernMeshes,
     pub(super) forest: ForestMeshes,
+    pub(super) timber: super::timber::TimberCache,
     pub(super) forest_stats: ForestGenerationStats,
     pub(super) forest_options: ForestOptions,
     pub(super) decorations: OnceLock<Decorations>,
@@ -1085,6 +1087,8 @@ impl Island {
             forest_stats,
             forest_options,
             decorations: OnceLock::from(decorations),
+            river_banks: super::river_banks::RiverBankCache::default(),
+            timber: super::timber::TimberCache::default(),
             #[cfg(feature = "surface-atlas")]
             surface_atlases: super::surface_atlas::SurfaceAtlasCache::default(),
         })

@@ -226,6 +226,9 @@ impl Island {
             .bounds()
             .reduce(|[min, max], [next_min, next_max]| [min.min(next_min), max.max(next_max)])
             .map(|bounds| padded(bounds, MAX_EDGE_METRES).map(|p| p / ISLAND_WORLD_METRES));
+        self.river_banks = super::river_banks::RiverBankCache::default();
+        self.timber.index.take();
+        self.terrain.wildlife_coast = super::wildlife_coast::CoastCache::default();
         self.terrain.mesh = mesh;
         self.terrain.triangle_index = index;
         self.coarser_lods = lods;

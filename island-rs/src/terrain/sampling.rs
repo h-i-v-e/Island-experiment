@@ -151,6 +151,8 @@ pub struct Terrain {
     /// LOD0 disturbed ground: 0 is natural ground, 1 is bare dirt.
     #[serde(skip)]
     pub(super) disturbed_ground: Vec<f32>,
+    #[serde(skip)]
+    pub(super) wildlife_coast: super::wildlife_coast::CoastCache,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -224,6 +226,7 @@ impl Terrain {
             cart_track_routing_mesh: None,
             cart_tracks: None,
             disturbed_ground: Vec::new(),
+            wildlife_coast: super::wildlife_coast::CoastCache::default(),
         }
     }
 

@@ -2,7 +2,7 @@ use std::sync::Arc;
 #[cfg(feature = "surface-atlas")]
 use std::sync::OnceLock;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
     Island, Terrain,
@@ -16,14 +16,38 @@ use super::{
 };
 use crate::{Mesh, Vec2};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(super) struct InstalledCartTracks {
-    surface: CartTrackSurface,
+    pub(super) surface: CartTrackSurface,
+    #[serde(
+        serialize_with = "write_track_runs",
+        deserialize_with = "read_track_runs"
+    )]
     runs: Arc<[CartTrackRun]>,
     bridge_clearance: Vec<DecorationClearance>,
     detail: Option<Mesh>,
     #[cfg(feature = "surface-atlas")]
+    #[serde(skip)]
     atlas: [OnceLock<Option<Mesh>>; 2],
+}
+
+// The public JSON report omits joins_track. The binary cache keeps it.
+fn write_track_runs<S: Serializer>(
+    runs: &[CartTrackRun],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(runs.iter().map(|run| (run, run.joins_track)))
+}
+
+fn read_track_runs<'de, D: Deserializer<'de>>(decoder: D) -> Result<Arc<[CartTrackRun]>, D::Error> {
+    let runs = Vec::<(CartTrackRun, bool)>::deserialize(decoder)?;
+    Ok(runs
+        .into_iter()
+        .map(|(mut run, joined)| {
+            run.joins_track = joined;
+            run
+        })
+        .collect())
 }
 
 impl PartialEq for InstalledCartTracks {

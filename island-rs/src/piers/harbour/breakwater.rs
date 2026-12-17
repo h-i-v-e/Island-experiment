@@ -14,7 +14,7 @@ const BASIN_WALL_OFFSET: f32 = TURN_RADIUS + FOUNDATION_OUTSIDE + 10.;
 const MOUTH_PAST_TURN: f32 = TURN_RADIUS + 14.;
 const MOUTH_HALF_WIDTH: f32 = 25.;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BreakwaterPlan {
     frame: HarbourFrame,
     arms: [WallArm; 2],

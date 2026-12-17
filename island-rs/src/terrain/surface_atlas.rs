@@ -11,7 +11,7 @@ use crate::{forest::ForestMeshKind, profiling::StageTimer};
 
 const PADDING: u32 = 8;
 const EMPTY: u32 = u32::MAX;
-const MAX_TEXTURE_DIMENSION: u32 = 8192;
+pub(super) const MAX_TEXTURE_DIMENSION: u32 = 8192;
 const ROAD_ATLAS_CHART_GRID: u32 = 8;
 // Keep the same physical AO radius across atlas resolutions and LODs: one
 // sample step is about one metre on the 2 km island (legacy 2048px spacing).
@@ -34,6 +34,26 @@ pub struct SurfaceAtlas {
 #[derive(Clone, Debug, Default)]
 pub(super) struct SurfaceAtlasCache {
     lods: [OnceLock<Result<Arc<SurfaceAtlas>, String>>; 2],
+}
+
+impl SurfaceAtlasCache {
+    pub(super) fn is_empty(&self) -> bool {
+        self.lods.iter().all(|slot| slot.get().is_none())
+    }
+
+    pub(super) fn completed(&self) -> Option<[&SurfaceAtlas; 2]> {
+        let [first, second] = self
+            .lods
+            .each_ref()
+            .map(|slot| slot.get()?.as_ref().ok().map(Arc::as_ref));
+        Some([first?, second?])
+    }
+
+    pub(super) fn from_atlases(atlases: [SurfaceAtlas; 2]) -> Self {
+        Self {
+            lods: atlases.map(|atlas| OnceLock::from(Ok(Arc::new(atlas)))),
+        }
+    }
 }
 
 impl PartialEq for SurfaceAtlasCache {

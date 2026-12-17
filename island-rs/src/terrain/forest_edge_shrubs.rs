@@ -129,7 +129,7 @@ impl ShrubSurface<'_> {
         }
         let root = self.ground(point)?;
         if self.caves.excludes(root * ISLAND_WORLD_METRES, radius)
-            || water.is_some_and(|index| self.intersects_water(index, point))
+            || water.is_some_and(|index| intersects_water(self.water, index, point, radius))
         {
             return None;
         }
@@ -146,27 +146,6 @@ impl ShrubSurface<'_> {
         (hit.position.z * ISLAND_WORLD_METRES > MINIMUM_HEIGHT_METRES
             && hit.normal.z >= MINIMUM_UP_NORMAL)
             .then_some(hit.position)
-    }
-
-    fn intersects_water(&self, index: &TriangleIndex, point: Vec2) -> bool {
-        let radius = SHRUB_RADIUS_METRES;
-        let min = (point - radius) / ISLAND_WORLD_METRES;
-        let max = (point + radius) / ISLAND_WORLD_METRES;
-        index.faces_in_bounds(min, max).any(|face| {
-            let [a, b, c] = [0, 1, 2].map(|i| {
-                let vertex = self.water.triangles[face as usize * 3 + i] as usize;
-                metres_xy(self.water.vertices[vertex])
-            });
-            let area = (b - a).perp_dot(c - a);
-            let edges = [(a, b), (b, c), (c, a)];
-            (area != 0.
-                && edges
-                    .iter()
-                    .all(|&(a, b)| (b - a).perp_dot(point - a) * area >= 0.))
-                || edges
-                    .into_iter()
-                    .any(|(a, b)| segment_distance_squared(point, point, a, b) <= radius.powi(2))
-        })
     }
 
     fn obstacles(&self) -> SpatialBins<Obstacle> {
@@ -192,6 +171,26 @@ impl ShrubSurface<'_> {
         }
         bins
     }
+}
+
+pub(super) fn intersects_water(mesh: &Mesh, index: &TriangleIndex, point: Vec2, radius: f32) -> bool {
+    let min = (point - radius) / ISLAND_WORLD_METRES;
+    let max = (point + radius) / ISLAND_WORLD_METRES;
+    index.faces_in_bounds(min, max).any(|face| {
+        let [a, b, c] = [0, 1, 2].map(|i| {
+            let vertex = mesh.triangles[face as usize * 3 + i] as usize;
+            metres_xy(mesh.vertices[vertex])
+        });
+        let area = (b - a).perp_dot(c - a);
+        let edges = [(a, b), (b, c), (c, a)];
+        (area != 0.
+            && edges
+                .iter()
+                .all(|&(a, b)| (b - a).perp_dot(point - a) * area >= 0.))
+            || edges
+                .into_iter()
+                .any(|(a, b)| segment_distance_squared(point, point, a, b) <= radius.powi(2))
+    })
 }
 
 struct Obstacle {

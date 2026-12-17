@@ -233,7 +233,7 @@ fn walkable_landing(
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FootpathPaint {
-    weights: BTreeMap<usize, f32>,
+    pub(super) weights: BTreeMap<usize, f32>,
     bins: Vec<bool>,
 }
 
@@ -247,7 +247,11 @@ impl FootpathPaint {
         self.weights.get(&index).copied().unwrap_or(0.)
     }
 
-    fn new(mesh: &Mesh, index: &TriangleIndex, weights: BTreeMap<usize, f32>) -> Option<Self> {
+    pub(super) fn new(
+        mesh: &Mesh,
+        index: &TriangleIndex,
+        weights: BTreeMap<usize, f32>,
+    ) -> Option<Self> {
         if weights.is_empty() {
             return None;
         }

@@ -13,7 +13,7 @@ const WALK_HEIGHT: f32 = 1.95;
 const PARAPET_HEIGHT: f32 = 0.95;
 const PROFILE_POINTS: usize = 10;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct WallArm {
     nodes: [Vec2; 5],
     root_height: f32,

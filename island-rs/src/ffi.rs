@@ -7,6 +7,8 @@
 )]
 
 mod abi;
+#[cfg(feature = "surface-atlas")]
+mod atlas_snapshot;
 mod caves;
 mod coastal_strip;
 mod coastal_town;
@@ -17,11 +19,15 @@ mod coastal_roadside_fields;
 mod coastal_wheat;
 mod desert;
 mod hybrid_forest;
+mod prepared_snapshot;
 mod reed_instances;
+mod river_banks;
+mod timber;
 mod sea_names;
 mod surface_atlas;
 mod terrain_surface;
 mod terrain_peak;
+mod wildlife_coast;
 
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
