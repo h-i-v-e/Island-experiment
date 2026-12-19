@@ -47,6 +47,22 @@ pub unsafe extern "C" fn CreateTerrainSurfaceAtlas(
     dimension: i32,
     output: *mut ExportSurfaceMaps,
 ) -> u8 {
+    // SAFETY: same input and export contracts, with reporting disabled.
+    unsafe {
+        CreateTerrainSurfaceAtlasWithProgressV1(handle, lod, dimension, output, std::ptr::null())
+    }
+}
+
+/// Like `CreateTerrainSurfaceAtlas` with an optional per-LOD atomic word.
+/// Its owner must keep it live and writable until return. The range is 0..=1000.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CreateTerrainSurfaceAtlasWithProgressV1(
+    handle: *const c_void,
+    lod: i32,
+    dimension: i32,
+    output: *mut ExportSurfaceMaps,
+    progress: *const std::sync::atomic::AtomicU32,
+) -> u8 {
     let Some(output) = (unsafe { output.as_mut() }) else {
         return 0;
     };
@@ -62,7 +78,9 @@ pub unsafe extern "C" fn CreateTerrainSurfaceAtlas(
         if crate::Island::surface_atlas_dimension(lod) != Some(dimension) {
             return 0;
         }
-        let Ok(atlas) = island.cached_surface_atlas(lod) else {
+        // SAFETY: the caller lends one atomic word until all unwrap workers finish.
+        let progress = unsafe { progress.as_ref() };
+        let Ok(atlas) = island.cached_surface_atlas_with_progress(lod, progress) else {
             return 0;
         };
         let owner = Box::new(std::sync::Arc::clone(atlas));
@@ -75,11 +93,14 @@ pub unsafe extern "C" fn CreateTerrainSurfaceAtlas(
             occlusion: maps.occlusion().as_ptr(),
         };
         output.handle = Box::into_raw(owner).cast();
+        if let Some(word) = progress {
+            word.store(1000, std::sync::atomic::Ordering::Relaxed);
+        }
         1
     }
     #[cfg(not(feature = "surface-atlas"))]
     {
-        let _ = (handle, lod, dimension);
+        let _ = (handle, lod, dimension, progress);
         0
     }
 }

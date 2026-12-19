@@ -265,6 +265,27 @@ MOTU_EXPORT void* CreateMotuWithCoastalStrip(int32_t seed, const MotuOptions* op
     const MotuForestOptions* forest, const MotuReedOptions* reeds, const MotuFernOptions* ferns,
     const MotuCaveOptions* caves, const MotuCaveNetworkOptions* network, const MotuCaveWalkOptions* walk,
     const MotuHybridForestOptions* hybrid, const MotuCoastalStripOptions* strip);
+/* Optional generation feedback. A null strip selects an ordinary island.
+ * Supply a separate aligned, zero-initialized 32-bit word per call, or NULL.
+ * Keep it alive until return and read it atomically while generation runs.
+ * These phase IDs are not percentages. The return value determines success. */
+typedef enum {
+    MOTU_GENERATION_WAITING = 0, MOTU_GENERATION_LANDFORM = 1,
+    MOTU_GENERATION_DRAINAGE = 2, MOTU_GENERATION_VALLEYS = 3,
+    MOTU_GENERATION_SLOPES = 4, MOTU_GENERATION_EROSION = 5,
+    MOTU_GENERATION_SURFACE_DETAIL = 6, MOTU_GENERATION_RIVERS = 7,
+    MOTU_GENERATION_LAKES = 8, MOTU_GENERATION_DISTANT_TERRAIN = 9,
+    MOTU_GENERATION_RIVER_BANKS = 10, MOTU_GENERATION_TERRAIN_INDEX = 11,
+    MOTU_GENERATION_CAVES = 12, MOTU_GENERATION_ROCKS = 13,
+    MOTU_GENERATION_REEDS = 14, MOTU_GENERATION_FOREST = 15,
+    MOTU_GENERATION_SHRUBS = 16, MOTU_GENERATION_FERNS = 17,
+    MOTU_GENERATION_MATERIALS = 18
+} MotuGenerationStage;
+MOTU_EXPORT void* CreateMotuWithProgressV1(int32_t seed, const MotuOptions* options,
+    const MotuForestOptions* forest, const MotuReedOptions* reeds, const MotuFernOptions* ferns,
+    const MotuCaveOptions* caves, const MotuCaveNetworkOptions* network, const MotuCaveWalkOptions* walk,
+    const MotuHybridForestOptions* hybrid, const MotuCoastalStripOptions* strip, uint32_t* progress);
+
 /* species 0: broadleaf, 1: pine, 2: palm. Release maps with ReleaseMaterialTextureSet. */
 MOTU_EXPORT uint8_t BakeHybridForestBark(uint32_t species, uint32_t resolution,
     ExportMaterialTextureSet* output);

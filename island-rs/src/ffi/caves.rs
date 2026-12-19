@@ -121,14 +121,28 @@ pub unsafe extern "C" fn CreateMotuWithHybridForest(
 ) -> *mut c_void {
     // SAFETY: forwards the unchanged optional C blocks without selecting a strip.
     unsafe {
-        create_terrain(
-            seed, options, forest, reeds, ferns, caves, network, walk, hybrid, None,
+        CreateMotuWithProgressV1(
+            seed,
+            options,
+            forest,
+            reeds,
+            ferns,
+            caves,
+            network,
+            walk,
+            hybrid,
+            ptr::null(),
+            ptr::null(),
         )
     }
 }
 
-#[allow(clippy::too_many_arguments)] // The additive C APIs share one option conversion path.
-pub(super) unsafe fn create_terrain(
+/// Generate an island (null strip) or coastal section, optionally reporting phase codes.
+/// All option blocks are borrowed for this call. A non-null progress word must be
+/// aligned, writable, initialized to zero and accessed atomically until return.
+/// No pointer is retained. Errors and ownership match `CreateMotuWithHybridForest`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CreateMotuWithProgressV1(
     seed: i32,
     options: *const MotuOptions,
     forest: *const MotuForestOptions,
@@ -138,7 +152,8 @@ pub(super) unsafe fn create_terrain(
     network: *const CaveNetworkOptions,
     walk: *const CaveWalkOptions,
     hybrid: *const crate::forest::HybridForestOptions,
-    strip: Option<crate::CoastalStripOptions>,
+    strip: *const crate::CoastalStripOptions,
+    progress: *const std::sync::atomic::AtomicU32,
 ) -> *mut c_void {
     // SAFETY: optional blocks must be readable for their documented C sizes.
     LAST_GENERATION_ERROR.with_borrow_mut(Vec::clear);
@@ -161,32 +176,22 @@ pub(super) unsafe fn create_terrain(
     // SAFETY: an optional experimental block is readable for its repr(C) size.
     forest.hybrid = unsafe { hybrid.as_ref().copied() };
     let seed_bits = u64::from(seed.cast_unsigned());
-    let result = if let Some(strip) = strip {
-        Island::generate_coastal_strip_with_cave_walks(
-            seed_bits,
-            options,
-            strip,
-            forest,
-            reeds,
-            ferns,
-            caves,
-            network,
-            walk,
-            GenerationMethod::Cpu,
-        )
-    } else {
-        Island::generate_with_cave_walks(
-            seed_bits,
-            options,
-            forest,
-            reeds,
-            ferns,
-            caves,
-            network,
-            walk,
-            GenerationMethod::Cpu,
-        )
-    };
+    // SAFETY: both optional inputs are live for this synchronous call only.
+    let strip = unsafe { strip.as_ref().copied() };
+    let progress = unsafe { progress.as_ref() };
+    let result = Island::generate_with_shape(
+        seed_bits,
+        options,
+        strip,
+        forest,
+        reeds,
+        ferns,
+        caves,
+        network,
+        walk,
+        GenerationMethod::Cpu,
+        progress,
+    );
     result.map_or_else(
         |error| {
             let error = format!("island seed {seed}: {error}");

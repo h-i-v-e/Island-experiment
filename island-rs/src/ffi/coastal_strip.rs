@@ -41,7 +41,7 @@ pub unsafe extern "C" fn CreateMotuWithCoastalStrip(
     // SAFETY: every non-null block is readable for its documented C layout.
     let strip = unsafe { strip.as_ref().copied() }.unwrap_or_default();
     unsafe {
-        super::caves::create_terrain(
+        super::caves::CreateMotuWithProgressV1(
             seed,
             options,
             forest,
@@ -51,7 +51,8 @@ pub unsafe extern "C" fn CreateMotuWithCoastalStrip(
             network,
             walk,
             hybrid,
-            Some(strip),
+            &raw const strip,
+            std::ptr::null(),
         )
     }
 }

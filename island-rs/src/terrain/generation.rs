@@ -28,6 +28,32 @@ use crate::rivers::{
     generate_river_rock_mesh,
 };
 
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+
+/// Stable codes for `CreateMotuWithProgressV1`. Zero means no phase has started.
+/// The host chooses the text and the fraction of its overall load for each code.
+#[repr(u32)]
+enum GenerationStage {
+    Landform = 1,
+    Drainage = 2,
+    Valleys = 3,
+    Slopes = 4,
+    Erosion = 5,
+    SurfaceDetail = 6,
+    Rivers = 7,
+    Lakes = 8,
+    DistantTerrain = 9,
+    RiverBanks = 10,
+    TerrainIndex = 11,
+    Caves = 12,
+    Rocks = 13,
+    Reeds = 14,
+    Forest = 15,
+    Shrubs = 16,
+    Ferns = 17,
+    Materials = 18,
+}
+
 const SEA_PROXIMITY_FULL_STRENGTH_METRES: f32 = 2.0;
 const SEA_PROXIMITY_ZERO_STRENGTH_METRES: f32 = 20.0;
 
@@ -709,6 +735,7 @@ impl Island {
             network_options,
             walk_options,
             method,
+            None,
         )
     }
 
@@ -751,13 +778,6 @@ impl Island {
         walk_options: CaveWalkOptions,
         method: GenerationMethod,
     ) -> Result<Self, String> {
-        let strip_options = strip_options.validate(options)?;
-        if method != GenerationMethod::Cpu {
-            return Err(
-                "coastal strips currently require CPU generation to preserve seam constraints"
-                    .into(),
-            );
-        }
         Self::generate_with_shape(
             seed,
             options,
@@ -769,11 +789,12 @@ impl Island {
             network_options,
             walk_options,
             method,
+            None,
         )
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-    fn generate_with_shape(
+    pub(crate) fn generate_with_shape(
         seed: u64,
         options: IslandOptions,
         strip_options: Option<super::CoastalStripOptions>,
@@ -784,7 +805,23 @@ impl Island {
         network_options: CaveNetworkOptions,
         walk_options: CaveWalkOptions,
         method: GenerationMethod,
+        progress: Option<&AtomicU32>,
     ) -> Result<Self, String> {
+        let strip_options = strip_options
+            .map(|strip| strip.validate(options))
+            .transpose()?;
+        if strip_options.is_some() && method != GenerationMethod::Cpu {
+            return Err(
+                "coastal strips currently require CPU generation to preserve seam constraints"
+                    .into(),
+            );
+        }
+        // Only the phase code is shared. No generation data depends on the reader.
+        let report = |stage: GenerationStage| {
+            if let Some(progress) = progress {
+                progress.store(stage as u32, AtomicOrdering::Relaxed);
+            }
+        };
         let walk_options = walk_options.validate()?;
         let network_options = network_options.validate(&cave_options)?;
         let cave_options = cave_options.validate()?;
@@ -800,14 +837,21 @@ impl Island {
             terrain: options,
             options: strip,
         });
+        report(GenerationStage::Landform);
         let (base, material) = generate_base(seed, options, &mut scratch)?;
         let mut context = GenerationContext::new(seed, options);
         context.coastal_strip = scratch.coastal_strip;
+        report(GenerationStage::Drainage);
         let (mut lod2, material) = generate_lod2(&base, material, context, &mut scratch)?;
+        report(GenerationStage::Valleys);
         let (lod1, material) = generate_first_lod1(&lod2, material, context, &mut scratch)?;
+        report(GenerationStage::Slopes);
         let (mut lod1, material) = refine_lod1_again(&lod1, material, context, &mut scratch)?;
+        report(GenerationStage::Erosion);
         let (lod0, material) = generate_broad_lod0(&lod1, material, context, &mut scratch)?;
+        report(GenerationStage::SurfaceDetail);
         let (lod0, material) = generate_detail_lod0(lod0, material, context, &mut scratch)?;
+        report(GenerationStage::Rivers);
         let mut river_terrain = lod0;
         let mut remaining_outlet_regrades = 2;
         let mut estuary_vertices = Vec::new();
@@ -877,9 +921,11 @@ impl Island {
             mut river_coverage,
             waterfall_feet,
         } = finished;
+        report(GenerationStage::Lakes);
         let (mut river_mesh, lake_mesh, lake_shore) =
             lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed);
         let estuary_locks = estuary_lock_keys(&lod0, &estuary_vertices);
+        report(GenerationStage::DistantTerrain);
         let lod0_index = {
             let _timer = StageTimer::new("lod.simplify");
             if let Some(field) = context.coastal_strip {
@@ -903,6 +949,7 @@ impl Island {
                 )
             }
         };
+        report(GenerationStage::RiverBanks);
         let lake_contacts: HashSet<_> = lake_mesh
             .vertices
             .iter()
@@ -915,11 +962,13 @@ impl Island {
         encode_bank_distance_preserving(&mut river_mesh, shared_water);
         let lake_index =
             (!lake_mesh.triangles.is_empty()).then(|| super::TriangleIndex::new(&lake_mesh));
+        report(GenerationStage::TerrainIndex);
         let forced_rock = sharp_rock_mask(&lod0);
         let terrain = {
             let _timer = StageTimer::new("terrain.index");
             Terrain::with_index(lod0, lod0_index)
         };
+        report(GenerationStage::Caves);
         let caves = CaveSet::generate_wandering(
             seed,
             &terrain,
@@ -949,6 +998,7 @@ impl Island {
         // River coverage is recorded before the lake cut. Place the stones on
         // the final terrain, shared by the rendered mesh and collision surface.
         river_coverage.resize(terrain.vertex_count(), 0);
+        report(GenerationStage::Rocks);
         let mut river_rock_mesh = generate_river_rock_mesh(seed, terrain.mesh(), &river_coverage);
         let (mut decorations, mut settled_rocks) =
             Decorations::generate(seed, &terrain, options.terrain_size as usize * 4, method)?;
@@ -977,6 +1027,7 @@ impl Island {
         let plant_depths = coastal_plant_depths
             .as_deref()
             .unwrap_or_else(|| material.depths());
+        report(GenerationStage::Reeds);
         let reeds = generate_reeds(
             seed,
             terrain.mesh(),
@@ -990,6 +1041,7 @@ impl Island {
             },
             reed_options,
         )?;
+        report(GenerationStage::Forest);
         let (forest, forest_stats) = crate::forest::generate_forest_with_caves(
             seed,
             &terrain,
@@ -1004,6 +1056,7 @@ impl Island {
             &caves,
         )?;
         decorations.set_tree_anchors(forest.placements().iter().map(|placement| placement.anchor));
+        report(GenerationStage::Shrubs);
         decorations.bushes = forest_edge_shrubs::scatter(
             seed,
             ShrubSurface {
@@ -1020,6 +1073,7 @@ impl Island {
                 .bushes
                 .retain(|&point| !CoastalStripField::is_rear_support(point + Vec3::Y * radius));
         }
+        report(GenerationStage::Ferns);
         let ferns = generate_ferns_with_caves(
             seed,
             &terrain,
@@ -1036,6 +1090,7 @@ impl Island {
             fern_options,
             &caves,
         )?;
+        report(GenerationStage::Materials);
         let mut forest_floor = forest_floor_mask(seed, terrain.mesh(), forest.placements());
         for &vertex in ferns.support_vertices() {
             if let Some(value) = forest_floor.get_mut(vertex as usize) {
@@ -2816,3 +2871,43 @@ mod sea_proximity_tests {
 #[cfg(test)]
 #[path = "generation/river_source_tests.rs"]
 mod river_source_tests;
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    #[test]
+    fn generation_progress_preserves_island_and_coastal_output() {
+        let options = IslandOptions {
+            terrain_size: 16,
+            ..IslandOptions::default()
+        };
+        for strip in [None, Some(CoastalStripOptions::default())] {
+            let generate = |progress| {
+                Island::generate_with_shape(
+                    73,
+                    options,
+                    strip,
+                    ForestOptions::default(),
+                    ReedOptions::default(),
+                    FernOptions::default(),
+                    CaveOptions::default(),
+                    CaveNetworkOptions::default(),
+                    CaveWalkOptions::default(),
+                    GenerationMethod::Cpu,
+                    progress,
+                )
+                .unwrap()
+            };
+            let word = AtomicU32::new(0);
+            let expected = generate(None);
+            assert_eq!(word.load(AtomicOrdering::Relaxed), 0);
+            let observed = generate(Some(&word));
+            assert_eq!(word.load(AtomicOrdering::Relaxed), 18);
+            assert!(
+                expected == observed,
+                "progress changed terrain for {strip:?}"
+            );
+        }
+    }
+}

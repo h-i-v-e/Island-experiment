@@ -1,5 +1,6 @@
 //! Optional native-renderer surface atlases. Source meshes and serialized island
 //! data keep their existing terrain UVs; only the returned mesh is unwrapped.
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
@@ -72,6 +73,14 @@ impl Island {
     }
 
     pub(crate) fn cached_surface_atlas(&self, lod: usize) -> Result<&Arc<SurfaceAtlas>, &str> {
+        self.cached_surface_atlas_with_progress(lod, None)
+    }
+
+    pub(crate) fn cached_surface_atlas_with_progress(
+        &self,
+        lod: usize,
+        progress: Option<&AtomicU32>,
+    ) -> Result<&Arc<SurfaceAtlas>, &str> {
         let dimension = Self::surface_atlas_dimension(lod)
             .ok_or("surface atlases support only LOD1 and LOD2")?;
         self.surface_atlases.lods[lod - 1]
@@ -87,6 +96,7 @@ impl Island {
                     &render_mesh,
                     self.forest.mesh(ForestMeshKind::Foliage, 2),
                     dimension,
+                    progress,
                 )
                 .map(Arc::new)
             })
@@ -139,6 +149,7 @@ impl Island {
             target,
             self.forest.mesh(ForestMeshKind::Foliage, 2),
             dimension,
+            None,
         )
     }
 }
@@ -188,6 +199,7 @@ fn unwrap_mesh(
     source: &Mesh,
     dimension: u32,
     face_groups: Option<&[u32]>,
+    progress: Option<&AtomicU32>,
 ) -> Result<(Mesh, Vec<u32>, [u32; 2]), String> {
     validate_dimension(dimension)?;
     if source.vertices.is_empty() || source.triangles.is_empty() {
@@ -207,8 +219,27 @@ fn unwrap_mesh(
     // Keep the chart solver local when road grading leaves dense terrain.
     let mut input = uvunwrap::MeshInput::new(&positions, &source.triangles);
     input.face_materials = face_groups;
-    let atlas = uvunwrap::generate(&[input], &options)
-        .map_err(|error| format!("terrain UV unwrap failed: {error}"))?;
+    // The solver already counts completed faces per chart, including its
+    // parallel workers. Only the integer crosses threads, never a host callback.
+    let atlas = if let Some(word) = progress {
+        uvunwrap::generate_with_progress(&[input], &options, |update| {
+            let value = match update.stage {
+                uvunwrap::Stage::Segmenting => 10,
+                uvunwrap::Stage::Parameterizing => {
+                    let total = update.total.unwrap_or(0).max(1);
+                    10 + ((update.done.min(total) as u64 * 790) / total as u64) as u32
+                }
+                uvunwrap::Stage::Packing => 800,
+                uvunwrap::Stage::Output => 850,
+                _ => return true,
+            };
+            word.store(value, Ordering::Relaxed);
+            true
+        })
+    } else {
+        uvunwrap::generate(&[input], &options)
+    }
+    .map_err(|error| format!("terrain UV unwrap failed: {error}"))?;
     let size = combined_page_size(atlas.width, atlas.height, atlas.page_count)?;
     let columns = size[0] / atlas.width;
     let page_scale = Vec2::new(
@@ -246,6 +277,7 @@ fn bake_atlas(
     target: &Mesh,
     canopy: Option<&Mesh>,
     dimension: u32,
+    progress: Option<&AtomicU32>,
 ) -> Result<SurfaceAtlas, String> {
     let _timer = StageTimer::new("surface_atlas.bake");
     validate_dimension(dimension)?;
@@ -266,7 +298,11 @@ fn bake_atlas(
     let face_groups = high_detail
         .has_road_coverage()
         .then(|| road_atlas_chart_groups(target));
-    let (mesh, charts, [width, height]) = unwrap_mesh(target, dimension, face_groups.as_deref())?;
+    let (mesh, charts, [width, height]) =
+        unwrap_mesh(target, dimension, face_groups.as_deref(), progress)?;
+    if let Some(word) = progress {
+        word.store(900, Ordering::Relaxed);
+    }
     let maps = bake_unwrapped_maps(
         high_detail,
         &mesh,
@@ -620,7 +656,7 @@ mod tests {
         // Two disconnected charts, each with an eight-pixel gutter, cannot
         // share a 32px page even at the lowest density. This exercises the
         // actual multipage unwrap path that used to stop Unity generation.
-        let atlas = bake_atlas(&Terrain::new(mesh.clone()), &mesh, None, 32).unwrap();
+        let atlas = bake_atlas(&Terrain::new(mesh.clone()), &mesh, None, 32, None).unwrap();
         let width = atlas.maps.width();
         let height = atlas.maps.height();
         assert_eq!([width, height], [32, 64]);
@@ -661,11 +697,13 @@ mod tests {
     #[test]
     fn steep_slope_unwrap_preserves_surface_lengths_and_is_deterministic() {
         let source = slope_mesh();
-        let (unwrapped, charts, size) = unwrap_mesh(&source, 128, None).unwrap();
+        let (unwrapped, charts, size) = unwrap_mesh(&source, 128, None, None).unwrap();
+        let progress = AtomicU32::new(0);
         assert_eq!(
-            unwrap_mesh(&source, 128, None).unwrap(),
+            unwrap_mesh(&source, 128, None, Some(&progress)).unwrap(),
             (unwrapped.clone(), charts, size)
         );
+        assert_eq!(progress.load(Ordering::Relaxed), 850);
         assert_eq!(source.vertices, unwrapped.vertices);
         let pixel_scale = Vec2::new(size[0] as f32, size[1] as f32);
         let triangle = &unwrapped.triangles[..3];
@@ -691,7 +729,7 @@ mod tests {
     fn atlas_bakes_absolute_lod0_normals_and_world_space_occlusion() {
         let mesh = slope_mesh();
         let terrain = Terrain::new(mesh.clone());
-        let atlas = bake_atlas(&terrain, &mesh, None, 64).unwrap();
+        let atlas = bake_atlas(&terrain, &mesh, None, 64, None).unwrap();
         let normal = mesh.normals[0].to_array().map(signed_normal_byte);
         let samples: Vec<_> = atlas
             .maps
@@ -705,7 +743,7 @@ mod tests {
             samples.iter().all(|(_, ao)| **ao >= 253),
             "a planar slope cannot self-occlude"
         );
-        assert_eq!(bake_atlas(&terrain, &mesh, None, 64).unwrap(), atlas);
+        assert_eq!(bake_atlas(&terrain, &mesh, None, 64, None).unwrap(), atlas);
         assert_eq!(terrain.mesh(), &mesh);
     }
 
@@ -719,7 +757,7 @@ mod tests {
             Vec3::new(-3.0, 0.0, 1.5).normalize(),
             Vec3::new(-5.0, 0.0, 0.5).normalize(),
         ];
-        let atlas = bake_atlas(&Terrain::new(detail.clone()), &target, None, 128).unwrap();
+        let atlas = bake_atlas(&Terrain::new(detail.clone()), &target, None, 128, None).unwrap();
         let mut checked = 0;
         for (face, triangle) in atlas.mesh.triangles.chunks_exact(3).enumerate() {
             let uv =
@@ -772,7 +810,7 @@ mod tests {
             triangles: mesh.triangles.clone(),
             ..Mesh::default()
         };
-        let atlas = bake_atlas(&terrain, &mesh, Some(&canopy), 64).unwrap();
+        let atlas = bake_atlas(&terrain, &mesh, Some(&canopy), 64, None).unwrap();
         assert!(
             atlas
                 .maps
@@ -1052,9 +1090,9 @@ mod tests {
     fn empty_render_surface_has_neutral_one_row_atlas() {
         let terrain = Terrain::new(slope_mesh());
         let empty = Mesh::default();
-        assert!(bake_atlas(&terrain, &empty, None, 0).is_err());
+        assert!(bake_atlas(&terrain, &empty, None, 0, None).is_err());
         for dimension in [1024, 2048] {
-            let atlas = bake_atlas(&terrain, &empty, None, dimension).unwrap();
+            let atlas = bake_atlas(&terrain, &empty, None, dimension, None).unwrap();
             assert_eq!(atlas.mesh, Mesh::default());
             assert_eq!(atlas.maps.width(), dimension);
             assert_eq!(atlas.maps.height(), 1);
@@ -1071,9 +1109,9 @@ mod tests {
 
     #[test]
     fn invalid_dimensions_and_empty_meshes_are_rejected() {
-        assert!(unwrap_mesh(&slope_mesh(), 0, None).is_err());
-        assert!(unwrap_mesh(&slope_mesh(), 16, None).is_err());
-        assert!(unwrap_mesh(&Mesh::default(), 128, None).is_err());
+        assert!(unwrap_mesh(&slope_mesh(), 0, None, None).is_err());
+        assert!(unwrap_mesh(&slope_mesh(), 16, None, None).is_err());
+        assert!(unwrap_mesh(&Mesh::default(), 128, None, None).is_err());
     }
 
     #[test]
