@@ -175,6 +175,8 @@ fn render_rows(island: &Island, width: u32, height: u32, start_y: usize, pixels:
                     )
                 } else if height < 0.045 {
                     (194.0, 178.0, 118.0)
+                } else if island.is_polar_coast() {
+                    (112.0, 105.0, 91.0)
                 } else {
                     (48.0 + height * 34.0, 118.0 - height * 25.0, 42.0)
                 };

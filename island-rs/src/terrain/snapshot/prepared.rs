@@ -4,9 +4,9 @@
 use std::collections::BTreeMap;
 
 use super::{
-    Format, Island, MAXIMUM_DECOMPRESSED_BYTES, Mesh, Preparation, SNAPSHOT_VERSION, Terrain,
-    bincode_options, invalid_data, open_payload, read_island, read_u16, read_u64, save_atomic,
-    validate_geometry, validate_mesh,
+    Format, Island, MAXIMUM_DECOMPRESSED_BYTES, Mesh, PRE_POLAR_SNAPSHOT_VERSION, Preparation,
+    SNAPSHOT_VERSION, Terrain, bincode_options, invalid_data, open_payload, read_island, read_u16,
+    read_u64, save_atomic, validate_geometry, validate_mesh,
 };
 use crate::{
     DecorationClearance, Vec2,
@@ -56,14 +56,15 @@ impl Island {
         if &saved_key != key {
             return Err(invalid_data("prepared island key mismatch"));
         }
-        if read_u16(&mut decoder)? != SNAPSHOT_VERSION {
+        let version = read_u16(&mut decoder)?;
+        if !matches!(version, PRE_POLAR_SNAPSHOT_VERSION | SNAPSHOT_VERSION) {
             return Err(invalid_data("unsupported prepared island base version"));
         }
         let length = read_u64(&mut decoder)?;
         if length > Self::MAX_TOWN_BYTES as u64 {
             return Err(invalid_data("town data exceeds 256 MiB"));
         }
-        let mut island = read_island(&mut decoder, SNAPSHOT_VERSION)?;
+        let mut island = read_island(&mut decoder, version)?;
         let state: PreparedOwned = bincode_options()
             .with_limit(MAXIMUM_DECOMPRESSED_BYTES)
             .deserialize_from(&mut decoder)

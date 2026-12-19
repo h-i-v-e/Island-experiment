@@ -156,7 +156,6 @@ pub unsafe extern "C" fn CreateMotuWithProgressV1(
     progress: *const std::sync::atomic::AtomicU32,
 ) -> *mut c_void {
     // SAFETY: optional blocks must be readable for their documented C sizes.
-    LAST_GENERATION_ERROR.with_borrow_mut(Vec::clear);
     let (options, forest, reeds, ferns, caves, network, walk) = unsafe {
         (
             options
@@ -192,14 +191,23 @@ pub unsafe extern "C" fn CreateMotuWithProgressV1(
         GenerationMethod::Cpu,
         progress,
     );
+    let entry = if strip.is_some() {
+        "CreateMotuWithCoastalStrip"
+    } else {
+        "CreateMotuWithCaveWalks"
+    };
+    generation_handle(seed, entry, result)
+}
+
+pub(super) fn generation_handle(
+    seed: i32,
+    entry: &str,
+    result: Result<Island, String>,
+) -> *mut c_void {
+    LAST_GENERATION_ERROR.with_borrow_mut(Vec::clear);
     result.map_or_else(
         |error| {
             let error = format!("island seed {seed}: {error}");
-            let entry = if strip.is_some() {
-                "CreateMotuWithCoastalStrip"
-            } else {
-                "CreateMotuWithCaveWalks"
-            };
             eprintln!("{entry}: {error}");
             LAST_GENERATION_ERROR.with_borrow_mut(|message| {
                 *message = error.into_bytes();

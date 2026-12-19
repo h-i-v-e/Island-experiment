@@ -285,6 +285,11 @@ MOTU_EXPORT void* CreateMotuWithProgressV1(int32_t seed, const MotuOptions* opti
     const MotuForestOptions* forest, const MotuReedOptions* reeds, const MotuFernOptions* ferns,
     const MotuCaveOptions* caves, const MotuCaveNetworkOptions* network, const MotuCaveWalkOptions* walk,
     const MotuHybridForestOptions* hybrid, const MotuCoastalStripOptions* strip, uint32_t* progress);
+/* As above, with normal coastal relief but no final river channels, water
+ * meshes or vegetation. Uses the same progress, error and ownership rules. */
+MOTU_EXPORT void* CreateMotuPolarCoastalStripV1(int32_t seed, const MotuOptions* options,
+    const MotuCaveOptions* caves, const MotuCaveNetworkOptions* network, const MotuCaveWalkOptions* walk,
+    const MotuCoastalStripOptions* strip, uint32_t* progress);
 
 /* species 0: broadleaf, 1: pine, 2: palm. Release maps with ReleaseMaterialTextureSet. */
 MOTU_EXPORT uint8_t BakeHybridForestBark(uint32_t species, uint32_t resolution,

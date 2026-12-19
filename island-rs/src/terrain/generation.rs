@@ -63,6 +63,7 @@ pub struct Island {
     pub(super) seed: u64,
     pub(super) options: IslandOptions,
     pub(super) coastal_strip: Option<CoastalStripOptions>,
+    pub(super) polar_coast: bool,
     pub(super) generation_method: GenerationMethod,
     pub(super) terrain: Terrain,
     pub(super) material: TerrainMaterialField,
@@ -93,7 +94,7 @@ pub(super) struct FinalRiverGeneration {
     pub(super) lod0: Mesh,
     pub(super) material: SurfaceMaterial,
     pub(super) rivers: Vec<River>,
-    lake_water: LakeWater,
+    lake_water: Option<LakeWater>,
     pub(super) river_bed: Vec<bool>,
     water_bed: Vec<bool>,
     pub(super) submerged_river_carve: Vec<f32>,
@@ -346,7 +347,7 @@ pub(super) fn generate_final_rivers(
                 lod0: attempt_lod0,
                 material: attempt_material,
                 rivers: parts.rivers,
-                lake_water: parts.lake_water,
+                lake_water: Some(parts.lake_water),
                 river_bed: parts.river_bed,
                 water_bed: parts.water_bed,
                 submerged_river_carve,
@@ -357,7 +358,7 @@ pub(super) fn generate_final_rivers(
     }
 }
 
-fn finish_river_terrain(
+fn finish_terrain(
     finished: &mut FinalRiverGeneration,
     coast: Option<CoastalStripField>,
     seabed_depth_ratio: f32,
@@ -431,13 +432,11 @@ fn finish_lake_banks(
     finished: &mut FinalRiverGeneration,
     coast: Option<CoastalStripField>,
 ) -> Vec<bool> {
-    if !finished.lake_water.has_lakes() {
-        return finished.lake_water.finish_banks(
-            &mut finished.lod0,
-            &finished.rivers,
-            coast.is_some(),
-            &[],
-        );
+    let Some(lake_water) = &mut finished.lake_water else {
+        return Vec::new();
+    };
+    if !lake_water.has_lakes() {
+        return lake_water.finish_banks(&mut finished.lod0, &finished.rivers, coast.is_some(), &[]);
     }
     let protected = coast.map_or_else(
         || finished.lod0.perimeter_mask(),
@@ -453,7 +452,7 @@ fn finish_lake_banks(
                 .collect::<Vec<_>>()
         },
     );
-    finished.lake_water.finish_banks(
+    lake_water.finish_banks(
         &mut finished.lod0,
         &finished.rivers,
         coast.is_some(),
@@ -496,6 +495,217 @@ fn regrade_estuary_outlets(terrain: &mut Mesh, estuary: &[bool], coastal_strip: 
     // replay against the original mesh if that connection exists there too.
     let ocean = LakeWater::open_ocean(terrain, &terrain.adjacency(), coastal_strip);
     ocean.iter().zip(estuary).all(|(&sea, &cut)| !cut || sea)
+}
+
+#[derive(Clone, Copy)]
+enum TerrainShape {
+    Island,
+    CoastalStrip(CoastalStripOptions),
+    PolarCoast(CoastalStripOptions),
+}
+
+fn finish_without_rivers(
+    mut lod0: Mesh,
+    mut material: SurfaceMaterial,
+    coast: CoastalStripField,
+    seabed_depth_ratio: f32,
+) -> (FinalRiverGeneration, Vec<f32>) {
+    let adjacency = lod0.adjacency();
+    let ocean = crate::rivers::fix_coastal_inland_seas(&mut lod0, &adjacency);
+    material.set_sea_proximity(sea_proximity_strengths(&lod0, &adjacency, &ocean));
+
+    let mut finished = FinalRiverGeneration {
+        river_bed: vec![false; lod0.vertices.len()],
+        water_bed: vec![false; lod0.vertices.len()],
+        submerged_river_carve: vec![0.0; lod0.vertices.len()],
+        lod0,
+        material,
+        rivers: Vec::new(),
+        lake_water: None,
+        river_coverage: Vec::new(),
+        waterfall_feet: Vec::new(),
+    };
+    let distance_to_land = finish_terrain(&mut finished, Some(coast), seabed_depth_ratio);
+    (finished, distance_to_land)
+}
+
+type FinishedRiverTerrain = (FinalRiverGeneration, Vec<f32>, Vec<bool>);
+
+fn finish_with_rivers(
+    lod0: Mesh,
+    material: &SurfaceMaterial,
+    context: GenerationContext,
+    inherited_sources: &[Vec2],
+) -> Result<FinishedRiverTerrain, String> {
+    let mut river_terrain = lod0;
+    let mut remaining_outlet_regrades = 2;
+    let mut estuary_vertices = Vec::new();
+    loop {
+        let mut finished = generate_final_rivers(
+            context.seed,
+            &river_terrain,
+            material,
+            context.river_source_rule,
+            context.options.river_channel_settings(),
+            context.coastal_strip,
+            inherited_sources,
+        )?;
+        let mut distance_to_land = finish_terrain(
+            &mut finished,
+            context.coastal_strip,
+            context.options.seabed_depth_distance_ratio,
+        );
+        let restored_bed = LakeWater::lower_estuary_bed(&mut finished.lod0, &estuary_vertices);
+        let estuary = finish_lake_banks(&mut finished, context.coastal_strip);
+        if !estuary.is_empty() {
+            // Run the ordinary river-mouth grading against the new shoreline.
+            // The added coastal support vertices are regenerated on this pass.
+            if remaining_outlet_regrades > 0
+                && regrade_estuary_outlets(
+                    &mut river_terrain,
+                    &estuary,
+                    context.coastal_strip.is_some(),
+                )
+            {
+                remaining_outlet_regrades -= 1;
+                estuary_vertices.resize(river_terrain.vertices.len(), false);
+                for (retained, lowered) in estuary_vertices.iter_mut().zip(estuary) {
+                    *retained |= lowered;
+                }
+                continue;
+            }
+            estuary_vertices.resize(finished.lod0.vertices.len(), false);
+            for (retained, lowered) in estuary_vertices.iter_mut().zip(estuary) {
+                *retained |= lowered;
+            }
+        }
+        if restored_bed || !estuary_vertices.is_empty() {
+            distance_to_land = measure_distance_to_land(&finished.lod0, context.coastal_strip);
+            let adjacency = finished.lod0.adjacency();
+            let ocean =
+                LakeWater::open_ocean(&finished.lod0, &adjacency, context.coastal_strip.is_some());
+            finished.material.set_sea_proximity(sea_proximity_strengths(
+                &finished.lod0,
+                &adjacency,
+                &ocean,
+            ));
+        }
+        return Ok((finished, distance_to_land, estuary_vertices));
+    }
+}
+
+#[derive(Default)]
+struct Vegetation {
+    reeds: ReedMeshes,
+    forest: ForestMeshes,
+    forest_stats: ForestGenerationStats,
+    ferns: FernMeshes,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn generate_vegetation(
+    seed: u64,
+    terrain: &Terrain,
+    material: &SurfaceMaterial,
+    river_bed: &[bool],
+    waterfall_feet: &[WaterfallFoot],
+    forced_rock: &[bool],
+    river_mesh: &Mesh,
+    decorations: &mut Decorations,
+    caves: &CaveSet,
+    coast: Option<CoastalStripField>,
+    forest_options: ForestOptions,
+    reed_options: ReedOptions,
+    fern_options: FernOptions,
+    report: impl Fn(GenerationStage),
+) -> Result<Vegetation, String> {
+    let coastal_plant_depths = coast.map(|coast| {
+        terrain
+            .mesh()
+            .vertices
+            .iter()
+            .zip(material.depths())
+            .map(|(&point, &depth)| {
+                if CoastalStripField::is_rear_support(point) {
+                    0.0
+                } else {
+                    depth * coast.soil_richness(point.truncate())
+                }
+            })
+            .collect::<Vec<_>>()
+    });
+    let plant_depths = coastal_plant_depths
+        .as_deref()
+        .unwrap_or_else(|| material.depths());
+    report(GenerationStage::Reeds);
+    let reeds = generate_reeds(
+        seed,
+        terrain.mesh(),
+        ReedSurface {
+            river_bed,
+            deposited_depths: plant_depths,
+            sea_proximity: material.sea_proximities(),
+            forced_rock,
+            stones: decorations.stone_vertices(),
+            waterfall_feet,
+        },
+        reed_options,
+    )?;
+    report(GenerationStage::Forest);
+    let (forest, forest_stats) = crate::forest::generate_forest_with_caves(
+        seed,
+        terrain,
+        crate::forest::ForestSurface {
+            river_bed,
+            stones: decorations.stone_vertices(),
+            reeds: reeds.forest_exclusion_vertices(),
+            deposited_depths: plant_depths,
+            sea_proximity: material.sea_proximities(),
+        },
+        forest_options,
+        caves,
+    )?;
+    decorations.set_tree_anchors(forest.placements().iter().map(|placement| placement.anchor));
+    report(GenerationStage::Shrubs);
+    decorations.bushes = forest_edge_shrubs::scatter(
+        seed,
+        ShrubSurface {
+            terrain,
+            water: river_mesh,
+            forest: &forest,
+            caves,
+            boulders: &decorations.boulders,
+        },
+    );
+    if coast.is_some() {
+        let radius = forest_edge_shrubs::SHRUB_RADIUS_METRES / ISLAND_WORLD_METRES;
+        decorations
+            .bushes
+            .retain(|&point| !CoastalStripField::is_rear_support(point + Vec3::Y * radius));
+    }
+    report(GenerationStage::Ferns);
+    let ferns = generate_ferns_with_caves(
+        seed,
+        terrain,
+        &forest,
+        FernSurface {
+            river_bed,
+            deposited_depths: plant_depths,
+            sea_proximity: material.sea_proximities(),
+            forced_rock,
+            stones: decorations.stone_vertices(),
+            reeds: reeds.forest_exclusion_vertices(),
+            snowline_metres: forest_options.snowline_metres,
+        },
+        fern_options,
+        caves,
+    )?;
+    Ok(Vegetation {
+        reeds,
+        forest,
+        forest_stats,
+        ferns,
+    })
 }
 
 impl Island {
@@ -793,7 +1003,31 @@ impl Island {
         )
     }
 
-    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    pub(crate) fn generate_polar_coastal_strip(
+        seed: u64,
+        options: IslandOptions,
+        strip: CoastalStripOptions,
+        cave_options: CaveOptions,
+        network_options: CaveNetworkOptions,
+        walk_options: CaveWalkOptions,
+        progress: Option<&AtomicU32>,
+    ) -> Result<Self, String> {
+        Self::generate_landform(
+            seed,
+            options,
+            TerrainShape::PolarCoast(strip),
+            ForestOptions::default(),
+            ReedOptions::default(),
+            FernOptions::default(),
+            cave_options,
+            network_options,
+            walk_options,
+            GenerationMethod::Cpu,
+            progress,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn generate_with_shape(
         seed: u64,
         options: IslandOptions,
@@ -807,9 +1041,42 @@ impl Island {
         method: GenerationMethod,
         progress: Option<&AtomicU32>,
     ) -> Result<Self, String> {
-        let strip_options = strip_options
-            .map(|strip| strip.validate(options))
-            .transpose()?;
+        Self::generate_landform(
+            seed,
+            options,
+            strip_options.map_or(TerrainShape::Island, TerrainShape::CoastalStrip),
+            forest_options,
+            reed_options,
+            fern_options,
+            cave_options,
+            network_options,
+            walk_options,
+            method,
+            progress,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn generate_landform(
+        seed: u64,
+        options: IslandOptions,
+        shape: TerrainShape,
+        forest_options: ForestOptions,
+        reed_options: ReedOptions,
+        fern_options: FernOptions,
+        cave_options: CaveOptions,
+        network_options: CaveNetworkOptions,
+        walk_options: CaveWalkOptions,
+        method: GenerationMethod,
+        progress: Option<&AtomicU32>,
+    ) -> Result<Self, String> {
+        let polar_coast = matches!(shape, TerrainShape::PolarCoast(_));
+        let strip_options = match shape {
+            TerrainShape::Island => None,
+            TerrainShape::CoastalStrip(strip) | TerrainShape::PolarCoast(strip) => {
+                Some(strip.validate(options)?)
+            }
+        };
         if strip_options.is_some() && method != GenerationMethod::Cpu {
             return Err(
                 "coastal strips currently require CPU generation to preserve seam constraints"
@@ -851,64 +1118,19 @@ impl Island {
         let (lod0, material) = generate_broad_lod0(&lod1, material, context, &mut scratch)?;
         report(GenerationStage::SurfaceDetail);
         let (lod0, material) = generate_detail_lod0(lod0, material, context, &mut scratch)?;
-        report(GenerationStage::Rivers);
-        let mut river_terrain = lod0;
-        let mut remaining_outlet_regrades = 2;
-        let mut estuary_vertices = Vec::new();
-        let (finished, distance_to_land) = loop {
-            let mut finished = generate_final_rivers(
-                seed,
-                &river_terrain,
-                &material,
-                context.river_source_rule,
-                options.river_channel_settings(),
-                context.coastal_strip,
-                &scratch.river_sources,
-            )?;
-            let mut distance_to_land = finish_river_terrain(
-                &mut finished,
-                context.coastal_strip,
+        let (finished, distance_to_land, estuary_vertices) = if polar_coast {
+            let (finished, distance_to_land) = finish_without_rivers(
+                lod0,
+                material,
+                context
+                    .coastal_strip
+                    .expect("polar terrain has a coastal field"),
                 options.seabed_depth_distance_ratio,
             );
-            let restored_bed = LakeWater::lower_estuary_bed(&mut finished.lod0, &estuary_vertices);
-            let estuary = finish_lake_banks(&mut finished, context.coastal_strip);
-            if !estuary.is_empty() {
-                // Run the ordinary river-mouth grading against the new shoreline.
-                // The added coastal support vertices are regenerated on this pass.
-                if remaining_outlet_regrades > 0
-                    && regrade_estuary_outlets(
-                        &mut river_terrain,
-                        &estuary,
-                        context.coastal_strip.is_some(),
-                    )
-                {
-                    remaining_outlet_regrades -= 1;
-                    estuary_vertices.resize(river_terrain.vertices.len(), false);
-                    for (retained, lowered) in estuary_vertices.iter_mut().zip(estuary) {
-                        *retained |= lowered;
-                    }
-                    continue;
-                }
-                estuary_vertices.resize(finished.lod0.vertices.len(), false);
-                for (retained, lowered) in estuary_vertices.iter_mut().zip(estuary) {
-                    *retained |= lowered;
-                }
-            }
-            if restored_bed || !estuary_vertices.is_empty() {
-                distance_to_land = measure_distance_to_land(&finished.lod0, context.coastal_strip);
-                let adjacency = finished.lod0.adjacency();
-                let ocean = LakeWater::open_ocean(
-                    &finished.lod0,
-                    &adjacency,
-                    context.coastal_strip.is_some(),
-                );
-                finished.material.set_sea_proximity(sea_proximity_strengths(
-                    &finished.lod0,
-                    &adjacency,
-                    &ocean,
-                ));
-            }
-            break (finished, distance_to_land);
+            (finished, distance_to_land, Vec::new())
+        } else {
+            report(GenerationStage::Rivers);
+            finish_with_rivers(lod0, &material, context, &scratch.river_sources)?
         };
         let FinalRiverGeneration {
             mut lod0,
@@ -921,9 +1143,13 @@ impl Island {
             mut river_coverage,
             waterfall_feet,
         } = finished;
-        report(GenerationStage::Lakes);
-        let (mut river_mesh, lake_mesh, lake_shore) =
-            lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed);
+        let (mut river_mesh, lake_mesh, lake_shore) = lake_water.map_or_else(
+            || (Mesh::default(), Mesh::default(), Vec::new()),
+            |lake_water| {
+                report(GenerationStage::Lakes);
+                lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed)
+            },
+        );
         let estuary_locks = estuary_lock_keys(&lod0, &estuary_vertices);
         report(GenerationStage::DistantTerrain);
         let lod0_index = {
@@ -949,17 +1175,19 @@ impl Island {
                 )
             }
         };
-        report(GenerationStage::RiverBanks);
-        let lake_contacts: HashSet<_> = lake_mesh
-            .vertices
-            .iter()
-            .map(|point| point.to_array().map(f32::to_bits))
-            .collect();
-        let shared_water =
-            |point: Vec3| lake_contacts.contains(&point.to_array().map(f32::to_bits));
-        bury_river_banks(&mut river_mesh, &lod0, &lod0_index, shared_water);
-        river_mesh = crate::rivers::clip_river_above_sea(river_mesh);
-        encode_bank_distance_preserving(&mut river_mesh, shared_water);
+        if !polar_coast {
+            report(GenerationStage::RiverBanks);
+            let lake_contacts: HashSet<_> = lake_mesh
+                .vertices
+                .iter()
+                .map(|point| point.to_array().map(f32::to_bits))
+                .collect();
+            let shared_water =
+                |point: Vec3| lake_contacts.contains(&point.to_array().map(f32::to_bits));
+            bury_river_banks(&mut river_mesh, &lod0, &lod0_index, shared_water);
+            river_mesh = crate::rivers::clip_river_above_sea(river_mesh);
+            encode_bank_distance_preserving(&mut river_mesh, shared_water);
+        }
         let lake_index =
             (!lake_mesh.triangles.is_empty()).then(|| super::TriangleIndex::new(&lake_mesh));
         report(GenerationStage::TerrainIndex);
@@ -997,9 +1225,13 @@ impl Island {
         append_lake_water(&mut river_mesh, lake_mesh);
         // River coverage is recorded before the lake cut. Place the stones on
         // the final terrain, shared by the rendered mesh and collision surface.
-        river_coverage.resize(terrain.vertex_count(), 0);
         report(GenerationStage::Rocks);
-        let mut river_rock_mesh = generate_river_rock_mesh(seed, terrain.mesh(), &river_coverage);
+        let mut river_rock_mesh = if polar_coast {
+            Mesh::default()
+        } else {
+            river_coverage.resize(terrain.vertex_count(), 0);
+            generate_river_rock_mesh(seed, terrain.mesh(), &river_coverage)
+        };
         let (mut decorations, mut settled_rocks) =
             Decorations::generate(seed, &terrain, options.terrain_size as usize * 4, method)?;
         settled_rocks.retain(|rock| {
@@ -1009,89 +1241,37 @@ impl Island {
             )
         });
         decorations.boulders = append_settled_rocks(seed, &settled_rocks, &mut river_rock_mesh);
-        let coastal_plant_depths = context.coastal_strip.map(|coast| {
-            terrain
-                .mesh()
-                .vertices
-                .iter()
-                .zip(material.depths())
-                .map(|(&point, &depth)| {
-                    if CoastalStripField::is_rear_support(point) {
-                        0.0
-                    } else {
-                        depth * coast.soil_richness(point.truncate())
-                    }
-                })
-                .collect::<Vec<_>>()
-        });
-        let plant_depths = coastal_plant_depths
-            .as_deref()
-            .unwrap_or_else(|| material.depths());
-        report(GenerationStage::Reeds);
-        let reeds = generate_reeds(
-            seed,
-            terrain.mesh(),
-            ReedSurface {
-                river_bed: &river_bed,
-                deposited_depths: plant_depths,
-                sea_proximity: material.sea_proximities(),
-                forced_rock: &forced_rock,
-                stones: decorations.stone_vertices(),
-                waterfall_feet: &waterfall_feet,
-            },
-            reed_options,
-        )?;
-        report(GenerationStage::Forest);
-        let (forest, forest_stats) = crate::forest::generate_forest_with_caves(
-            seed,
-            &terrain,
-            crate::forest::ForestSurface {
-                river_bed: &river_bed,
-                stones: decorations.stone_vertices(),
-                reeds: reeds.forest_exclusion_vertices(),
-                deposited_depths: plant_depths,
-                sea_proximity: material.sea_proximities(),
-            },
-            forest_options,
-            &caves,
-        )?;
-        decorations.set_tree_anchors(forest.placements().iter().map(|placement| placement.anchor));
-        report(GenerationStage::Shrubs);
-        decorations.bushes = forest_edge_shrubs::scatter(
-            seed,
-            ShrubSurface {
-                terrain: &terrain,
-                water: &river_mesh,
-                forest: &forest,
-                caves: &caves,
-                boulders: &decorations.boulders,
-            },
-        );
-        if context.coastal_strip.is_some() {
-            let radius = forest_edge_shrubs::SHRUB_RADIUS_METRES / ISLAND_WORLD_METRES;
-            decorations
-                .bushes
-                .retain(|&point| !CoastalStripField::is_rear_support(point + Vec3::Y * radius));
-        }
-        report(GenerationStage::Ferns);
-        let ferns = generate_ferns_with_caves(
-            seed,
-            &terrain,
-            &forest,
-            FernSurface {
-                river_bed: &river_bed,
-                deposited_depths: plant_depths,
-                sea_proximity: material.sea_proximities(),
-                forced_rock: &forced_rock,
-                stones: decorations.stone_vertices(),
-                reeds: reeds.forest_exclusion_vertices(),
-                snowline_metres: forest_options.snowline_metres,
-            },
-            fern_options,
-            &caves,
-        )?;
+        let Vegetation {
+            reeds,
+            forest,
+            forest_stats,
+            ferns,
+        } = if polar_coast {
+            Vegetation::default()
+        } else {
+            generate_vegetation(
+                seed,
+                &terrain,
+                &material,
+                &river_bed,
+                &waterfall_feet,
+                &forced_rock,
+                &river_mesh,
+                &mut decorations,
+                &caves,
+                context.coastal_strip,
+                forest_options,
+                reed_options,
+                fern_options,
+                report,
+            )?
+        };
         report(GenerationStage::Materials);
-        let mut forest_floor = forest_floor_mask(seed, terrain.mesh(), forest.placements());
+        let mut forest_floor = if polar_coast {
+            vec![false; terrain.vertex_count()]
+        } else {
+            forest_floor_mask(seed, terrain.mesh(), forest.placements())
+        };
         for &vertex in ferns.support_vertices() {
             if let Some(value) = forest_floor.get_mut(vertex as usize) {
                 *value = true;
@@ -1122,6 +1302,7 @@ impl Island {
             seed,
             options,
             coastal_strip: strip_options,
+            polar_coast,
             generation_method: method,
             terrain,
             material,
@@ -1162,6 +1343,10 @@ impl Island {
     #[must_use]
     pub const fn options(&self) -> IslandOptions {
         self.options
+    }
+
+    pub(crate) const fn is_polar_coast(&self) -> bool {
+        self.polar_coast
     }
 
     #[must_use]
@@ -1395,6 +1580,9 @@ impl Island {
     #[must_use]
     pub fn foliage_map(&self, dimension: u32) -> Vec<u32> {
         let mut map = vec![0_u32; dimension as usize * dimension as usize];
+        if self.polar_coast {
+            return map;
+        }
         let put = |map: &mut [u32], points: &[Vec3], shift: u32, value: u32| {
             for point in points {
                 let x = (point.x * (dimension - 1) as f32).round() as usize;
@@ -1580,6 +1768,9 @@ impl Island {
                         weights.x = (weights.x - 1.0).mul_add(richness, 1.0);
                     }
                     weights.y *= richness;
+                }
+                if self.polar_coast {
+                    weights.y = 0.0;
                 }
                 weights
             })

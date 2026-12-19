@@ -47,6 +47,31 @@ namespace Motu.Interop
             finally { pin.Free(); }
         }
 
+        [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr CreateMotuPolarCoastalStripV1(int seed, ref MotuNative.Options options,
+            ref CaveNative.Options caves, ref CaveNative.NetworkOptions network, ref CaveNative.WalkOptions walk,
+            ref CoastalStripNative.Options strip, IntPtr progress);
+
+        internal static IntPtr CreatePolarCoast(int seed, ref MotuNative.Options options,
+            ref CaveNative.Options caves, ref CaveNative.NetworkOptions network, ref CaveNative.WalkOptions walk,
+            ref CoastalStripNative.Options strip, NativeGenerationProgress progress)
+        {
+            // Horizon-only generation has no progress reader.
+            GCHandle pin = default;
+            try
+            {
+                if (progress != null) pin = GCHandle.Alloc(progress.word, GCHandleType.Pinned);
+                return CreateMotuPolarCoastalStripV1(seed, ref options, ref caves, ref network, ref walk,
+                    ref strip, pin.IsAllocated ? pin.AddrOfPinnedObject() : IntPtr.Zero);
+            }
+            catch (EntryPointNotFoundException error)
+            {
+                // Falling back to the ordinary coast would pollute the polar snapshot cache.
+                throw new InvalidOperationException("Polar coasts require the updated Motu library. Restart Unity after installing it.", error);
+            }
+            finally { if (pin.IsAllocated) pin.Free(); }
+        }
+
         // Both signatures bind the same function. A null strip selects an ordinary island.
         [DllImport("motu", EntryPoint = "CreateMotuWithProgressV1", CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr CreateIsland(int seed, ref MotuNative.Options options,

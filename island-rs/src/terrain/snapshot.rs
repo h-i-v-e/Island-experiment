@@ -27,7 +27,8 @@ use crate::{
 };
 
 const SNAPSHOT_MAGIC: [u8; 8] = *b"MOTUSNP\0";
-const SNAPSHOT_VERSION: u16 = 24;
+const SNAPSHOT_VERSION: u16 = 25;
+const PRE_POLAR_SNAPSHOT_VERSION: u16 = 24;
 const PREPARED_MAGIC: [u8; 8] = *b"MOTUPRP\0";
 const PREPARED_VERSION: u16 = 1;
 const PRE_WEATHERED_CAVES_VERSION: u16 = 23;
@@ -122,19 +123,25 @@ fn save_atomic(
     preparation: Option<Preparation<'_>>,
 ) -> io::Result<()> {
     validate_island(island)?;
+    let version = if island.polar_coast {
+        SNAPSHOT_VERSION
+    } else {
+        PRE_POLAR_SNAPSHOT_VERSION
+    };
     let format = if preparation.is_some() {
         Format::Prepared
     } else {
-        Format::Generated
+        Format::Generated(version)
     };
     write_atomic(path, format, |encoder| {
-        write_island(island, encoder, preparation)
+        write_island(island, encoder, version, preparation)
     })
 }
 
 fn write_island(
     island: &Island,
     encoder: &mut PayloadWriter,
+    version: u16,
     preparation: Option<Preparation<'_>>,
 ) -> io::Result<()> {
     let snapshot = IslandSnapshotRef {
@@ -161,7 +168,7 @@ fn write_island(
     };
     if let Some(prepared) = &preparation {
         encoder.write_all(prepared.key)?;
-        encoder.write_all(&SNAPSHOT_VERSION.to_le_bytes())?;
+        encoder.write_all(&version.to_le_bytes())?;
         encoder.write_all(&(prepared.town.len() as u64).to_le_bytes())?;
     }
     bincode_options()
@@ -173,6 +180,11 @@ fn write_island(
     bincode_options()
         .serialize_into(&mut *encoder, &island.estuary_locks)
         .map_err(invalid_data)?;
+    if version > PRE_POLAR_SNAPSHOT_VERSION {
+        bincode_options()
+            .serialize_into(&mut *encoder, &island.polar_coast)
+            .map_err(invalid_data)?;
+    }
     if let Some(prepared) = &preparation {
         prepared::write(island, &mut *encoder)?;
         encoder.write_all(prepared.town)?;
@@ -234,7 +246,7 @@ fn save_to_temporary_file(
 }
 
 pub(super) fn load(path: &Path) -> io::Result<Island> {
-    let (version, mut decoder) = open_payload(path, Format::Generated)?;
+    let (version, mut decoder) = open_payload(path, Format::Generated(SNAPSHOT_VERSION))?;
     read_island(&mut decoder, version)
 }
 
@@ -279,7 +291,11 @@ fn read_island(mut decoder: &mut impl Read, version: u16) -> io::Result<Island> 
     } else {
         Vec::new()
     };
-    snapshot.into_island(version, coastal_strip, estuary_locks)
+    let polar_coast = version > PRE_POLAR_SNAPSHOT_VERSION
+        && bincode_options()
+            .deserialize_from(&mut decoder)
+            .map_err(invalid_data)?;
+    snapshot.into_island(version, coastal_strip, estuary_locks, polar_coast)
 }
 
 impl IslandSnapshotOwned {
@@ -288,6 +304,7 @@ impl IslandSnapshotOwned {
         version: u16,
         coastal_strip: Option<CoastalStripOptions>,
         estuary_locks: Vec<[u32; 2]>,
+        polar_coast: bool,
     ) -> io::Result<Island> {
         validate_mesh(&self.terrain.mesh, "terrain")?;
         if estuary_locks.len() > self.terrain.vertex_count()
@@ -326,6 +343,8 @@ impl IslandSnapshotOwned {
         self.options.validate().map_err(invalid_data)?;
         if let Some(strip) = coastal_strip {
             strip.validate(self.options).map_err(invalid_data)?;
+        } else if polar_coast {
+            return Err(invalid_data("polar terrain requires a coastal section"));
         }
         self.forest_options.validate().map_err(invalid_data)?;
 
@@ -347,6 +366,7 @@ impl IslandSnapshotOwned {
             seed: self.seed,
             options: self.options,
             coastal_strip,
+            polar_coast,
             generation_method: self.generation_method,
             terrain: self.terrain,
             material: self.material,
@@ -421,7 +441,7 @@ fn validate_geometry(mesh: &Mesh, label: &str) -> io::Result<()> {
 
 #[derive(Clone, Copy)]
 enum Format {
-    Generated,
+    Generated(u16),
     Prepared,
     #[cfg(feature = "surface-atlas")]
     Atlas,
@@ -430,7 +450,7 @@ enum Format {
 impl Format {
     fn header(self) -> ([u8; 8], u16) {
         match self {
-            Self::Generated => (SNAPSHOT_MAGIC, SNAPSHOT_VERSION),
+            Self::Generated(version) => (SNAPSHOT_MAGIC, version),
             Self::Prepared => (PREPARED_MAGIC, PREPARED_VERSION),
             #[cfg(feature = "surface-atlas")]
             Self::Atlas => (atlas::MAGIC, atlas::VERSION),
@@ -446,12 +466,13 @@ fn read_header(file: &mut File, format: Format) -> io::Result<(u16, u64)> {
     }
     let version = read_u16(file)?;
     let supported = match format {
-        Format::Generated => matches!(
+        Format::Generated(_) => matches!(
             version,
             PRE_SHRUB_SNAPSHOT_VERSION
                 | PRE_DESERT_SNAPSHOT_VERSION
                 | PRE_ESTUARY_SNAPSHOT_VERSION
                 | PRE_WEATHERED_CAVES_VERSION
+                | PRE_POLAR_SNAPSHOT_VERSION
                 | SNAPSHOT_VERSION
         ),
         Format::Prepared => version == PREPARED_VERSION,
@@ -548,6 +569,78 @@ fn invalid_data(error: impl std::fmt::Display) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polar_coast_has_no_river_or_vegetation_after_snapshot_roundtrips() {
+        use crate::caves::{CaveNetworkOptions, CaveOptions, CaveWalkOptions};
+
+        let island = Island::generate_polar_coastal_strip(
+            73,
+            IslandOptions {
+                terrain_size: 16,
+                ..IslandOptions::default()
+            },
+            CoastalStripOptions::default(),
+            CaveOptions::default(),
+            CaveNetworkOptions::default(),
+            CaveWalkOptions::default(),
+            None,
+        )
+        .unwrap();
+        let generated = temporary_path(&std::env::temp_dir().join("motu-polar-generated"));
+        let prepared = temporary_path(&std::env::temp_dir().join("motu-polar-prepared"));
+        let key = [8; 32];
+        save(&island, &generated).unwrap();
+        island.save_prepared_snapshot(&prepared, &key, &[]).unwrap();
+        let restored = load(&generated).unwrap();
+        let (restored_prepared, town) = Island::load_prepared_snapshot(&prepared, &key).unwrap();
+        fs::remove_file(generated).unwrap();
+        fs::remove_file(prepared).unwrap();
+
+        assert!(town.is_empty());
+        assert_eq!(island, restored);
+        assert_eq!(island, restored_prepared);
+        for section in [&island, &restored, &restored_prepared] {
+            assert!(section.is_polar_coast());
+            assert!(section.rivers().is_empty());
+            assert_eq!(section.river_mesh(), &Mesh::default());
+            assert!(section.waterfall_feet().is_empty());
+            assert_eq!(section.forest, ForestMeshes::default());
+            assert_eq!(section.reeds, ReedMeshes::default());
+            assert_eq!(section.ferns, FernMeshes::default());
+            assert!(section.decorations().trees().is_empty());
+            assert!(section.decorations().bushes().is_empty());
+            assert!(section.foliage_map(16).iter().all(|&pixel| pixel == 0));
+            assert!(section.forest_shadow_mask(16).is_none());
+            for lod in 0..=2 {
+                let mesh = section.lod(lod).unwrap();
+                assert!(mesh.vertices.iter().any(|vertex| vertex.z > 0.0));
+                assert!(mesh.vertices.iter().any(|vertex| vertex.z < 0.0));
+                let weights = section.surface_weights_for(mesh);
+                assert!(
+                    weights
+                        .iter()
+                        .all(|weight| weight.y == 0.0 && weight.z == 0.0)
+                );
+                #[cfg(feature = "surface-atlas")]
+                assert!(
+                    section
+                        .unity_surface_weights_for(mesh)
+                        .iter()
+                        .all(|weight| weight.y == 0.0 && weight.z == 0.0)
+                );
+            }
+            assert!(!section.horizon_mesh().triangles.is_empty());
+            assert!(
+                section
+                    .sea_mask(16, 16)
+                    .unwrap()
+                    .rgba()
+                    .chunks_exact(4)
+                    .all(|pixel| pixel[2] == 0)
+            );
+        }
+    }
 
     #[test]
     fn legacy_snapshot_replaces_generic_bushes_using_its_saved_forest() {
@@ -736,6 +829,7 @@ mod tests {
                     ..IslandOptions::default()
                 },
                 coastal_strip: None,
+                polar_coast: false,
                 generation_method: GenerationMethod::Cpu,
                 material: TerrainMaterialField {
                     values: vec![crate::Vec4::ZERO; vertex_count],
@@ -791,7 +885,7 @@ mod tests {
         let mut file = File::create(path).unwrap();
         write_header(
             &mut file,
-            Format::Generated,
+            Format::Generated(PRE_POLAR_SNAPSHOT_VERSION),
             u64::try_from(compressed.len()).unwrap(),
             checksum,
         )
