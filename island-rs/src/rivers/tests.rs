@@ -2278,6 +2278,153 @@ fn a_later_local_bed_correction_does_not_pull_the_established_receiver_down() {
     assert!(budgets.iter().any(|budget| budget.bedrock_eroded > 0.0));
 }
 
+// A branch meets a flat trunk at a shared vertex, one metre per grid edge.
+fn tributary_profile(
+    length: usize,
+    height: impl Fn(usize) -> f32,
+    reject_sites: bool,
+) -> RiverNetwork {
+    let mut mesh = Mesh::default();
+    let vertex = |x: usize, y: usize| y * 41 + x;
+    for y in 0..13 {
+        for x in 0..41 {
+            let height = if x < 36 { height(36 - x) } else { 5.6 };
+            mesh.vertices
+                .push(Vec3::new(x as f32, y as f32, height) / ISLAND_WORLD_METRES);
+            if x > 0 && y > 0 {
+                let i = vertex(x, y) as u32;
+                mesh.triangles.extend([i - 42, i - 41, i, i - 42, i, i - 1]);
+            }
+        }
+    }
+    let node = |vertex: usize| RiverNode {
+        vertex,
+        flow: 10,
+        surface: mesh.vertices[vertex].z,
+        position: mesh.vertices[vertex],
+    };
+    let rivers = vec![
+        River {
+            nodes: (1..12).map(|y| node(vertex(36, y))).collect(),
+            join: None,
+        },
+        River {
+            nodes: (36 - length..=36).map(|x| node(vertex(x, 6))).collect(),
+            join: Some(0),
+        },
+    ];
+    let settings = RiverChannelSettings {
+        maximum_width: 5.0 / ISLAND_WORLD_METRES,
+        maximum_depth: 1.0 / ISLAND_WORLD_METRES,
+        ..RiverChannelSettings::default()
+    };
+    let mut network = RiverNetwork {
+        lakes: lakes::Lakes::default(),
+        waterfalls: rivers.iter().map(|r| vec![false; r.nodes.len()]).collect(),
+        cross_sections: target_cross_sections(&rivers, settings),
+        rivers,
+        join_vertices: vec![None, Some(vertex(36, 6))],
+        river_mesh_ends: vec![None; 2],
+        max_flow: 10,
+        max_height: 0.2,
+        ocean: vec![false; mesh.vertices.len()],
+        perimeter: mesh.perimeter_mask(),
+    };
+    let rejected = if reject_sites {
+        (0..mesh.vertices.len()).collect()
+    } else {
+        HashSet::new()
+    };
+    assert!(network.prepare_valid_channel_profiles(
+        &mesh,
+        &mesh.adjacency(),
+        1.0 / ISLAND_WORLD_METRES,
+        RiverCarveOptions {
+            form_deltas: false,
+            waterfall_placement: WaterfallPlacement::Enabled,
+            channel_settings: settings,
+            rejected_waterfall_vertices: &rejected,
+        },
+    ));
+    network
+}
+
+#[test]
+fn confluence_drop_has_a_separate_lip_and_level_landing() {
+    // The 1.2 m terminal mismatch is below the normal waterfall threshold.
+    let network = tributary_profile(35, |_| 6.8, false);
+    let level = network.rivers[0].nodes[5].surface;
+    let nodes = &network.rivers[1].nodes;
+    let lip = network.waterfalls[1]
+        .iter()
+        .rposition(|&fall| fall)
+        .unwrap();
+    assert!(lip > 0 && lip + 7 < nodes.len());
+    assert!((nodes[lip].surface - level) * ISLAND_WORLD_METRES > 1.0);
+    assert!(
+        nodes[lip + 1..]
+            .iter()
+            .all(|node| node.surface.to_bits() == level.to_bits())
+    );
+    assert!(network.waterfalls[0].iter().all(|&fall| !fall));
+}
+
+#[test]
+fn blocked_confluence_grades_the_approach_without_a_terminal_cliff() {
+    let network = tributary_profile(35, |_| 6.8, true);
+    let nodes = &network.rivers[1].nodes;
+    let level = network.rivers[0].nodes[5].surface;
+    assert!(network.waterfalls[1].iter().all(|&fall| !fall));
+    assert!((nodes[0].surface - level) * ISLAND_WORLD_METRES > 1.0);
+    assert!(nodes.windows(2).all(|pair| {
+        let drop = (pair[0].surface - pair[1].surface) * ISLAND_WORLD_METRES;
+        (0.0..0.2).contains(&drop)
+    }));
+    assert!(
+        nodes
+            .iter()
+            .rev()
+            .take(6)
+            .all(|node| node.surface.to_bits() == level.to_bits())
+    );
+}
+
+#[test]
+fn short_confluence_shares_the_available_run_between_grade_and_landing() {
+    let network = tributary_profile(6, |_| 6.8, false);
+    let nodes = &network.rivers[1].nodes;
+    assert!(network.waterfalls[1].iter().all(|&fall| !fall));
+    assert!(nodes[..=4].windows(2).all(|w| w[0].surface > w[1].surface));
+    assert_eq!(nodes[5].surface.to_bits(), nodes[6].surface.to_bits());
+    assert_eq!(
+        nodes[6].surface.to_bits(),
+        network.rivers[0].nodes[5].surface.to_bits()
+    );
+}
+
+#[test]
+fn confluence_correction_stops_below_an_earlier_unsupported_step() {
+    let network = tributary_profile(
+        35,
+        |distance| match distance {
+            0..7 => 5.6,
+            7..15 => 10.0,
+            _ => 15.0,
+        },
+        true,
+    );
+    let nodes = &network.rivers[1].nodes;
+    assert!(network.waterfalls[1].iter().all(|&fall| !fall));
+    assert!((nodes[20].surface - nodes[21].surface) * ISLAND_WORLD_METRES > 4.9);
+    assert!((nodes[21].surface - nodes[35].surface) * ISLAND_WORLD_METRES > 4.0);
+    assert!(
+        nodes[21..]
+            .windows(2)
+            .all(|w| (w[0].surface - w[1].surface) * ISLAND_WORLD_METRES < 0.6)
+    );
+    assert_eq!(nodes[34].surface.to_bits(), nodes[35].surface.to_bits());
+}
+
 #[test]
 fn nearby_river_pushes_a_waterfall_drop_upstream() {
     let mut mesh = Mesh {

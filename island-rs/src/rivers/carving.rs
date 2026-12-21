@@ -467,6 +467,10 @@ pub(super) fn carve_bed_reach(
     }
 }
 
+fn waterfall_reach_length(half_width: f32) -> f32 {
+    WATERFALL_SUPPORT_RUN + half_width * (1.0 + WATERFALL_LANDING_LENGTH_MULTIPLIER)
+}
+
 pub(super) fn form_stepped_profile(
     nodes: &mut [RiverNode],
     waterfalls: &mut [bool],
@@ -510,10 +514,7 @@ pub(super) fn form_stepped_profile(
     let mut reach_length = 0.0_f32;
     let mut reach_half_width = 0.0_f32;
     for index in (1..end).rev() {
-        reach_length += nodes[index]
-            .position
-            .truncate()
-            .distance(nodes[index + 1].position.truncate());
+        reach_length += horizontal_distance(nodes[index], nodes[index + 1]);
         reach_half_width = reach_half_width.max(
             cross_sections
                 .get(index)
@@ -524,8 +525,7 @@ pub(super) fn form_stepped_profile(
             .sqrt();
         let target_fall = (maximum_fall - minimum_fall).mul_add(gradient_response, minimum_fall);
         let profile_reach_length = gentle_reach_length * (1.0 - gradient_response * 0.9);
-        let support_length =
-            WATERFALL_SUPPORT_RUN + reach_half_width * (1.0 + WATERFALL_LANDING_LENGTH_MULTIPLIER);
+        let support_length = waterfall_reach_length(reach_half_width);
         let available_rise = nodes[index].surface - level;
         if reach_length < profile_reach_length.max(support_length) || available_rise < target_fall {
             continue;
@@ -882,6 +882,23 @@ impl WaterfallSearch<'_> {
             })
     }
 
+    fn can_place(self, relocation: &WaterfallRelocation<'_>, segment: usize, height: f32) -> bool {
+        self.clear(relocation, segment, height)
+            && !relocation
+                .clearance
+                .conflicts(relocation.river, self.mesh, self.nodes, segment)
+            && relocation.site.is_none_or(|environment| {
+                valid_waterfall_site(
+                    self.mesh,
+                    self.nodes,
+                    segment,
+                    height,
+                    self.sections,
+                    environment,
+                )
+            })
+    }
+
     fn select(
         self,
         relocation: &WaterfallRelocation<'_>,
@@ -904,23 +921,7 @@ impl WaterfallSearch<'_> {
                     || (self.nodes[segment].surface - self.nodes[segment + 1].surface).abs()
                         <= f32::EPSILON)
                     && spacing(segment)
-                    && self.clear(relocation, segment, drop.height)
-                    && !relocation.clearance.conflicts(
-                        relocation.river,
-                        self.mesh,
-                        self.nodes,
-                        segment,
-                    )
-                    && relocation.site.is_none_or(|environment| {
-                        valid_waterfall_site(
-                            self.mesh,
-                            self.nodes,
-                            segment,
-                            drop.height,
-                            self.sections,
-                            environment,
-                        )
-                    })
+                    && self.can_place(relocation, segment, drop.height)
             })
             .or_else(|| {
                 // Preserve the coarse pass's foreign-river fallback, while still
@@ -939,6 +940,122 @@ impl WaterfallSearch<'_> {
                 .expect("selected waterfall has a finite support rectangle");
         patch.river = relocation.river as u32;
         relocation.patches.push(patch);
+    }
+}
+
+impl WaterfallRelocation<'_> {
+    /// A receiver can sit well below the terrain at the shared vertex. Merely
+    /// snapping that vertex leaves a steep, unmarked edge across the junction.
+    /// Keep the correction in the last reach, before bed and bank carving.
+    pub(super) fn finish_confluence(
+        &mut self,
+        mesh: &Mesh,
+        nodes: &mut [RiverNode],
+        waterfalls: &mut [bool],
+        sections: &[RiverCrossSection],
+        drops: &[WaterfallDrop],
+    ) {
+        let Some(section) = sections.last() else {
+            return;
+        };
+        let landing =
+            waterfall_reach_length(section.target_half_width.max(WATERFALL_TARGET_EDGE_LENGTH));
+        let Some(start) = confluence_approach(nodes, drops, landing) else {
+            return;
+        };
+
+        let end = nodes.len() - 1;
+        let join = nodes[end];
+        let previous = waterfalls[..end].iter().rposition(|&fall| fall);
+        let search = WaterfallSearch {
+            mesh,
+            nodes,
+            sections,
+        };
+        // Check straight-line clearance too. A bend can consume the entire
+        // landing distance while still sitting beside the receiver.
+        let lip = (start + 1..end).rev().find(|&segment| {
+            let upper = nodes[segment];
+            horizontal_distance(upper, join) >= landing
+                && previous.is_none_or(|lip| {
+                    has_downstream_waterfall_spacing(nodes, sections, lip, Some(segment))
+                })
+                && search.can_place(self, segment, upper.surface - join.surface)
+        });
+        if let Some(lip) = lip {
+            search.reserve(self, lip, nodes[lip].surface - join.surface);
+            waterfalls[lip] = true;
+            for node in &mut nodes[lip + 1..] {
+                node.surface = join.surface;
+            }
+        } else {
+            grade_confluence(&mut nodes[start..], landing);
+        }
+    }
+}
+
+fn horizontal_distance(a: RiverNode, b: RiverNode) -> f32 {
+    a.position.truncate().distance(b.position.truncate())
+}
+
+/// Look for a steep edge inside the landing. Allow two more landing lengths
+/// to find a clear site, even if the channels continue alongside one another.
+/// Only an unsupported drop inside the junction itself may move with it.
+fn confluence_approach(
+    nodes: &[RiverNode],
+    drops: &[WaterfallDrop],
+    landing: f32,
+) -> Option<usize> {
+    let end = nodes.len().checked_sub(1)?;
+    let mut start = end;
+    let mut distance = 0.0;
+    let mut steep = false;
+    let mut upstream_drops = drops.iter().rev().enumerate().peekable();
+    for segment in (0..end).rev() {
+        if let Some((index, drop)) = upstream_drops.next_if(|(_, drop)| drop.segment == segment)
+            && (drop.placed || index > 0 || distance >= landing)
+        {
+            break;
+        }
+        let upper = nodes[segment];
+        let lower = nodes[segment + 1];
+        let length = horizontal_distance(upper, lower);
+        if distance < landing {
+            steep |= upper.surface - lower.surface
+                > length * MAXIMUM_GENTLE_RIVER_GRADE + RIVER_SURFACE_OFFSET;
+        }
+        start = segment;
+        distance += length;
+        if (!steep && distance >= landing) || distance >= 3.0 * landing {
+            break;
+        }
+    }
+    (steep && start + 1 < end).then_some(start)
+}
+
+/// A short or obstructed branch may have no safe bank-to-bank face. Spread
+/// the change over the available run, keeping the source and a level outlet.
+fn grade_confluence(nodes: &mut [RiverNode], landing: f32) {
+    let end = nodes.len() - 1;
+    let level = nodes[end].surface;
+    let rise = nodes[0].surface - level;
+    let run = nodes
+        .windows(2)
+        .map(|w| horizontal_distance(w[0], w[1]))
+        .sum::<f32>();
+    let mut flat = landing
+        .min(run / 3.0)
+        .max(horizontal_distance(nodes[end - 1], nodes[end]));
+    let mut distance = 0.0;
+    for i in (1..end).rev() {
+        distance += horizontal_distance(nodes[i], nodes[i + 1]);
+        // An unplaced step can already have a low shelf. End the grade at
+        // its upstream edge or the last part of the drop stays on one edge.
+        if nodes[i].surface <= level + f32::EPSILON {
+            flat = flat.max(distance);
+        }
+        let fraction = (distance - flat).max(0.0) / (run - flat).max(f32::EPSILON);
+        nodes[i].surface = nodes[i].surface.min(level + rise * fraction);
     }
 }
 
@@ -1054,12 +1171,7 @@ fn has_downstream_waterfall_spacing(
 
     let reach_length = nodes[segment..=downstream_segment]
         .windows(2)
-        .map(|pair| {
-            pair[0]
-                .position
-                .truncate()
-                .distance(pair[1].position.truncate())
-        })
+        .map(|pair| horizontal_distance(pair[0], pair[1]))
         .sum::<f32>();
     let reach_half_width = cross_sections
         .get(segment..downstream_segment)
@@ -1067,9 +1179,7 @@ fn has_downstream_waterfall_spacing(
         .flatten()
         .map(|section| section.target_half_width)
         .fold(0.0_f32, f32::max);
-    let required_reach =
-        WATERFALL_SUPPORT_RUN + reach_half_width * (1.0 + WATERFALL_LANDING_LENGTH_MULTIPLIER);
-    reach_length + f32::EPSILON >= required_reach
+    reach_length + f32::EPSILON >= waterfall_reach_length(reach_half_width)
 }
 
 pub(super) fn river_ocean_entry(

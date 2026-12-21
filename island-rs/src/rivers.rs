@@ -1039,8 +1039,9 @@ impl RiverNetwork {
         options: RiverCarveOptions<'_>,
     ) {
         let mut scratch = RiverProfileScratch::default();
-        let mut ocean_entries = vec![None; self.rivers.len()];
-        for (river_index, ocean_entry) in ocean_entries.iter_mut().enumerate() {
+        // Finish each receiver, including relocated drops, before its tributaries
+        // read the junction height. Join targets always have lower indices.
+        for river_index in 0..self.rivers.len() {
             let environment = RiverProfileEnvironment {
                 mesh,
                 adjacency,
@@ -1048,7 +1049,7 @@ impl RiverNetwork {
             };
             let terminal_ocean = river_reaches_ocean(&self.rivers[river_index], &self.ocean);
             let downstream_surface = self.downstream_surface(river_index);
-            *ocean_entry = form_river_profile(
+            let ocean_entry = form_river_profile(
                 environment,
                 &mut self.rivers[river_index].nodes,
                 &mut self.waterfalls[river_index],
@@ -1068,13 +1069,7 @@ impl RiverNetwork {
             {
                 head.surface = level;
             }
-        }
-        // Join targets always have lower indices than their tributaries. Walk
-        // upstream branches first so a later, lower sibling cannot invalidate
-        // an already-reconciled confluence on their shared receiver.
-        self.reconcile_confluence_profiles();
-
-        for (river_index, &ocean_entry) in ocean_entries.iter().enumerate() {
+            self.reconcile_confluence_profile(river_index);
             let profile_end = ocean_entry.map_or_else(
                 || self.rivers[river_index].nodes.len().saturating_sub(1),
                 |ocean_entry| ocean_entry.saturating_sub(1),
@@ -1089,6 +1084,12 @@ impl RiverNetwork {
                     rejected,
                 });
             if let Some(clearance) = waterfall_clearance {
+                let mut relocation = WaterfallRelocation {
+                    clearance,
+                    patches: &mut scratch.waterfall_patches,
+                    site: site_environment,
+                    river: river_index,
+                };
                 // Optional waterfall support cannot invalidate a sea-connected
                 // river. Unplaced faces retain their local drop as ordinary
                 // graded water while other supported cascades remain active.
@@ -1097,15 +1098,25 @@ impl RiverNetwork {
                     &mut self.rivers[river_index].nodes,
                     &mut self.waterfalls[river_index],
                     profile_end,
-                    &mut WaterfallRelocation {
-                        clearance,
-                        patches: &mut scratch.waterfall_patches,
-                        site: site_environment,
-                        river: river_index,
-                    },
+                    &mut relocation,
                     &self.cross_sections[river_index],
                     &mut scratch.waterfall_drops,
                 );
+                // Valley shaping will lower the dry centreline by this depth.
+                // Leave submerged joins to the existing sea handoff.
+                if !options.form_deltas
+                    && self.rivers[river_index].join.is_some()
+                    && downstream_surface > PRECARVE_VALLEY_CENTRE_DEPTH
+                    && !self.river_hands_off_to_sea(river_index)
+                {
+                    relocation.finish_confluence(
+                        mesh,
+                        &mut self.rivers[river_index].nodes,
+                        &mut self.waterfalls[river_index],
+                        &self.cross_sections[river_index],
+                        &scratch.waterfall_drops,
+                    );
+                }
             }
             self.river_mesh_ends[river_index] = ocean_entry.map(|ocean_entry| {
                 river_mouth_transition(ocean_entry, &self.waterfalls[river_index]).river_mesh_end

@@ -347,9 +347,13 @@ their grade. Relocation stays inside the original neighbouring terrace; it
 cannot combine a whole cascade into one source-side drop. Unsupported faces
 retain their local grade and the connected river.
 Touching channel footprints now join through safe terrain edges before profiles
-are built. Larger catchments establish the receiving channel first; tributaries
-share its junction height. A higher established channel can capture a lower
-touching reach downhill. Contacts cannot cross a dry ridge or create a cycle.
+are built. Larger catchments establish the receiving channel first. Each
+tributary uses the receiver's final terrace height at the join. If its approach
+is steep, the generator walks upstream to find a supported waterfall with room
+for a level landing. Short or obstructed approaches spread the drop over the
+available channel while preserving the previous cascade. A higher established
+channel can capture a lower touching reach downhill. Contacts cannot cross a
+dry ridge or create a cycle.
 After each contact pass, catchment and configured widths are recalculated from
 the redirected drainage graph. Accepted junctions remain fixed during this solve,
 so resolution finishes without a source-count or iteration cap.
