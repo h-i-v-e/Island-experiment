@@ -24,7 +24,7 @@ use crate::forest::{
 };
 use crate::reeds::{ReedMeshTile, ReedMeshes, ReedOptions, ReedSurface, generate_reeds};
 use crate::rivers::{
-    LakeWater, RiverGenerationSettings, WaterfallFoot, encode_bank_distance_preserving,
+    LakeWater, RiverGenerationSettings, WaterBed, WaterfallFoot, encode_bank_distance_preserving,
     generate_river_rock_mesh,
 };
 
@@ -96,7 +96,6 @@ pub(super) struct FinalRiverGeneration {
     pub(super) rivers: Vec<River>,
     lake_water: Option<LakeWater>,
     pub(super) river_bed: Vec<bool>,
-    water_bed: Vec<bool>,
     pub(super) submerged_river_carve: Vec<f32>,
     river_coverage: Vec<u8>,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
@@ -349,7 +348,6 @@ pub(super) fn generate_final_rivers(
                 rivers: parts.rivers,
                 lake_water: Some(parts.lake_water),
                 river_bed: parts.river_bed,
-                water_bed: parts.water_bed,
                 submerged_river_carve,
                 river_coverage: parts.river_coverage,
                 waterfall_feet: parts.waterfall_feet,
@@ -367,7 +365,6 @@ fn finish_terrain(
         lod0,
         material,
         river_bed,
-        water_bed,
         submerged_river_carve,
         ..
     } = finished;
@@ -377,7 +374,6 @@ fn finish_terrain(
         for split in splits {
             let [a, b] = split.edge.map(|vertex| vertex as usize);
             river_bed.push(river_bed[a] || river_bed[b]);
-            water_bed.push(water_bed[a] || water_bed[b]);
             submerged_river_carve.push(
                 (submerged_river_carve[b] - submerged_river_carve[a])
                     .mul_add(split.interpolation, submerged_river_carve[a]),
@@ -516,7 +512,6 @@ fn finish_without_rivers(
 
     let mut finished = FinalRiverGeneration {
         river_bed: vec![false; lod0.vertices.len()],
-        water_bed: vec![false; lod0.vertices.len()],
         submerged_river_carve: vec![0.0; lod0.vertices.len()],
         lod0,
         material,
@@ -1118,7 +1113,7 @@ impl Island {
         let (lod0, material) = generate_broad_lod0(&lod1, material, context, &mut scratch)?;
         report(GenerationStage::SurfaceDetail);
         let (lod0, material) = generate_detail_lod0(lod0, material, context, &mut scratch)?;
-        let (finished, distance_to_land, estuary_vertices) = if polar_coast {
+        let (finished, mut distance_to_land, estuary_vertices) = if polar_coast {
             let (finished, distance_to_land) = finish_without_rivers(
                 lod0,
                 material,
@@ -1134,15 +1129,15 @@ impl Island {
         };
         let FinalRiverGeneration {
             mut lod0,
-            material,
+            mut material,
             rivers,
             lake_water,
             mut river_bed,
-            mut water_bed,
-            submerged_river_carve,
+            mut submerged_river_carve,
             mut river_coverage,
             waterfall_feet,
         } = finished;
+        let mut water_bed = WaterBed::new(lod0.vertices.len());
         let (mut river_mesh, lake_mesh, lake_shore) = lake_water.map_or_else(
             || (Mesh::default(), Mesh::default(), Vec::new()),
             |lake_water| {
@@ -1150,6 +1145,18 @@ impl Island {
                 lake_water.build(&lod0, &rivers, &mut river_bed, &mut water_bed)
             },
         );
+        let (wet_vertices, splits) = water_bed.split_banks(&mut lod0);
+        material.extend_after_edge_splits(&splits);
+        for split in splits {
+            let [a, b] = split.edge.map(|vertex| vertex as usize);
+            river_bed.push(true);
+            // Only contacts above sea level are inserted, so each is land.
+            distance_to_land.push(0.0);
+            submerged_river_carve.push(
+                (submerged_river_carve[b] - submerged_river_carve[a])
+                    .mul_add(split.interpolation, submerged_river_carve[a]),
+            );
+        }
         let estuary_locks = estuary_lock_keys(&lod0, &estuary_vertices);
         report(GenerationStage::DistantTerrain);
         let lod0_index = {
@@ -1286,12 +1293,10 @@ impl Island {
                 }
             }
         }
-        // Use the whole submerged face for terrain and grass interpolation.
-        // Aquatic habitat and channel shaping use the original riverbed mask.
-        for (bed, submerged_face) in river_bed.iter_mut().zip(water_bed) {
-            *bed |= submerged_face;
-        }
-        let mut material = TerrainMaterialField::from_surface(&material, &river_bed, &forced_rock);
+        // Only the final submerged surface and its shared edge are fully wet.
+        // Keep the wider carved footprint for vegetation and channel shaping.
+        let mut material =
+            TerrainMaterialField::from_surface(&material, &wet_vertices, &forced_rock);
         material.suppress_grass_at_vertices(reeds.forest_exclusion_vertices());
         material.suppress_grass_at_vertices(ferns.support_vertices());
         if let Some(field) = context.coastal_strip {

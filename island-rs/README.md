@@ -361,6 +361,14 @@ Unity snapshot cache schema 32 and Island Bevy cache format 23 retire earlier
 river profiles. Restart an open Unity editor/player after installing the rebuilt
 native plugin, then regenerate cached islands.
 
+Rivers and lakes share their final shoreline with the terrain. After bank
+smoothing and outlet grading, the water clipper records each crossing on a
+terrain edge. The generator splits both adjacent faces there without moving
+the original vertices. Riverbed weight stays at 100% under the water and on
+the shoreline, then blends to zero at the next dry vertices. The wider carved
+channel still guides vegetation placement. Regenerate existing terrain to
+pick up the new edges and material weights.
+
 Procedural trees use up to 45 degrees of twist per growth step, with no total
 trunk rotation cap. Intermediate rings are retained wherever merging would exceed
 45 degrees. Trunk branches are permitted on either side of a lean when their

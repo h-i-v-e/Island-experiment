@@ -1838,7 +1838,6 @@ pub(super) struct BuiltRiverGeometry {
     pub(super) river_mesh: Mesh,
     pub(super) lake_channels: Option<super::lakes::LakeChannels>,
     pub(super) river_bed: Vec<bool>,
-    pub(super) water_bed: Vec<bool>,
     pub(super) river_coverage: Vec<u8>,
     pub(super) waterfall_feet: Vec<WaterfallFoot>,
     pub(super) failed_waterfalls: Vec<usize>,
@@ -1973,7 +1972,6 @@ impl<'a> RiverGeometryBuilder<'a> {
             shore.as_ref(),
         );
         self.terrain.calculate_normals();
-        let mut water_bed = vec![false; self.terrain.vertices.len()];
         let (river_mesh, lake_channels) = if !defer_surface && self.network.lakes.lakes.is_empty() {
             (
                 super::surface::build_water_faces(
@@ -1982,7 +1980,7 @@ impl<'a> RiverGeometryBuilder<'a> {
                     &water.heights,
                     &self.buffers.river_uv,
                     super::surface::WaterFaceMasks::default(),
-                    &mut water_bed,
+                    &mut super::WaterBed::default(),
                 ),
                 None,
             )
@@ -1997,7 +1995,7 @@ impl<'a> RiverGeometryBuilder<'a> {
                 }),
             )
         };
-        self.assemble(&patches, river_mesh, lake_channels, water_bed)
+        self.assemble(&patches, river_mesh, lake_channels)
     }
 
     fn refine_channel(&mut self) {
@@ -2164,7 +2162,6 @@ impl<'a> RiverGeometryBuilder<'a> {
         patches: &[WaterfallPatch],
         mut river_mesh: Mesh,
         mut lake_channels: Option<super::lakes::LakeChannels>,
-        water_bed: Vec<bool>,
     ) -> BuiltRiverGeometry {
         let failed_waterfalls = if ENABLE_FINAL_WATERFALL_REJECTION {
             detect_failed_final_waterfalls(
@@ -2186,7 +2183,6 @@ impl<'a> RiverGeometryBuilder<'a> {
             river_mesh,
             lake_channels,
             river_bed,
-            water_bed,
             river_coverage: self.buffers.coverage,
             waterfall_feet: patches.iter().copied().map(WaterfallPatch::foot).collect(),
             failed_waterfalls,

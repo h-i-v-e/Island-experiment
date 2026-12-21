@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(water.lakes.vertex_lake[isolated_same_lake], Some(2));
         assert_eq!(water.lakes.vertex_lake[other_lake], Some(1));
         let mut river_bed = vec![false; terrain.vertices.len()];
-        let mut water_bed = vec![false; terrain.vertices.len()];
+        let mut water_bed = crate::rivers::WaterBed::new(terrain.vertices.len());
         let (_, standing, _) = water.build(&terrain, &[], &mut river_bed, &mut water_bed);
         assert!(!standing.triangles.is_empty());
         assert!(
@@ -379,7 +379,7 @@ mod tests {
             &terrain,
             &[],
             &mut vec![false; terrain.vertices.len()],
-            &mut vec![false; terrain.vertices.len()],
+            &mut crate::rivers::WaterBed::new(terrain.vertices.len()),
         );
         assert!(standing.vertices.contains(&contact));
         assert!(

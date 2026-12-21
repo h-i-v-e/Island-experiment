@@ -2,7 +2,7 @@ use std::{collections::HashMap, iter::successors};
 
 use super::{
     Adjacency, BinaryHeap, ISLAND_WORLD_METRES, MAXIMUM_RIVER_BANK_BLEND_WIDTH, Mesh,
-    RIVER_SURFACE_OFFSET, River, RiverOwnerKey, RouteState, Vec2, Vec3, surface,
+    RIVER_SURFACE_OFFSET, River, RiverOwnerKey, RouteState, Vec2, Vec3, WaterBed, surface,
 };
 
 mod estuary;
@@ -184,7 +184,7 @@ impl LakeWater {
         terrain: &Mesh,
         rivers: &[River],
         river_bed: &mut [bool],
-        water_bed: &mut [bool],
+        water_bed: &mut WaterBed,
     ) -> (Mesh, Mesh, Vec<bool>) {
         let Self {
             lakes,
@@ -565,6 +565,10 @@ fn lake_faces<'a>(
 }
 
 fn shore_intersection(terrain: &Mesh, from: usize, to: usize, level: f32) -> Vec2 {
+    clip_shore(terrain, from, to, level, &mut WaterBed::default())
+}
+
+fn clip_shore(terrain: &Mesh, from: usize, to: usize, level: f32, bed: &mut WaterBed) -> Vec2 {
     // Read the edge in the same direction from either face so shared
     // contacts round to identical projected positions.
     let [first, next] = [from.min(to), from.max(to)];
@@ -576,11 +580,18 @@ fn shore_intersection(terrain: &Mesh, from: usize, to: usize, level: f32) -> Vec
     if t >= 1.0 {
         return b.truncate();
     }
-    a.truncate().lerp(b.truncate(), t)
+    bed.contact(terrain, [first as u32, next as u32], t, level)
+        .truncate()
 }
 
 impl LakeFace {
-    fn polygon(&self, terrain: &Mesh, level: f32, bounds_ocean: bool) -> ([Vec2; 5], usize) {
+    fn polygon(
+        &self,
+        terrain: &Mesh,
+        level: f32,
+        bounds_ocean: bool,
+        bed: &mut WaterBed,
+    ) -> ([Vec2; 5], usize) {
         let mut corners = [Vec2::ZERO; 5];
         let mut count = 0;
         for (edge, &from) in self.vertices.iter().enumerate() {
@@ -599,7 +610,7 @@ impl LakeFace {
                 levels.reverse();
             }
             for threshold in levels.into_iter().flatten() {
-                corners[count] = shore_intersection(terrain, from, to, threshold);
+                corners[count] = clip_shore(terrain, from, to, threshold, bed);
                 count += 1;
             }
         }
@@ -607,7 +618,7 @@ impl LakeFace {
     }
 
     fn area(&self, terrain: &Mesh, level: f32) -> f64 {
-        let (corners, count) = self.polygon(terrain, level, false);
+        let (corners, count) = self.polygon(terrain, level, false, &mut WaterBed::default());
         corners[1..count]
             .windows(2)
             .map(|edge| projected_area([corners[0], edge[0], edge[1]]).max(0.0))
@@ -695,7 +706,7 @@ impl Lakes {
             })
     }
 
-    fn build_surface(&self, terrain: &Mesh, ocean: &[bool], water_bed: &mut [bool]) -> Mesh {
+    fn build_surface(&self, terrain: &Mesh, ocean: &[bool], water_bed: &mut WaterBed) -> Mesh {
         let mut mesh = Mesh::default();
         if self.lakes.is_empty() {
             return mesh;
@@ -707,7 +718,7 @@ impl Lakes {
                 .vertices
                 .iter()
                 .any(|&vertex| is_excluded(ocean, vertex));
-            let (corners, count) = face.polygon(terrain, level, bounds_ocean);
+            let (corners, count) = face.polygon(terrain, level, bounds_ocean, water_bed);
             if count < 3 {
                 continue;
             }
@@ -728,9 +739,9 @@ impl Lakes {
                     }));
                 }
             }
-            if mesh.triangles.len() > previous {
+            if mesh.triangles.len() > previous && !water_bed.wet.is_empty() {
                 for i in face.vertices {
-                    water_bed[i] = true;
+                    water_bed.wet[i] |= terrain.vertices[i].z <= level;
                 }
             }
         }
@@ -804,10 +815,54 @@ mod tests {
             },
         );
         water.finish_banks(&mut terrain, &[], true, &[]);
-        let (river, lake, _) = water.build(&terrain, &[], &mut [false; 3], &mut [false; 3]);
+        let (river, lake, _) = water.build(&terrain, &[], &mut [false; 3], &mut WaterBed::new(3));
         assert!(!river.triangles.is_empty());
         assert!(lake.triangles.is_empty());
         assert!(river.vertices.iter().all(|point| point.y >= 0.5));
+    }
+
+    #[test]
+    fn lake_shore_splits_both_incident_faces_without_moving_the_smoothed_bank() {
+        let mut terrain = Mesh {
+            vertices: vec![
+                Vec3::new(0.1, 0.1, 0.01),
+                Vec3::new(0.2, 0.1, 0.04),
+                Vec3::new(0.1, 0.2, 0.012),
+                Vec3::new(0.2, 0.2, 0.03),
+            ],
+            triangles: vec![0, 1, 2, 1, 3, 2],
+            ..Mesh::default()
+        };
+        let original = terrain.vertices.clone();
+        let level = 0.021;
+        let lakes = Lakes {
+            vertex_lake: vec![Some(0), None, Some(0), None],
+            lakes: vec![Lake {
+                outlet: 0,
+                level,
+                route: vec![],
+            }],
+        };
+        let mut bed = WaterBed::new(4);
+        let lake = lakes.build_surface(&terrain, &[], &mut bed);
+        let (wet, splits) = bed.split_banks(&mut terrain);
+        assert_eq!(&terrain.vertices[..4], &original);
+        assert_eq!(splits.len(), 3, "the shared diagonal has a single cut");
+        assert_eq!(wet, [true, false, true, false, true, true, true]);
+        for point in &terrain.vertices[4..] {
+            assert!(lake.vertices.contains(point));
+        }
+        for face in terrain.triangles.chunks_exact(3) {
+            let ids = [face[0], face[1], face[2]].map(|i| i as usize);
+            let points = ids.map(|i| terrain.vertices[i]);
+            assert!(projected_area(points.map(Vec3::truncate)) > 0.0);
+            if points.iter().any(|p| p.z < level) {
+                assert!(ids.iter().all(|&i| wet[i]));
+                assert!(points.iter().all(|p| p.z <= level));
+            } else {
+                assert!(ids.iter().any(|&i| !wet[i]));
+            }
+        }
     }
 
     #[test]
@@ -862,7 +917,7 @@ mod tests {
             join: None,
         };
         let mut bed = vec![false; terrain.vertices.len()];
-        let mut water_bed = vec![false; terrain.vertices.len()];
+        let mut water_bed = WaterBed::new(terrain.vertices.len());
         let mut water = LakeWater::new(lakes, channels);
         let protected = terrain.perimeter_mask();
         water.finish_banks(&mut terrain, &[river], false, &protected);
@@ -887,11 +942,11 @@ mod tests {
         );
         assert!(shoreline[outlet]);
         assert!(
-            water_bed[at(3, 1)],
-            "the dry corner of a wet lake face is riverbed"
+            !water_bed.wet[at(3, 1)],
+            "the dry corner starts the landward blend"
         );
         assert!(
-            !water_bed[at(3, 0)],
+            !water_bed.wet[at(3, 0)],
             "bed marking stops at incident wet faces"
         );
     }
@@ -982,7 +1037,7 @@ mod tests {
                 .all(|&vertex| lakes.vertex_lake[vertex].is_none())
         );
 
-        let mut water_bed = vec![false; terrain.vertices.len()];
+        let mut water_bed = WaterBed::new(terrain.vertices.len());
         let water = lakes.build_surface(&terrain, &[], &mut water_bed);
         assert!(!water.triangles.is_empty());
         assert!(

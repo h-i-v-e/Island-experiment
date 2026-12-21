@@ -1,7 +1,8 @@
 //! Bind water to the terrain's inclination along flow, then clip bank contacts.
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, btree_map::Entry};
 
 use super::{Mesh, RIVER_SURFACE_OFFSET, Vec2, Vec3, WATERFALL_WATER_CLEARANCE, is_river_boundary};
+use crate::mesh::EdgeSplitStencil;
 
 pub(super) fn blend_flow_axes(from: Vec2, to: Vec2, weight: f32, fallback: Vec2) -> Vec2 {
     // Both signs define the same vertical plane. Align them before blending
@@ -94,15 +95,79 @@ pub(super) fn build_with_heights(
         heights,
         uv,
         WaterFaceMasks::default(),
-        &mut [],
+        &mut WaterBed::default(),
     )
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 pub(super) struct WaterFaceMasks<'a> {
     pub(super) excluded: &'a [bool],
     pub(super) joins: &'a [bool],
     pub(super) ocean: &'a [bool],
+}
+
+/// Record contacts on the finished terrain. Reusing the clipping fractions
+/// keeps both sides of the shoreline coincident without moving a graded bank.
+/// The default is a no-op for preview and area calculations.
+#[derive(Default)]
+pub(crate) struct WaterBed {
+    pub(super) wet: Vec<bool>,
+    contacts: BTreeMap<(u32, u32), (f32, f32)>,
+}
+
+impl WaterBed {
+    pub(crate) fn new(vertex_count: usize) -> Self {
+        Self {
+            wet: vec![false; vertex_count],
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn contact(&mut self, terrain: &Mesh, edge: [u32; 2], t: f32, height: f32) -> Vec3 {
+        let [a, b] = edge;
+        debug_assert!(a < b);
+        let [start, end] = edge.map(|i| terrain.vertices[i as usize]);
+        if self.wet.is_empty() || height <= 0.0 {
+            return start.lerp(end, t).with_z(height);
+        }
+        // A river and lake can clip the same edge. Reuse the first cut even
+        // if the two equivalent interpolation formulas round differently.
+        let entry = match self.contacts.entry((a, b)) {
+            Entry::Occupied(entry) => {
+                let &(fraction, level) = entry.get();
+                return start.lerp(end, fraction).with_z(level);
+            }
+            Entry::Vacant(entry) => entry,
+        };
+        let point = start.lerp(end, t).with_z(height);
+        // Very short cuts can round back to an existing vertex in projection.
+        for i in edge {
+            if point.truncate() == terrain.vertices[i as usize].truncate() {
+                self.wet[i as usize] = true;
+                return point;
+            }
+        }
+        entry.insert((t, height));
+        point
+    }
+
+    pub(crate) fn split_banks(mut self, terrain: &mut Mesh) -> (Vec<bool>, Vec<EdgeSplitStencil>) {
+        if self.contacts.is_empty() {
+            return (self.wet, Vec::new());
+        }
+        let fractions = self
+            .contacts
+            .iter()
+            .map(|(&edge, &(t, _))| (edge, t))
+            .collect();
+        let splits = terrain.split_edges(&fractions);
+        for split in &splits {
+            let [a, b] = split.edge;
+            terrain.vertices[split.vertex as usize].z = self.contacts[&(a, b)].1;
+        }
+        self.wet.resize(terrain.vertices.len(), true);
+        (self.wet, splits)
+    }
 }
 
 pub(super) fn build_water_faces(
@@ -111,7 +176,7 @@ pub(super) fn build_water_faces(
     heights: &[f32],
     uv: &[Vec2],
     masks: WaterFaceMasks<'_>,
-    water_bed: &mut [bool],
+    water_bed: &mut WaterBed,
 ) -> Mesh {
     let mut out = Mesh::default();
     let mut vertices = vec![None; terrain.vertices.len()];
@@ -144,7 +209,9 @@ pub(super) fn build_water_faces(
             let i = i as usize;
             let id = *vertices[i].get_or_insert_with(|| {
                 let mut point = terrain.vertices[i];
-                point.z = heights[i];
+                if fields[i][0] != 0.0 {
+                    point.z = heights[i];
+                }
                 append(&mut out, point, uv[i])
             });
             polygon.push(Corner {
@@ -165,7 +232,11 @@ pub(super) fn build_water_faces(
                     clipped.push(a);
                 }
                 if wet_a != wet_b {
-                    let (a, b) = if a.id < b.id { (a, b) } else { (b, a) };
+                    // The first plane still has the original terrain corners.
+                    // Always interpolate along the same ordered edge as split_edges.
+                    let edge = (plane == 0).then(|| [face[i], face[(i + 1) % 3]]);
+                    let forward = edge.map_or(a.id < b.id, |[from, to]| from < to);
+                    let (a, b) = if forward { (a, b) } else { (b, a) };
                     let t = a.fields[plane] / (a.fields[plane] - b.fields[plane]);
                     let corner = if t <= 0.0 {
                         a
@@ -173,8 +244,15 @@ pub(super) fn build_water_faces(
                         b
                     } else {
                         let id = *edges.entry((plane, a.id, b.id)).or_insert_with(|| {
-                            let point =
-                                out.vertices[a.id as usize].lerp(out.vertices[b.id as usize], t);
+                            let start = out.vertices[a.id as usize];
+                            let end = out.vertices[b.id as usize];
+                            let point = if let Some([from, to]) = edge {
+                                // Keep a shared lake level bit-exact even on a sloping bank.
+                                let height = (end.z - start.z).mul_add(t, start.z);
+                                water_bed.contact(terrain, [from.min(to), from.max(to)], t, height)
+                            } else {
+                                start.lerp(end, t)
+                            };
                             let uv = out.uv[a.id as usize].lerp(out.uv[b.id as usize], t);
                             append(&mut out, point, uv)
                         });
@@ -190,26 +268,26 @@ pub(super) fn build_water_faces(
             }
             std::mem::swap(&mut polygon, &mut clipped);
         }
-        let previous = out.triangles.len();
-        for i in 1..polygon.len().saturating_sub(1) {
-            let face = [polygon[0].id, polygon[i].id, polygon[i + 1].id];
-            let [a, b, c] = face.map(|id| out.vertices[id as usize]);
-            if (b.as_dvec3() - a.as_dvec3())
-                .cross(c.as_dvec3() - a.as_dvec3())
-                .z
-                > 0.0
-            {
-                out.triangles.extend(face);
-            }
-        }
-        if out.triangles.len() > previous && !water_bed.is_empty() {
+        if append_polygon(&mut out, &polygon) && !water_bed.wet.is_empty() {
             for &i in face {
-                water_bed[i as usize] = true;
+                water_bed.wet[i as usize] |= fields[i as usize][0] >= 0.0;
             }
         }
     }
     out.calculate_normals();
     clip_above_sea(out)
+}
+
+fn append_polygon(out: &mut Mesh, polygon: &[Corner]) -> bool {
+    let previous = out.triangles.len();
+    for i in 1..polygon.len().saturating_sub(1) {
+        let face = [polygon[0].id, polygon[i].id, polygon[i + 1].id];
+        let [a, b, c] = face.map(|id| out.vertices[id as usize].as_dvec3());
+        if (b - a).cross(c - a).z > 0.0 {
+            out.triangles.extend(face);
+        }
+    }
+    out.triangles.len() > previous
 }
 
 /// Float clipping can round two distinct edge intersections to the same
@@ -276,8 +354,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn partially_submerged_face_marks_each_corner_without_spreading_to_dry_faces() {
-        let terrain = Mesh {
+    fn clipped_river_splits_the_bank_and_leaves_the_dry_corners_unpainted() {
+        let mut terrain = Mesh {
             vertices: vec![
                 Vec3::new(0., 0., 0.01),
                 Vec3::new(1., 0., 0.03),
@@ -287,7 +365,7 @@ mod tests {
             triangles: vec![0, 1, 2, 1, 3, 2],
             ..Mesh::default()
         };
-        let mut bed = [false; 4];
+        let mut bed = WaterBed::new(4);
         let water = build_water_faces(
             &terrain,
             &[1; 4],
@@ -297,7 +375,22 @@ mod tests {
             &mut bed,
         );
         assert!(!water.triangles.is_empty());
-        assert_eq!(bed, [true, true, true, false]);
+        let (wet, splits) = bed.split_banks(&mut terrain);
+        assert_eq!(splits.len(), 2);
+        assert_eq!(wet, [true, false, false, false, true, true]);
+        for split in splits {
+            assert!(
+                water
+                    .vertices
+                    .contains(&terrain.vertices[split.vertex as usize])
+            );
+        }
+        assert!(
+            terrain
+                .triangles
+                .chunks_exact(3)
+                .any(|f| f.contains(&4) && f.contains(&5))
+        );
     }
 
     #[test]
@@ -322,7 +415,7 @@ mod tests {
                     ocean,
                     ..WaterFaceMasks::default()
                 },
-                &mut [],
+                &mut WaterBed::default(),
             )
         };
         let coast = build(&[true, false, true, false]);

@@ -301,7 +301,7 @@ impl TerrainMaterialField {
     ) -> Vec4 {
         const FULL_GRASS_WEAR: f32 = 0.8;
         const WORN_GRASS_WEIGHT: f32 = 0.5;
-        sample_vertex_field(terrain, point, |vertex| {
+        let mut result = sample_vertex_field(terrain, point, |vertex| {
             let mesh = terrain.mesh();
             let mut weights = surface_weights(
                 self.values[vertex],
@@ -320,7 +320,36 @@ impl TerrainMaterialField {
             weights.y = weights.y.min(1. - (1. - WORN_GRASS_WEIGHT) * grass_wear);
             weights.w *= 1. - disturbance;
             weights
-        })
+        });
+        if result.z > 0. && result.z < 1. && self.on_wet_edge(terrain, point) {
+            result.z = 1.;
+            result.y = 0.;
+        }
+        result
+    }
+
+    // Rounding an edge cut to f32 can put it just inside a very thin dry
+    // triangle. Match the exact cut instead of widening the bank by a tolerance.
+    fn on_wet_edge(&self, terrain: &Terrain, point: Vec2) -> bool {
+        let Some((corners, _)) =
+            super::sampling::precise_triangle(terrain.mesh(), &terrain.triangle_index, point)
+        else {
+            return false;
+        };
+        let mut wet = corners
+            .into_iter()
+            .filter(|&i| self.values[i].z >= 1.)
+            .map(|i| terrain.mesh().vertices[i]);
+        let (Some(a), Some(b)) = (wet.next(), wet.next()) else {
+            return false;
+        };
+        wet.next().is_some()
+            || (0..2).any(|axis| {
+                let cut = point[axis];
+                cut > a[axis].min(b[axis])
+                    && cut < a[axis].max(b[axis])
+                    && crate::mesh::tile_cut(a, b, axis, cut).truncate() == point
+            })
     }
 
     pub(super) fn suppress_grass_at_vertices(&mut self, vertices: &[u32]) {
@@ -347,7 +376,12 @@ fn sample_vertex_field<T>(terrain: &Terrain, point: Vec2, value: impl Fn(usize) 
 where
     T: std::ops::Mul<f32, Output = T> + std::ops::Add<Output = T>,
 {
-    terrain.sample_triangle(point).map_or_else(
+    // A shoreline split can be smaller than the ordinary sampler's area
+    // cutoff. A nearest vertex may then be on the other side of the bank.
+    let sample = terrain.sample_triangle(point).or_else(|| {
+        super::sampling::precise_triangle(terrain.mesh(), &terrain.triangle_index, point)
+    });
+    sample.map_or_else(
         || {
             let nearest = terrain.triangle_index.nearest_vertex(&terrain.mesh, point);
             value(nearest)
@@ -387,7 +421,8 @@ fn surface_weights(material: Vec4, up: f32, height: f32) -> Vec4 {
     Vec4::new(
         dirt,
         grass,
-        m.z * (1. - steep),
+        // Wetness follows the waterline even on steep rock.
+        m.z,
         coastal_sand * (1. - coastal_rock) * (1. - steep),
     )
 }
@@ -452,7 +487,58 @@ mod tests {
         let river_bed = surface_weights(Vec4::new(soil.x, soil.y, 1., soil.w), 0.75, 5.);
         assert!(meadow.y > 0.);
         assert_eq!(river_bed.y.to_bits(), 0.0_f32.to_bits());
-        assert!(river_bed.z > 0.);
+        assert_eq!(river_bed.z.to_bits(), 1.0_f32.to_bits());
+        assert_eq!(surface_weights(Vec4::Z, 0., 5.), Vec4::Z);
+    }
+
+    #[test]
+    fn tile_cut_on_a_sloping_bank_is_wet_even_when_it_rounds_landward() {
+        let rise = 1. / 4096.;
+        let a = Vec3::new(0.25, 0.5, 0.01);
+        let b = Vec3::new(1., 0.5 + rise, 0.01);
+        let dry = Vec3::new(0.5, 0.5 - rise, 0.011);
+        let terrain = Terrain::new(Mesh {
+            vertices: vec![a, dry, b],
+            triangles: vec![0, 1, 2],
+            ..Mesh::default()
+        });
+        let field = TerrainMaterialField {
+            values: vec![Vec4::Z, Vec4::Y, Vec4::Z],
+        };
+        let cut = crate::mesh::tile_cut(a, b, 0, 0.5).truncate();
+        let weights = field.sample_surface_weights(&terrain, cut, true);
+        assert_eq!(weights.z.to_bits(), 1.0_f32.to_bits());
+        assert_eq!(weights.y.to_bits(), 0.0_f32.to_bits());
+        let inland = cut.lerp(dry.truncate(), 0.5);
+        let weights = field.sample_surface_weights(&terrain, inland, true);
+        assert!((weights.z - 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn sub_metre_bank_keeps_full_bed_underwater_and_fades_only_on_land() {
+        let step = 1. / 4096.;
+        let bank = Vec3::new(0.5, 0.5, 0.01);
+        let terrain = Terrain::new(Mesh {
+            vertices: vec![
+                bank,
+                bank + Vec3::Y * step,
+                bank - Vec3::X * step,
+                bank + Vec3::X * step,
+            ],
+            triangles: vec![0, 1, 2, 0, 3, 1],
+            ..Mesh::default()
+        });
+        let field = TerrainMaterialField {
+            values: vec![Vec4::Z, Vec4::Z, Vec4::Z, Vec4::ZERO],
+        };
+        for offset in [-0.5, 0., 0.25, 0.5] {
+            let point = bank.truncate() + Vec2::new(offset, 0.25) * step;
+            let expected = 1. - offset.max(0.);
+            for atlas in [false, true] {
+                let weights = field.sample_surface_weights(&terrain, point, atlas);
+                assert!((weights.z - expected).abs() < f32::EPSILON);
+            }
+        }
     }
 
     #[test]
@@ -472,7 +558,7 @@ mod tests {
         let coast = Vec4::new(0.4, 0.75, 0.5, 1.);
         assert_eq!(surface_weights(coast, 1., 1.), Vec4::new(1., 1., 0.5, 0.75));
         assert_eq!(surface_weights(coast, 1., -1.), Vec4::new(1., 0., 0.5, 1.));
-        assert_eq!(surface_weights(coast, 0.6, 1.), Vec4::ZERO);
+        assert_eq!(surface_weights(coast, 0.6, 1.), Vec4::Z * 0.5);
     }
 
     #[test]

@@ -8,7 +8,10 @@ use std::collections::HashMap;
 
 use crate::{
     BoundingBox, Mesh, Vec2, Vec3,
-    mesh::{CLAMP_BOTTOM, CLAMP_LEFT, CLAMP_RIGHT, CLAMP_TOP, clamp_grid_boundaries},
+    mesh::{
+        CLAMP_BOTTOM, CLAMP_LEFT, CLAMP_RIGHT, CLAMP_TOP, clamp_grid_boundaries, is_tile_corner,
+        tile_cut,
+    },
 };
 
 const TRANSITION_FRACTION: f32 = 0.12;
@@ -264,7 +267,15 @@ fn append_clipped_triangle(
 
     let mut mapped = [0_u32; 8];
     for (index, vertex) in first[..length].iter().copied().enumerate() {
-        let vertex = reproject_clip_vertex(vertex, source);
+        // Preserve the original samples and shared edge cuts verbatim. Only
+        // a corner introduced by two clip planes needs face reprojection.
+        let vertex = if is_tile_corner(vertex.position, tile_bounds)
+            && !source.iter().any(|v| v.position == vertex.position)
+        {
+            reproject_clip_vertex(vertex, source)
+        } else {
+            vertex
+        };
         let key = ClipVertexKey::from(vertex);
         mapped[index] = *remap.entry(key).or_insert_with(|| {
             let mapped = output.vertices.len() as u32;
@@ -340,17 +351,7 @@ fn clip_polygon(
         if current_inside != previous_inside {
             let denominator = component(current) - component(previous);
             if denominator.abs() > f32::EPSILON {
-                let interpolation = (boundary - component(previous)) / denominator;
-                let mut intersection = canonicalize_clip_vertex(interpolate_clip_vertex(
-                    previous,
-                    current,
-                    interpolation,
-                ));
-                if axis == 0 {
-                    intersection.position.x = boundary;
-                } else {
-                    intersection.position.y = boundary;
-                }
+                let intersection = interpolate_clip_vertex(previous, current, axis, boundary);
                 push_clip_vertex(output, &mut length, intersection);
             }
         }
@@ -363,11 +364,29 @@ fn clip_polygon(
     length
 }
 
-fn interpolate_clip_vertex(a: ClipVertex, b: ClipVertex, interpolation: f32) -> ClipVertex {
+fn interpolate_clip_vertex(a: ClipVertex, b: ClipVertex, axis: usize, boundary: f32) -> ClipVertex {
+    let (a, b) = if a.position[axis] < b.position[axis] {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let t = (boundary - a.position[axis]) / (b.position[axis] - a.position[axis]);
+    if t <= 0.0 {
+        return a;
+    }
+    if t >= 1.0 {
+        return b;
+    }
+    let position = tile_cut(a.position, b.position, axis, boundary);
+    let uv = if a.uv == a.position.truncate() && b.uv == b.position.truncate() {
+        position.truncate()
+    } else {
+        a.uv.lerp(b.uv, t)
+    };
     ClipVertex {
-        position: a.position.lerp(b.position, interpolation),
-        normal: a.normal.lerp(b.normal, interpolation).normalize_or_zero(),
-        uv: a.uv.lerp(b.uv, interpolation),
+        position,
+        normal: a.normal.lerp(b.normal, t).normalize_or_zero(),
+        uv,
     }
 }
 
@@ -548,6 +567,34 @@ fn smoothstep(value: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terrain_and_water_keep_the_same_bank_across_a_tile_boundary() {
+        let left = Vec3::new(0.499_683_5, 0.615_732_4, 0.012_345_61);
+        let right = Vec3::new(0.500_917_2, 0.615_384_6, 0.012_373_52);
+        let triangle = |points: [Vec3; 3]| Mesh {
+            vertices: points.to_vec(),
+            normals: vec![Vec3::Z; 3],
+            triangles: vec![0, 1, 2],
+            uv: points.map(Vec3::truncate).to_vec(),
+        };
+        let ground = triangle([left, right, Vec3::new(0.499, 0.617, 0.024)]);
+        let water = triangle([right, left, Vec3::new(0.501, 0.614, 0.012)]);
+        let bounds = BoundingBox::default();
+        let detail = MeshClipper::new(&ground).sliced_grid(bounds, 2, None, 0);
+        let reduced = ground.sliced_grid(bounds, 2);
+        let flowing = water.sliced_grid(bounds, 2);
+        let contact = tile_cut(left, right, 0, 0.5);
+        for (tile, bank) in [(2, left), (3, right)] {
+            for point in [bank, contact] {
+                assert!(flowing[tile].vertices.contains(&point));
+                for land in [&detail[tile], &reduced[tile]] {
+                    let i = land.vertices.iter().position(|&v| v == point).unwrap();
+                    assert_eq!(land.uv[i], point.truncate());
+                }
+            }
+        }
+    }
 
     #[test]
     fn clipping_preserves_close_original_samples_on_the_domain_edge() {

@@ -69,7 +69,7 @@ pub(crate) use rocks::{
     append_settled_rocks, density_acceptance as rock_density_acceptance, generate_river_rock_mesh,
     sample_rock_size,
 };
-pub(crate) use surface::clip_above_sea as clip_river_above_sea;
+pub(crate) use surface::{WaterBed, clip_above_sea as clip_river_above_sea};
 use tracing::{RouteState, WaterfallClearanceIndex, update_join_flows};
 #[cfg(test)]
 use tracing::{calculate_flow_and_catchment, find_sources, trace_rivers};
@@ -93,7 +93,6 @@ pub(crate) struct RiverParts {
     pub(crate) rivers: Vec<River>,
     pub(crate) lake_water: LakeWater,
     pub(crate) river_bed: Vec<bool>,
-    pub(crate) water_bed: Vec<bool>,
     pub(crate) river_coverage: Vec<u8>,
     pub(crate) waterfall_feet: Vec<WaterfallFoot>,
     pub(crate) failed_waterfalls: Vec<usize>,
@@ -673,7 +672,6 @@ impl RiverNetwork {
                 geometry.lake_channels.expect("deferred water surface"),
             ),
             river_bed: geometry.river_bed,
-            water_bed: geometry.water_bed,
             river_coverage: geometry.river_coverage,
             waterfall_feet: geometry.waterfall_feet,
             failed_waterfalls: geometry.failed_waterfalls,

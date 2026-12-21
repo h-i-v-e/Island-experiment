@@ -484,7 +484,7 @@ fn weighted_height(mesh: &Mesh, triangle: [usize; 3], weights: [f32; 3]) -> f32 
     )
 }
 
-fn precise_triangle(
+pub(super) fn precise_triangle(
     mesh: &Mesh,
     index: &TriangleIndex,
     point: Vec2,

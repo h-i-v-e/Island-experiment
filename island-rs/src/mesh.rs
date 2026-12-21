@@ -1447,9 +1447,9 @@ fn append_clipped_triangle<K: Eq + std::hash::Hash>(
         [Some(a), Some(b), Some(c)] => Some([a, b, c]),
         _ => None,
     };
-    let mut first = [Vec2::ZERO; 8];
-    first[..3].copy_from_slice(&positions.map(Vec3::truncate));
-    let mut second = [Vec2::ZERO; 8];
+    let mut first = [Vec3::ZERO; 8];
+    first[..3].copy_from_slice(&positions);
+    let mut second = [Vec3::ZERO; 8];
     let mut length = clip_polygon(&first[..3], &mut second, 0, bounds.min.x, true);
     length = clip_polygon(&second[..length], &mut first, 0, bounds.max.x, false);
     length = clip_polygon(&first[..length], &mut second, 1, bounds.min.y, true);
@@ -1460,7 +1460,16 @@ fn append_clipped_triangle<K: Eq + std::hash::Hash>(
 
     let mut mapped = [0_u32; 8];
     for (index, &point) in first[..length].iter().enumerate() {
-        let (position, normal, vertex_uv) = interpolate_triangle(point, positions, normals, uv);
+        let (mut position, normal, mut vertex_uv) =
+            interpolate_triangle(point.truncate(), positions, normals, uv);
+        // A cut along an original edge is independent of the third corner.
+        // Only a tile corner inside the face needs the plane interpolation.
+        if !is_tile_corner(point, bounds) {
+            position = point;
+            if uv.is_some_and(|uv| uv == positions.map(Vec3::truncate)) {
+                vertex_uv = Some(point.truncate());
+            }
+        }
         let key = vertex_key(position, vertex_uv);
         mapped[index] = *remap.entry(key).or_insert_with(|| {
             let mapped = output.vertices.len() as u32;
@@ -1480,9 +1489,25 @@ fn append_clipped_triangle<K: Eq + std::hash::Hash>(
     }
 }
 
+pub(crate) fn is_tile_corner(point: Vec3, bounds: BoundingBox) -> bool {
+    [bounds.min.x, bounds.max.x].contains(&point.x)
+        && [bounds.min.y, bounds.max.y].contains(&point.y)
+}
+
+/// Both terrain and water clip the same edge, often in opposite directions.
+/// Always start at the lower coordinate so every tile gets the same XYZ.
+pub(crate) fn tile_cut(a: Vec3, b: Vec3, axis: usize, boundary: f32) -> Vec3 {
+    let (from, to) = if a[axis] < b[axis] { (a, b) } else { (b, a) };
+    let t = (f64::from(boundary) - f64::from(from[axis]))
+        / (f64::from(to[axis]) - f64::from(from[axis]));
+    let mut point = from.as_dvec3().lerp(to.as_dvec3(), t).as_vec3();
+    point[axis] = boundary;
+    point
+}
+
 fn clip_polygon(
-    input: &[Vec2],
-    output: &mut [Vec2; 8],
+    input: &[Vec3],
+    output: &mut [Vec3; 8],
     axis: usize,
     boundary: f32,
     keep_greater: bool,
@@ -1490,8 +1515,8 @@ fn clip_polygon(
     if input.is_empty() {
         return 0;
     }
-    let component = |point: Vec2| if axis == 0 { point.x } else { point.y };
-    let inside = |point: Vec2| {
+    let component = |point: Vec3| if axis == 0 { point.x } else { point.y };
+    let inside = |point: Vec3| {
         if keep_greater {
             component(point) >= boundary
         } else {
@@ -1506,13 +1531,7 @@ fn clip_polygon(
         if current_inside != previous_inside {
             let denominator = component(current) - component(previous);
             if denominator.abs() > f32::EPSILON {
-                let mut intersection =
-                    previous.lerp(current, (boundary - component(previous)) / denominator);
-                if axis == 0 {
-                    intersection.x = boundary;
-                } else {
-                    intersection.y = boundary;
-                }
+                let intersection = tile_cut(previous, current, axis, boundary);
                 push_clip_point(output, &mut length, intersection);
             }
         }
@@ -1522,14 +1541,24 @@ fn clip_polygon(
         previous = current;
         previous_inside = current_inside;
     }
-    if length > 1 && output[0].distance_squared(output[length - 1]) <= f32::EPSILON.powi(2) {
+    if length > 1
+        && output[0]
+            .truncate()
+            .distance_squared(output[length - 1].truncate())
+            <= f32::EPSILON.powi(2)
+    {
         length -= 1;
     }
     length
 }
 
-fn push_clip_point(output: &mut [Vec2; 8], length: &mut usize, point: Vec2) {
-    if *length == 0 || output[*length - 1].distance_squared(point) > f32::EPSILON.powi(2) {
+fn push_clip_point(output: &mut [Vec3; 8], length: &mut usize, point: Vec3) {
+    if *length == 0
+        || output[*length - 1]
+            .truncate()
+            .distance_squared(point.truncate())
+            > f32::EPSILON.powi(2)
+    {
         output[*length] = point;
         *length += 1;
     }
