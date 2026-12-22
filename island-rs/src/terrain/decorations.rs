@@ -28,7 +28,13 @@ pub(crate) struct SettledRock {
     pub(crate) appearance_id: u32,
 }
 
-pub(super) const ROCK_BODY_COUNT_MULTIPLIER: usize = 7;
+// Budget by physical cliff area, independently of mesh resolution. The ceiling
+// bounds simulation and mesh costs even on unusually mountainous terrain.
+// Calibrated against settled counts separately because a larger proportion
+// of drops on coastal strips reach suitable ground.
+const ISLAND_SQUARE_METRES_PER_DROP: f64 = 2.8;
+const COAST_SQUARE_METRES_PER_DROP: f64 = 7.2;
+const MAX_ROCK_DROPS: usize = 114_688;
 const LARGE_BOULDER_APPEARANCE_FLAG: u32 = 1 << 31;
 const LARGE_BOULDER_DROP_DOMAIN: u64 = 0x626f_756c_6465_7273;
 const LARGE_BOULDER_POPULATION_DIVISOR: usize = 32;
@@ -82,12 +88,12 @@ impl Decorations {
     pub(super) fn generate(
         seed: u64,
         terrain: &Terrain,
-        target: usize,
+        coastal_strip: bool,
         method: GenerationMethod,
     ) -> Result<(Self, Vec<SettledRock>), String> {
         let _timer = StageTimer::new("decorations.lazy");
         let (settled_rocks, stone_vertices) =
-            generate_settled_rocks(seed, terrain, target * ROCK_BODY_COUNT_MULTIPLIER, method)?;
+            generate_settled_rocks(seed, terrain, coastal_strip, method)?;
         let decorations = Self {
             stone_vertices,
             ..Self::default()
@@ -158,19 +164,15 @@ impl RockCollisionGrid {
 pub(super) fn generate_settled_rocks(
     seed: u64,
     terrain: &Terrain,
-    body_target: usize,
+    coastal_strip: bool,
     method: GenerationMethod,
 ) -> Result<(Vec<SettledRock>, Vec<u32>), String> {
     let _timer = StageTimer::new("decorations.rock_settling");
-    let mut bodies = spawn_rock_bodies(seed, terrain, body_target);
-    // Keep small-stone source seeds intact and drop a sparse second population.
-    // Both populations settle together; only terrain-supported rocks are exported.
-    bodies.extend(spawn_rock_bodies_with_offset(
-        seed ^ LARGE_BOULDER_DROP_DOMAIN,
-        terrain,
-        body_target / LARGE_BOULDER_POPULATION_DIVISOR,
-        LARGE_BOULDER_APPEARANCE_FLAG,
-    ));
+    let mut bodies = spawn_rock_bodies(seed, &terrain.mesh, coastal_strip);
+    if bodies.is_empty() {
+        method.require_available()?;
+        return Ok((Vec::new(), Vec::new()));
+    }
     settle_rock_bodies(terrain, &mut bodies, method)?;
 
     let (rocks, stone_vertices) = terrain_supported_rocks(seed, terrain, &bodies);
@@ -274,48 +276,70 @@ fn settle_rock_bodies(
     Ok(())
 }
 
-pub(super) fn spawn_rock_bodies(seed: u64, terrain: &Terrain, target: usize) -> Vec<RockBody> {
-    spawn_rock_bodies_with_offset(seed, terrain, target, 0)
+fn rock_drop_budget(area_square_metres: f64, coastal_strip: bool) -> usize {
+    let square_metres_per_drop = if coastal_strip {
+        COAST_SQUARE_METRES_PER_DROP
+    } else {
+        ISLAND_SQUARE_METRES_PER_DROP
+    };
+    ((area_square_metres / square_metres_per_drop).round() as usize).min(MAX_ROCK_DROPS)
 }
 
-fn spawn_rock_bodies_with_offset(
-    seed: u64,
-    terrain: &Terrain,
-    target: usize,
-    appearance_offset: u32,
-) -> Vec<RockBody> {
-    let mut rng = Rng::new(seed ^ 0x6a09_e667_f3bc_c909);
-    let mut bodies = Vec::with_capacity(target);
-    if target == 0 {
-        return bodies;
+fn spawn_rock_bodies(seed: u64, mesh: &Mesh, coastal_strip: bool) -> Vec<RockBody> {
+    let boulder_seed = seed ^ LARGE_BOULDER_DROP_DOMAIN;
+    let mut area = 0.0;
+    let mut weight = 0.0;
+    let mut boulder_weight = 0.0;
+    // The two noise fields affect where rocks fall, never the island's budget.
+    for face in rock_drop_faces(mesh) {
+        area += face.area;
+        weight += face.weight(seed);
+        boulder_weight += face.weight(boulder_seed);
     }
-    let total_weight: f32 = terrain
-        .mesh
-        .triangles
-        .chunks_exact(3)
-        .map(|triangle| rock_drop_face_weight(seed, &terrain.mesh, triangle))
-        .sum();
-    if !total_weight.is_finite() || total_weight <= f32::EPSILON {
-        return bodies;
+    let target = rock_drop_budget(area * f64::from(ISLAND_WORLD_METRES).powi(2), coastal_strip);
+    let boulders = target / LARGE_BOULDER_POPULATION_DIVISOR;
+    let mut bodies = Vec::with_capacity(target + boulders);
+    append_rock_bodies(&mut bodies, mesh, seed, target, weight, 0);
+    append_rock_bodies(
+        &mut bodies,
+        mesh,
+        boulder_seed,
+        boulders,
+        boulder_weight,
+        LARGE_BOULDER_APPEARANCE_FLAG,
+    );
+    bodies
+}
+
+fn append_rock_bodies(
+    bodies: &mut Vec<RockBody>,
+    mesh: &Mesh,
+    seed: u64,
+    target: usize,
+    total_weight: f64,
+    appearance_offset: u32,
+) {
+    if target == 0 || !total_weight.is_finite() || total_weight <= 0.0 {
+        return;
     }
 
-    let mut cumulative_target = rng.unit();
+    let start = bodies.len();
+    let mut rng = Rng::new(seed ^ 0x6a09_e667_f3bc_c909);
+    let mut cumulative_target = f64::from(rng.unit());
     let mut allocated = 0_usize;
-    for triangle in terrain.mesh.triangles.chunks_exact(3) {
-        let weight = rock_drop_face_weight(seed, &terrain.mesh, triangle);
-        cumulative_target += target as f32 * weight / total_weight;
+    for face in rock_drop_faces(mesh) {
+        cumulative_target += target as f64 * face.weight(seed) / total_weight;
         let allocated_through_face = (cumulative_target.floor() as usize).min(target);
         let count = allocated_through_face.saturating_sub(allocated);
         allocated = allocated_through_face;
-        let [a, b, c] = [triangle[0], triangle[1], triangle[2]]
-            .map(|vertex| terrain.mesh.vertices[vertex as usize]);
+        let [a, b, c] = face.vertices;
         for _ in 0..count {
             let surface = sample_triangle(a, b, c, &mut rng);
             let point = surface.truncate();
             if surface.z <= 0.001 || !surface.is_finite() || !inside_decoration_bounds(point) {
                 continue;
             }
-            let appearance_id = appearance_offset | bodies.len() as u32;
+            let appearance_id = appearance_offset | (bodies.len() - start) as u32;
             let radius = rock_collision_radius(seed, appearance_id);
             let drop_height = rng.range(ROCK_DROP_MINIMUM_HEIGHT, ROCK_DROP_MAXIMUM_HEIGHT);
             bodies.push(RockBody {
@@ -342,33 +366,48 @@ fn spawn_rock_bodies_with_offset(
             });
         }
     }
-    bodies
 }
 
-pub(super) fn rock_drop_face_weight(seed: u64, mesh: &Mesh, triangle: &[u32]) -> f32 {
-    let [a, b, c] =
-        [triangle[0], triangle[1], triangle[2]].map(|vertex| mesh.vertices[vertex as usize]);
-    if a.z.min(b.z).min(c.z) <= 0.001 {
-        return 0.0;
+struct RockDropFace {
+    vertices: [Vec3; 3],
+    centroid: Vec2,
+    area: f64,
+}
+
+impl RockDropFace {
+    fn weight(&self, seed: u64) -> f64 {
+        let noise = noise::fractal(
+            seed ^ ROCK_DROP_NOISE_DOMAIN,
+            self.centroid.x * ROCK_DROP_NOISE_SCALE,
+            self.centroid.y * ROCK_DROP_NOISE_SCALE,
+            ROCK_DROP_NOISE_OCTAVES,
+        );
+        self.area * f64::from(rock_drop_noise_density(noise))
     }
-    let area_normal = (b - a).cross(c - a);
-    let doubled_area = area_normal.length();
-    if !doubled_area.is_finite() || doubled_area <= f32::EPSILON {
-        return 0.0;
-    }
-    let normal = area_normal / doubled_area;
-    if !is_rock_drop_source(normal) {
-        return 0.0;
-    }
-    let centroid = (a + b + c) / 3.0;
-    let noise = noise::fractal(
-        seed ^ ROCK_DROP_NOISE_DOMAIN,
-        centroid.x * ROCK_DROP_NOISE_SCALE,
-        centroid.y * ROCK_DROP_NOISE_SCALE,
-        ROCK_DROP_NOISE_OCTAVES,
-    );
-    let density = rock_drop_noise_density(noise);
-    doubled_area * 0.5 * density
+}
+
+fn rock_drop_faces(mesh: &Mesh) -> impl Iterator<Item = RockDropFace> {
+    mesh.triangles.chunks_exact(3).filter_map(|triangle| {
+        let [a, b, c] =
+            [triangle[0], triangle[1], triangle[2]].map(|vertex| mesh.vertices[vertex as usize]);
+        if a.z.min(b.z).min(c.z) <= 0.001 {
+            return None;
+        }
+        let area_normal = (b - a).cross(c - a);
+        let doubled_area = area_normal.length();
+        if !doubled_area.is_finite()
+            || doubled_area <= f32::EPSILON
+            || !is_rock_drop_source(area_normal / doubled_area)
+        {
+            return None;
+        }
+        let centroid = ((a + b + c) / 3.0).truncate();
+        inside_decoration_bounds(centroid).then_some(RockDropFace {
+            vertices: [a, b, c],
+            centroid,
+            area: f64::from(doubled_area) * 0.5,
+        })
+    })
 }
 
 pub(super) fn rock_drop_noise_density(noise: f32) -> f32 {
@@ -611,19 +650,69 @@ mod decoration_tests {
     }
 
     #[test]
-    pub(super) fn steep_face_weight_uses_surface_area_and_noise() {
-        let mesh = Mesh {
+    fn rock_drop_budget_scales_with_area_and_caps_both_populations() {
+        for (coast, area_per_drop) in [(false, 2.8), (true, 7.2)] {
+            assert_eq!(rock_drop_budget(0.0, coast), 0);
+            assert_eq!(rock_drop_budget(area_per_drop * 0.25, coast), 0);
+            assert_eq!(rock_drop_budget(area_per_drop * 256.0, coast), 256);
+            assert_eq!(rock_drop_budget(area_per_drop * 512.0, coast), 512);
+            assert_eq!(rock_drop_budget(4_000_000.0, coast), 114_688);
+        }
+
+        let cliff = Mesh {
+            vertices: vec![
+                Vec3::new(0.1, 0.1, 0.01),
+                Vec3::new(0.9, 0.1, 0.01),
+                Vec3::new(0.1, 0.1, 0.8),
+            ],
+            triangles: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        let drops = spawn_rock_bodies(19, &cliff, true);
+        assert_eq!(drops.len(), 114_688 + 3_584);
+        assert_eq!(drops[114_688].appearance_id, LARGE_BOULDER_APPEARANCE_FLAG);
+    }
+
+    #[test]
+    fn rock_budget_uses_true_surface_area_independent_of_tessellation_and_noise() {
+        // A vertical 40 x 20 metre triangle has zero horizontal footprint.
+        let mut mesh = Mesh {
             vertices: vec![
                 Vec3::new(0.2, 0.2, 0.1),
-                Vec3::new(0.8, 0.2, 0.1),
-                Vec3::new(0.2, 0.3, 0.7),
+                Vec3::new(0.22, 0.2, 0.1),
+                Vec3::new(0.2, 0.2, 0.11),
+                Vec3::new(0.21, 0.2, 0.1),
             ],
-            normals: Vec::new(),
             triangles: vec![0, 1, 2],
-            uv: Vec::new(),
+            ..Mesh::default()
         };
 
-        assert!(rock_drop_face_weight(2018, &mesh, &mesh.triangles) > 0.0);
+        let ordinary = rock_drop_budget(400.0, false);
+        let expected = ordinary + ordinary / LARGE_BOULDER_POPULATION_DIVISOR;
+        assert_eq!(spawn_rock_bodies(2018, &mesh, false).len(), expected);
+        mesh.triangles = vec![0, 3, 2, 3, 1, 2];
+        assert_eq!(spawn_rock_bodies(2019, &mesh, false).len(), expected);
+    }
+
+    #[test]
+    fn flat_submerged_degenerate_and_border_faces_contribute_no_drops() {
+        let mut mesh = Mesh {
+            vertices: vec![
+                Vec3::new(0.2, 0.2, 0.1),
+                Vec3::new(0.3, 0.2, 0.1),
+                Vec3::new(0.2, 0.21, 0.1),
+            ],
+            triangles: vec![0, 1, 2, 0, 0, 2],
+            ..Mesh::default()
+        };
+        assert!(spawn_rock_bodies(1, &mesh, false).is_empty());
+        mesh.vertices[2].z = -0.01;
+        assert!(spawn_rock_bodies(1, &mesh, false).is_empty());
+        mesh.vertices[2].z = 0.2;
+        for vertex in &mut mesh.vertices {
+            vertex.y = 0.005;
+        }
+        assert!(spawn_rock_bodies(1, &mesh, false).is_empty());
     }
 
     #[test]
@@ -666,20 +755,25 @@ mod decoration_tests {
         let terrain = Terrain::new(Mesh {
             vertices: vec![
                 Vec3::new(0.2, 0.2, 0.02),
-                Vec3::new(0.8, 0.2, 0.02),
-                Vec3::new(0.2, 0.3, 0.2),
+                Vec3::new(0.3, 0.2, 0.02),
+                Vec3::new(0.2, 0.22, 0.06),
             ],
             normals: vec![Vec3::new(0.0, -0.8, 1.0).normalize(); 3],
             triangles: vec![0, 1, 2],
             ..Mesh::default()
         });
-        let first = spawn_rock_bodies_with_offset(19, &terrain, 32, LARGE_BOULDER_APPEARANCE_FLAG);
-        assert_eq!(first.len(), 32);
-        assert_eq!(
-            first,
-            spawn_rock_bodies_with_offset(19, &terrain, 32, LARGE_BOULDER_APPEARANCE_FLAG)
+        let first = spawn_rock_bodies(19, &terrain.mesh, false);
+        assert_eq!(first, spawn_rock_bodies(19, &terrain.mesh, false));
+        let (ordinary, large) = first.split_at(
+            first.partition_point(|body| body.appearance_id & LARGE_BOULDER_APPEARANCE_FLAG == 0),
         );
-        for rock in &first {
+        assert!(!large.is_empty());
+        assert_eq!(
+            large.len(),
+            ordinary.len() / LARGE_BOULDER_POPULATION_DIVISOR
+        );
+        assert_eq!(large[0].appearance_id, LARGE_BOULDER_APPEARANCE_FLAG);
+        for rock in large {
             let diameter = rock.radius * 2.0 * ISLAND_WORLD_METRES;
             assert!((2.0..=6.0).contains(&diameter));
             assert!(rock.centre.z > terrain.sample(rock.centre.x, rock.centre.y) + rock.radius);
@@ -691,7 +785,7 @@ mod decoration_tests {
                 < 1.0 / ROCK_COLLISION_GRID_DIMENSION as f32
         );
         assert!(
-            spawn_rock_bodies(19, &terrain, 32)
+            ordinary
                 .iter()
                 .all(|body| body.radius < 0.31 / ISLAND_WORLD_METRES)
         );

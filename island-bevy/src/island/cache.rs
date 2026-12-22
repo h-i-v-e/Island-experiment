@@ -55,7 +55,8 @@ use crate::{
 // 20 preserves shallow graded channels and limits sea carving to their mouths.
 // 23 joins touching channel footprints before profiling the shared junction.
 // 24 regenerates terrain and fresh water with inland lakes and outlets.
-const CACHE_FORMAT_VERSION: u32 = 26;
+// 27 scales terrain stone and boulder counts with eligible cliff area.
+const CACHE_FORMAT_VERSION: u32 = 27;
 
 const MAGIC: &[u8; 8] = b"MOTUBVY\0";
 /// Distinguishes a cache key from the crate's other hashed values.

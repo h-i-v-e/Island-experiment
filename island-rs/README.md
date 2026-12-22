@@ -142,6 +142,20 @@ The Unity viewer constrains water ratio to `0.60..0.95`, river-source catchment
 to `0.01..10` hectares, the steep-slope multiplier to `1..8`, and the
 elevation boost to `0..20`.
 
+## Terrain stones and boulders
+
+The generator measures the sloping surface area of faces at least 45° steep,
+with all vertices more than 2 m above sea level and the centre inside the
+decoration boundary. Each 2.8 m² of eligible island cliff or 7.2 m² of eligible
+coastal strip contributes one small rock drop, rounded over the whole terrain.
+These rates were calibrated separately against the numbers that settled on
+38 islands and 55 coastal sections, including polar coasts.
+
+The simulation allows up to 114,688 ordinary drops and adds one large boulder
+for every 32 ordinary drops, up to 3,584. Seeded noise clusters each population
+along the cliffs. Both roll downhill together. Only rocks supported by suitable
+terrain outside caves survive export. Riverbed stones are generated separately.
+
 ## Engine-neutral procedural textures
 
 The `island-texture-baker` binary generates deterministic albedo, height,

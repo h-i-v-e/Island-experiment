@@ -1240,7 +1240,7 @@ impl Island {
             generate_river_rock_mesh(seed, terrain.mesh(), &river_coverage)
         };
         let (mut decorations, mut settled_rocks) =
-            Decorations::generate(seed, &terrain, options.terrain_size as usize * 4, method)?;
+            Decorations::generate(seed, &terrain, strip_options.is_some(), method)?;
         settled_rocks.retain(|rock| {
             !caves.excludes(
                 rock.anchor * ISLAND_WORLD_METRES,
