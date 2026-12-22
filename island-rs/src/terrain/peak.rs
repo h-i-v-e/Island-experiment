@@ -12,7 +12,7 @@ impl Island {
     }
 }
 
-fn peak_where(mesh: &Mesh, up: Vec3, keep: impl Fn(Vec3) -> bool) -> Option<Vec3> {
+pub(super) fn peak_where(mesh: &Mesh, up: Vec3, keep: impl Fn(Vec3) -> bool) -> Option<Vec3> {
     if !up.is_finite() || up == Vec3::ZERO {
         return None;
     }

@@ -33,6 +33,7 @@ use crate::{
 };
 
 mod accurate_surface;
+mod cave_cut;
 mod peak;
 pub use accurate_surface::TerrainSurfaceHit;
 mod bird_perches;

@@ -26,7 +26,7 @@ pub use options::CaveOptions;
 pub use placement::CaveStats;
 use serde::{Deserialize, Serialize};
 pub use wandering::CaveWalkOptions;
-pub const CAVE_REVISION: u32 = 16;
+pub const CAVE_REVISION: u32 = 17;
 pub(crate) const MAX_TRIANGLES: usize = 250_000;
 pub(crate) const MAX_CHUNKS: usize = 128;
 
@@ -171,19 +171,7 @@ impl CaveSet {
             return Self::generate_networks(seed, terrain, options, network, hazard);
         }
         options.validate()?;
-        // Placement only needs room for the protected entrance vestibule. Legacy
-        // target passage lengths and terminal chambers do not constrain walks.
-        let placement_options = CaveOptions {
-            length_min: options.transition_length + 8.0,
-            length_max: options.transition_length + 8.0,
-            width_min: options.entrance_width,
-            width_max: options.entrance_width,
-            height_min: options.entrance_height,
-            height_max: options.entrance_height,
-            chamber_width: options.entrance_width,
-            chamber_height: options.entrance_height,
-            ..options
-        };
+        let placement_options = Self::vestibule(options);
         let mut result = Self::generate(seed, terrain, placement_options, &hazard)?;
         result.options = options;
         result.network_options = network.validate(&options)?;
@@ -207,6 +195,95 @@ impl CaveSet {
         }
         result.validate()?;
         Ok(result)
+    }
+
+    fn vestibule(options: CaveOptions) -> CaveOptions {
+        // Placement only needs room for the protected entrance vestibule. Legacy
+        // target passage lengths and terminal chambers do not constrain walks.
+        CaveOptions {
+            length_min: options.transition_length + 8.0,
+            length_max: options.transition_length + 8.0,
+            width_min: options.entrance_width,
+            width_max: options.entrance_width,
+            height_min: options.entrance_height,
+            height_max: options.entrance_height,
+            chamber_width: options.entrance_width,
+            chamber_height: options.entrance_height,
+            ..options
+        }
+    }
+
+    // An optional cut must pass the normal entrance, cover and final capsule
+    // tests. A failed layout leaves the island eligible for another site.
+    pub(crate) fn try_carved_entrance(
+        &mut self,
+        id: u64,
+        terrain: &Terrain,
+        entrance: Vec3,
+        inward: Vec2,
+        hazard: &impl Fn(Vec2) -> bool,
+    ) -> bool {
+        let options = self.options;
+        let walking = self.walk_options.enabled != 0;
+        let placement = if walking {
+            Self::vestibule(options)
+        } else {
+            options
+        };
+        self.stats.examined += 1;
+        if !placement::approach_valid(terrain, entrance, inward, &placement) {
+            self.stats.approach_rejected += 1;
+            return false;
+        }
+        if !placement::face_valid(terrain, entrance, inward, &placement) {
+            self.stats.face_rejected += 1;
+            return false;
+        }
+        let Ok(Some(mut cave)) =
+            placement::layout(id, terrain, entrance, inward, &placement, hazard)
+        else {
+            self.stats.cover_rejected += 1;
+            return false;
+        };
+        if !self.finish_carved_cave(&mut cave, terrain, hazard) {
+            self.stats.cover_rejected += 1;
+            return false;
+        }
+        self.caves.push(cave);
+        if self.validate().is_err() {
+            self.caves.pop();
+            self.stats.cover_rejected += 1;
+            return false;
+        }
+        self.stats.accepted += 1;
+        true
+    }
+
+    fn finish_carved_cave(
+        &self,
+        cave: &mut Cave,
+        terrain: &Terrain,
+        hazard: &impl Fn(Vec2) -> bool,
+    ) -> bool {
+        if self.walk_options.enabled != 0 {
+            return wandering::expand(cave, terrain, &self.options, self.walk_options, hazard, &[])
+                .is_ok();
+        }
+        cave.chunks = vec![passage::build(cave, &self.options)];
+        if !clearance::walkable(cave, &self.options) {
+            return false;
+        }
+        if self.network_options.maximum_branches > 0 {
+            network::expand(
+                cave,
+                terrain,
+                &self.options,
+                self.network_options,
+                hazard,
+                &[],
+            );
+        }
+        true
     }
 
     /// Exclude mouth/approach objects, preserving vegetation above deep tunnels.

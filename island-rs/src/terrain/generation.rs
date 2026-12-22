@@ -1198,37 +1198,47 @@ impl Island {
         let lake_index =
             (!lake_mesh.triangles.is_empty()).then(|| super::TriangleIndex::new(&lake_mesh));
         report(GenerationStage::TerrainIndex);
-        let forced_rock = sharp_rock_mask(&lod0);
-        let terrain = {
+        let mut terrain = {
             let _timer = StageTimer::new("terrain.index");
             Terrain::with_index(lod0, lod0_index)
         };
         report(GenerationStage::Caves);
-        let caves = CaveSet::generate_wandering(
+        let cave_hazard = |point: Vec2| {
+            (context.coastal_strip.is_some()
+                && (1.0 - point.y) * ISLAND_WORLD_METRES <= REAR_BLEND_METRES)
+                || lake_index.as_ref().is_some_and(|index| {
+                    super::sampling::sample_mesh_triangle(&lake_mesh, index, point).is_some()
+                })
+                || rivers.iter().any(|river| {
+                    river.nodes.windows(2).any(|pair| {
+                        let a = pair[0].position.truncate();
+                        let b = pair[1].position.truncate();
+                        let edge = b - a;
+                        let t = ((point - a).dot(edge) / edge.length_squared().max(1.0e-12))
+                            .clamp(0.0, 1.0);
+                        point.distance(a + edge * t)
+                            < (cave_options.chamber_width + 20.0) / ISLAND_WORLD_METRES
+                    })
+                })
+        };
+        let mut caves = CaveSet::generate_wandering(
             seed,
             &terrain,
             cave_options,
             network_options,
             walk_options,
-            |point| {
-                (context.coastal_strip.is_some()
-                    && (1.0 - point.y) * ISLAND_WORLD_METRES <= REAR_BLEND_METRES)
-                    || lake_index.as_ref().is_some_and(|index| {
-                        super::sampling::sample_mesh_triangle(&lake_mesh, index, point).is_some()
-                    })
-                    || rivers.iter().any(|river| {
-                        river.nodes.windows(2).any(|pair| {
-                            let a = pair[0].position.truncate();
-                            let b = pair[1].position.truncate();
-                            let edge = b - a;
-                            let t = ((point - a).dot(edge) / edge.length_squared().max(1.0e-12))
-                                .clamp(0.0, 1.0);
-                            point.distance(a + edge * t)
-                                < (cave_options.chamber_width + 20.0) / ISLAND_WORLD_METRES
-                        })
-                    })
-            },
+            cave_hazard,
         )?;
+        if context.coastal_strip.is_none() {
+            super::cave_cut::try_carve(
+                seed,
+                &mut terrain,
+                [&mut lod1, &mut lod2],
+                &mut caves,
+                &cave_hazard,
+            );
+        }
+        let forced_rock = sharp_rock_mask(terrain.mesh());
         append_lake_water(&mut river_mesh, lake_mesh);
         // River coverage is recorded before the lake cut. Place the stones on
         // the final terrain, shared by the rendered mesh and collision surface.

@@ -198,7 +198,7 @@ fn connected_approach(terrain: &Terrain, start: Vec2, o: &CaveOptions) -> bool {
     false
 }
 
-fn face_valid(terrain: &Terrain, p: Vec3, inward: Vec2, o: &CaveOptions) -> bool {
+pub(super) fn face_valid(terrain: &Terrain, p: Vec3, inward: Vec2, o: &CaveOptions) -> bool {
     let right = Vec2::new(-inward.y, inward.x);
     // A rounded cliff toe may occupy part of the entrance transition. The
     // source triangle already passed the steep-face test; require the full

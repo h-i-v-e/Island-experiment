@@ -10,7 +10,7 @@ namespace Motu.Interop
         static CaveNative() => NativeAbi.EnsureCompatible();
 
         private const string Library = "motu";
-        internal const uint AlgorithmRevision = 16;
+        internal const uint AlgorithmRevision = 17;
         [Serializable, StructLayout(LayoutKind.Sequential)]
         internal struct Options
         {

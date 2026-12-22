@@ -1,10 +1,18 @@
 # Island caves
 
-Caves are generated after the final terrain, erosion and river pass. Each accepted
-cave has a cliff-foot entrance. By default its interior follows wandering paths
-with varying dimensions, probabilistic endings and recursive branching; crossing
-paths merge into open junctions. An island can legitimately have no caves when
-there is no suitable entrance.
+The generator looks for natural cliff-foot entrances after erosion and river
+placement. If an ordinary island has no suitable cave, it searches outwards
+from the highest point for a hillside with a dry, downhill exit. Islands with
+a natural cave keep their original terrain. Coastal strips and islands with
+caves disabled skip the excavation pass.
+
+The fallback tries up to 24 local cuts, lowering existing vertices by at most
+10 m. It creates a level landing and tapers the cut into the downhill path.
+The existing hill must supply enough rock to cover the passage. Each attempt
+checks the approach, water hazards, cover and walking clearance. A rejected
+attempt restores the original heights. A successful cut adds one cave and
+updates the terrain used for rendering, collision, navigation and snapshots.
+Very flat islands and unsuitable sites can still have no caves.
 
 ## Use in Unity
 
@@ -192,11 +200,11 @@ Flooded caves and underground rivers are outside this version.
 - At most four entrances per island. Emergency installation limits remain 128
   mesh chunks and 250,000 cave triangles per island; exceeding them is an error,
   not an instruction to truncate or shorten a random walk.
-- At most 4,096 entrance candidates and 131,072 exterior samples per cave.
+- At most 4,096 natural entrance candidates, 24 trial cuts and 131,072 exterior samples per cave.
 - Legacy passage length at most 120 m; target mesh spacing 0.25–1 m in both modes.
 - Route search radius at most 64 m; dimensions/noise are validated before work.
 - Geometry and height-sampling budgets are validated before installation.
-- Native snapshot version 10, Unity cache-key schema 7, cave algorithm revision 14.
+- Native snapshot version 25, Unity cache-key schema 45, cave algorithm revision 17.
 - Legacy mode: at most three side passages per cave, each 12–48 m beyond its junction throat.
 - Legacy side chamber scale 1–2, with resulting width at most 24 m and height at most 20 m.
 - Legacy networks, including the entrance collider, are limited to 62,500 triangles.
@@ -336,8 +344,7 @@ The original design and later expansion ideas remain in
 [ISLAND_CAVES_PLAN.md](ISLAND_CAVES_PLAN.md). Additional exterior exits, mining, flooded caves,
 independent chunk LOD and normal ship disembarkation are not part of this version.
 
-To repeat placement on an existing cached island without rerunning erosion or
-changing the snapshot:
+To inspect the natural entrance search on the terrain in an existing snapshot, run the following command. This read-only mode skips new excavation. Use a fresh island generation to exercise the fallback.
 
 ```sh
 island-rs/target/release/island-cave-probe --snapshot /path/to/island.motusnapshot
@@ -347,20 +354,15 @@ The probe prints the original rejection counts and options, then the regenerated
 counts and cave-only time. `--cave-options /path/to/options.json` overrides the full
 native options block; `--output /tmp/cave-inspection` exports regenerated cave JSON
 only. Compatible snapshots retain their original settings unless overridden.
-Snapshots from older native versions must regenerate. Unity's
-revision-14 cache key regenerates older islands automatically; restart
-the editor to load the new native plugin first. An unsaved scene can retain the old
-512-candidate value; use **Cave Settings > Candidate Limit = 2048** in that case.
+Unity includes the cave algorithm revision in the snapshot key. Restart the
+editor after rebuilding the native plugin so the managed bindings and the
+loaded generator agree. Older cached islands regenerate on demand.
 
 `GeneratedCaveExteriorUsesTerrainMaterial` verifies that no copied roof is exported
 and that the passage uses the island texture array. Set
 `MOTU_CAVE_GENERATED_SCREENSHOT_DIR` to export mouth and cliff views. Unity tests
 also exercise entering/exiting with complete heightfields, streamed exterior
 colliders, teleport/fly-mode restoration, and walking above the cave.
-
-The current cave architecture uses revision 14 and snapshot version 10. Restart
-Unity to load the rebuilt plugin. Older cached islands regenerate automatically
-under the new revision; their old replacement meshes are not reused.
 
 ## Rounded interior corners
 
