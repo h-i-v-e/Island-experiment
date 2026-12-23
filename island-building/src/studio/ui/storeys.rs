@@ -5,7 +5,8 @@ use bevy_egui::egui;
 pub(super) fn show(ui: &mut egui::Ui, recipe: &mut BuildingRecipe) {
     ui.horizontal(|ui| {
         ui.label("Storeys (ground included)");
-        ui.add(egui::DragValue::new(&mut recipe.storeys).range(1..=6));
+        let minimum = if recipe.warehouse.is_some() { 2 } else { 1 };
+        ui.add(egui::DragValue::new(&mut recipe.storeys).range(minimum..=6));
     });
     if recipe.storeys == 1 {
         return;
@@ -15,10 +16,27 @@ pub(super) fn show(ui: &mut egui::Ui, recipe: &mut BuildingRecipe) {
         recipe.eaves_height(),
         recipe.floor_height(1)
     ));
-    egui::CollapsingHeader::new("Internal staircase")
+    let title = if recipe.warehouse.is_some() {
+        "Warehouse frame and stairs"
+    } else {
+        "Internal staircase"
+    };
+    egui::CollapsingHeader::new(title)
         .default_open(true)
         .show(ui, |ui| {
-            staircase_controls(ui, &mut recipe.staircase, recipe.palladian.is_some());
+            if let Some(frame) = &mut recipe.warehouse {
+                ui.label("Straight flights alternate beside the central cargo well.");
+                ui.label(format!(
+                    "{} frames at {:.2} m centres",
+                    frame.frame_count,
+                    recipe.depth / f32::from(frame.frame_count)
+                ));
+                scalar(ui, "Post width", &mut frame.post_width, 0.01, " m");
+                scalar(ui, "Beam depth", &mut frame.beam_depth, 0.01, " m");
+                dimensions(ui, &mut recipe.staircase, false);
+            } else {
+                staircase_controls(ui, &mut recipe.staircase, recipe.palladian.is_some());
+            }
         });
 }
 
@@ -41,6 +59,17 @@ fn staircase_controls(ui: &mut egui::Ui, stairs: &mut StaircaseRecipe, grand: bo
         }
         wall_selector(ui, &mut stairs.wall);
     }
+    dimensions(ui, stairs, grand);
+    if grand {
+        return;
+    }
+    if stairs.wall.is_none() {
+        automatic_placement(ui, stairs);
+    }
+    ui.label(egui::RichText::new("Choose a wall to keep stairs against it. The stair position along that wall adjusts to fit doors and landings.").small().color(DIM));
+}
+
+fn dimensions(ui: &mut egui::Ui, stairs: &mut StaircaseRecipe, grand: bool) {
     scalar(
         ui,
         if grand {
@@ -55,13 +84,6 @@ fn staircase_controls(ui: &mut egui::Ui, stairs: &mut StaircaseRecipe, grand: bo
     scalar(ui, "Tread going", &mut stairs.going, 0.01, " m");
     scalar(ui, "Maximum riser", &mut stairs.target_riser, 0.005, " m");
     scalar(ui, "Landing depth", &mut stairs.landing_depth, 0.025, " m");
-    if grand {
-        return;
-    }
-    if stairs.wall.is_none() {
-        automatic_placement(ui, stairs);
-    }
-    ui.label(egui::RichText::new("Choose a wall to keep stairs against it. The stair position along that wall adjusts to fit doors and landings.").small().color(DIM));
 }
 
 fn wall_selector(ui: &mut egui::Ui, wall: &mut Option<Facade>) {

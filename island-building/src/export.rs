@@ -212,6 +212,13 @@ fn write_package(
     if prototype.recipe.church.is_some() {
         manifest.floor_policy="One connected cruciform church at Z=0, without occupied upper storeys. Pews face the chancel from both sides of the clear central aisle. layout.church describes the nave, transept, towers and counter-clockwise floor outline. Floors follow that outline. Buried foundations follow the occupied footprint and support any enabled outer buttress piers at their undersides; foundation.json encloses the complete support footprint. LOD0 has openable entrance joinery, pointed see-through windows, tracery, interior stone ribs, timber pews and a bronze bell suspended from timber ceiling joists in each tower. LOD1 has opaque glazing and no interior surfaces. LOD2 uses padded, baked stone, roof, portal and pointed-window bay charts. The authored tower arrangement and any enabled open flying-buttress arches retain their silhouette at every LOD. Preserve instance door angles, floor support and collisions at every LOD.".into();
     }
+    if prototype.recipe.warehouse.is_some() {
+        manifest.geometry_version = 65;
+        manifest.floor_policy = "Ground floor is Z=0. layout.staircase.cargo_wells cut every upper floor and stop below the roof ceiling. Straight flights alternate across the central bay with one full rise per floor. Floor landings, treads and lift clearances use the same collision geometry at every LOD.".into();
+        manifest
+            .door_policy
+            .push_str(" Warehouse goods gates have two independently hinged leaves per opening.");
+    }
     let bytes = serde_json::to_vec_pretty(&manifest)?;
     fs::write(root.join("manifest.json"), bytes)?;
     fs::File::open(root.join("manifest.json"))?.sync_all()?;

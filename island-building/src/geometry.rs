@@ -240,7 +240,10 @@ pub(crate) fn generate_level(
     if top {
         roof_ceiling(&mut b, r, shafts, &mut colliders);
     }
-    let cut = stairs.filter(|_| !top).map(|s| s.opening);
+    // Warehouse posts and headers frame all lifting bays together in building space.
+    let cut = stairs
+        .filter(|s| !top && s.cargo_wells.is_empty())
+        .map(|s| s.opening);
     room(&mut b, r, &mut colliders, &mut doors, cut.as_slice());
     if top {
         roof(&mut b, r, true, roof_pitch);
@@ -266,8 +269,9 @@ fn intermediate_floor(
         max: [r.width * 0.5, r.depth * 0.5, 0.],
     };
     let cuts: Vec<_> = stairs
-        .map(|s| s.opening)
         .into_iter()
+        .flat_map(crate::StaircaseLayout::floor_openings)
+        .copied()
         .chain(chimney::stack_bounds(r))
         .chain(shafts.iter().copied())
         .collect();
@@ -276,7 +280,7 @@ fn intermediate_floor(
         colliders.push(cell);
         supports.push(cell);
     }
-    if let Some(stairs) = stairs.filter(|s| !s.grand) {
+    if let Some(stairs) = stairs.filter(|s| !s.grand && s.cargo_wells.is_empty()) {
         timber_frame::joists::landing_header(b, r, stairs, colliders);
     }
 }
@@ -358,12 +362,18 @@ fn floor_cell(
                 }),
             );
         } else {
-            floor_cut_edge(b, facade, points, cuts);
+            floor_cut_edge(b, facade, points, cuts, r.warehouse.is_some());
         }
     }
 }
 
-fn floor_cut_edge(b: &mut Builder, facade: Facade, points: [[f32; 3]; 4], cuts: &[BoxCollider]) {
+fn floor_cut_edge(
+    b: &mut Builder,
+    facade: Facade,
+    points: [[f32; 3]; 4],
+    cuts: &[BoxCollider],
+    flush: bool,
+) {
     let normal = facade.normal();
     let sample =
         std::array::from_fn::<_, 2, _>(|i| (points[0][i] + points[2][i]) * 0.5 + normal[i] * 0.001);
@@ -371,6 +381,11 @@ fn floor_cut_edge(b: &mut Builder, facade: Facade, points: [[f32; 3]; 4], cuts: 
         .iter()
         .any(|cut| (0..2).all(|i| sample[i] > cut.min[i] && sample[i] < cut.max[i]))
     {
+        return;
+    }
+    if flush {
+        // A full-height flight meets the slab directly, without an inset landing.
+        b.face(MaterialSlot::Timber, points);
         return;
     }
     let inset = points.map(|mut p| {

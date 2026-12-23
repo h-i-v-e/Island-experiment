@@ -244,6 +244,11 @@ impl CameraControls {
             .staircase
             .as_ref()
             .map(|s| s.point(s.span() * 0.5, s.landing_depth * 0.5, height + 0.025));
+        // Stand on the intact strip between lifting wells, looking across the stair.
+        let warehouse_aisle = recipe.warehouse.as_ref().map(|frame| {
+            let pitch = recipe.depth / f32::from(frame.frame_count);
+            [0., -pitch, height + 0.025]
+        });
         let front_hall = prototype
             .layout
             .staircase
@@ -258,6 +263,7 @@ impl CameraControls {
             });
         let feet = front_hall
             .into_iter()
+            .chain(warehouse_aisle)
             .chain([
                 [x, y, height + 0.025],
                 [-x, y, height + 0.025],
@@ -279,7 +285,12 @@ impl CameraControls {
             .unwrap_or([0., 0., height + 0.025]);
         self.feet = native_to_bevy(feet);
         self.walkthrough = true;
-        self.target = native_to_bevy([0., 0., height + 1.3]);
+        let target_height = if recipe.warehouse.is_some() {
+            if self.storey == 0 { 2.0 } else { height + 0.65 }
+        } else {
+            height + 1.3
+        };
+        self.target = native_to_bevy([0., 0., target_height]);
         self.aim(self.target);
     }
 
@@ -339,7 +350,23 @@ impl CameraControls {
         let near = stairs.landing_depth;
         let far = near + stairs.run();
         let half = base + prototype.recipe.floor_height(1) * 0.5;
-        let (eye, target) = if stairs.grand {
+        let (eye, target) = if !stairs.cargo_wells.is_empty() {
+            let returning = level % 2 == 1;
+            let lane = if returning {
+                stairs.span() - stairs.width * 0.5
+            } else {
+                stairs.width * 0.5
+            };
+            let start = if returning {
+                far + near * 0.75
+            } else {
+                near * 0.25
+            };
+            (
+                stairs.point(lane, start, base + 0.025),
+                stairs.point(lane, near + stairs.run() * 0.5, half + 0.8),
+            )
+        } else if stairs.grand {
             // The upper gallery gives a three-quarter view into all three flights.
             let gallery = stairs.span() + stairs.width;
             (

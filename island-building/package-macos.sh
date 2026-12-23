@@ -73,6 +73,7 @@ mkdir -p "$stage_bundle/Contents/MacOS" "$stage_bundle/Contents/Resources/recipe
 install -m 755 "$binary" "$stage_bundle/Contents/MacOS/building-studio"
 cp "$crate_dir/README.md" "$stage_bundle/Contents/Resources/README.md"
 cp "$crate_dir"/recipes/*.json "$stage_bundle/Contents/Resources/recipes/"
+cp "$crate_dir"/material-recipes/*.json "$stage_bundle/Contents/Resources/material-recipes/"
 cp "$repository_dir/island-rs/texture-recipes/rough-stone.json" "$repository_dir/island-rs/texture-recipes/stone-slab.json" "$repository_dir/island-rs/texture-recipes/wattle-daub.json" "$stage_bundle/Contents/Resources/material-recipes/"
 cp "$repository_dir/island-rs/texture-recipes/wooden-floorboards.json" "$repository_dir/island-rs/texture-recipes/wooden-planks.json" "$repository_dir/island-rs/texture-recipes/slate-roof.json" "$repository_dir/island-rs/texture-recipes/thatch-roof.json" "$stage_bundle/Contents/Resources/material-recipes/"
 

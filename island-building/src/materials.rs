@@ -412,6 +412,9 @@ pub(crate) fn prototype_hash(
     if recipe.palladian.is_some() {
         hash.update(b":paired-entrance1:continuous-frieze1:aligned-bays1:interior-mouldings3");
     }
+    if recipe.warehouse.is_some() {
+        hash.update(b":warehouse-frame1:paired-gates1:open-flights1");
+    }
     if recipe.palladian.is_some() && recipe.storeys > 1 {
         hash.update(b":grand-marble-stairs2:gallery-rooms4:shared-hearths3");
     }

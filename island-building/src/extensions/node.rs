@@ -306,6 +306,7 @@ pub(super) fn child(
     child.openings.clear();
     child.opening_generation = None;
     child.chimney = None;
+    child.warehouse = None;
     child.storeys = 1;
     child.staircase = crate::StaircaseRecipe::default();
     child.foundation.stairs = false;

@@ -81,6 +81,17 @@ pub(crate) fn generate(
 
 fn assemble(recipe: &BuildingRecipe, layout: &StaircaseLayout) -> Assembly {
     let mut result = Assembly::default();
+    if !layout.cargo_wells.is_empty() {
+        for (level, &bottom) in layout
+            .floor_heights
+            .iter()
+            .enumerate()
+            .take(layout.floor_heights.len() - 1)
+        {
+            flight(&mut result, layout, bottom, level % 2 == 1);
+        }
+        return result;
+    }
     for &landing in layout.landings.iter().skip(1) {
         result.solid(landing, true);
     }
@@ -173,13 +184,14 @@ fn wall_gap(recipe: &BuildingRecipe, layout: &StaircaseLayout, side: StairwellSi
 }
 
 fn flight(result: &mut Assembly, layout: &StaircaseLayout, base: f32, returning: bool) {
-    let across = if returning {
-        layout.width + FLIGHT_GAP
+    let (across, bottom) = if !returning {
+        (0., base)
+    } else if layout.cargo_wells.is_empty() {
+        let rise = f32::from(layout.risers_per_flight) * layout.riser;
+        (layout.width + FLIGHT_GAP, base + rise)
     } else {
-        0.
+        (layout.span() - layout.width, base)
     };
-    let rise = f32::from(layout.risers_per_flight) * layout.riser;
-    let bottom = base + if returning { rise } else { 0. };
     let along = |distance: f32| {
         layout.landing_depth
             + if returning {
@@ -211,15 +223,21 @@ fn flight(result: &mut Assembly, layout: &StaircaseLayout, base: f32, returning:
             across + layout.width - STRINGER_WIDTH * 0.5,
         ] {
             let seat = top(distance + layout.going * 0.5);
+            let guarded = layout.cargo_wells.is_empty();
+            let height = if guarded {
+                seat + RAIL_HEIGHT
+            } else {
+                top(distance + layout.going)
+            };
             result.colliders.push(layout.rectangle(
                 [
                     u - STRINGER_WIDTH * 0.5,
                     start,
                     z - TREAD_THICKNESS - layout.riser,
                 ],
-                [u + STRINGER_WIDTH * 0.5, end, seat + RAIL_HEIGHT],
+                [u + STRINGER_WIDTH * 0.5, end, height],
             ));
-            if i % 2 == 0 {
+            if guarded && i % 2 == 0 {
                 let v = along(distance + layout.going * 0.5);
                 result.solid(
                     layout.rectangle(
@@ -259,6 +277,9 @@ fn flight_sides(
             across: [u, u + STRINGER_WIDTH],
             profile,
         });
+        if !layout.cargo_wells.is_empty() {
+            continue;
+        }
         for distances in [[0., shoulder], [shoulder, layout.run()]] {
             result.rails.push(Rail {
                 across: [u + STRINGER_WIDTH * 0.5; 2],

@@ -92,6 +92,33 @@ cargo run --release --manifest-path island-building/Cargo.toml --features studio
 cargo run --release --manifest-path island-building/Cargo.toml --features studio --bin building-studio -- --preset palladian-palace
 ```
 
+## Georgian dockyard warehouse
+
+Use **Open…** to load [dockyard-warehouse.json](recipes/dockyard-warehouse.json).
+Face the long east wall towards the quay. Its three double gates serve a
+27 × 10.8 m storehouse. The middle gate lines up with a fourth double gate
+in the yard. The south lean-to houses the tally office. The sign above the
+middle gate and the clerk’s desk are optional decoration anchors.
+
+The four openings listed in `warehouse.goods_doors` have independent left
+and right leaves. Opposing gates share the central lifting well. All three
+wells pass through both upper decks and stop at the top ceiling. The ground
+floor stays intact. Two rows of six 360 mm square posts carry transverse
+beams at each ceiling, with shorter timbers supporting the edges of the wells.
+
+Under **Warehouse frame and stairs**, adjust the post and beam dimensions
+or the stair proportions. A single straight flight climbs each storey.
+The flights switch sides of the middle well and use the deck as the landing.
+The stairs and well edges have no rails. Keep the gate width clear between
+the flights. **Interior** looks across the well and **Internal stairs** faces
+up the selected floor’s flight. Exported `layout.staircase.cargo_wells`
+lists the bounds of the deck openings, including the two stair lanes.
+
+The recipe uses [red brick](material-recipes/dockyard-brick.json) and
+[painted deal boards](material-recipes/painted-deal.json). Keep the
+`recipes` and `material-recipes` directories together when copying the
+source, or use **Export** to bundle the materials with the building.
+
 ## Decoration anchors
 
 Open **Decorations** in Building Studio, choose **Add anchor**, then click the

@@ -28,7 +28,11 @@ impl LeafLayout {
 }
 
 pub(crate) fn layout(recipe: &BuildingRecipe, opening: &OpeningRecipe) -> LeafLayout {
-    let paired = recipe.palladian.is_some() && crate::palladian::is_main_entrance(opening);
+    let paired = (recipe.palladian.is_some() && crate::palladian::is_main_entrance(opening))
+        || recipe
+            .warehouse
+            .as_ref()
+            .is_some_and(|store| store.is_gate(&opening.id));
     let width = if paired {
         opening.width * 0.5
     } else {

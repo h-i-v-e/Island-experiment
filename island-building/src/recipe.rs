@@ -34,6 +34,9 @@ pub struct BuildingRecipe {
     /// A classical south portico and stonework on a rectangular building.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palladian: Option<crate::PalladianRecipe>,
+    /// Through-floor loading wells, heavy framing and alternating straight stairs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warehouse: Option<crate::WarehouseRecipe>,
     pub roof: RoofRecipe,
     #[serde(default)]
     pub opening_defaults: crate::openings::OpeningDefaults,
@@ -511,6 +514,7 @@ impl BuildingRecipe {
             walls: WallRecipe::default(),
             church: None,
             palladian: None,
+            warehouse: None,
             roof: RoofRecipe {
                 covering: RoofCovering::StandingSeam,
                 kind: RoofKind::Gable,

@@ -77,7 +77,10 @@ pub struct StaircaseLayout {
     pub floor_heights: Vec<f32>,
     pub landings: Vec<BoxCollider>,
     pub turn_landings: Vec<BoxCollider>,
-    /// Floors and joists are cut here; the near strip is filled by each landing.
+    /// Clear rectangles between frames. Includes the central well flanked by the flights.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cargo_wells: Vec<BoxCollider>,
+    /// The stair opening, including the landing strips for conventional return stairs.
     pub opening: BoxCollider,
     pub bounds: BoxCollider,
 }
@@ -179,6 +182,14 @@ pub struct StairwellDoorway {
 }
 
 impl StaircaseLayout {
+    pub(crate) fn floor_openings(&self) -> &[BoxCollider] {
+        if self.cargo_wells.is_empty() {
+            std::slice::from_ref(&self.opening)
+        } else {
+            &self.cargo_wells
+        }
+    }
+
     #[must_use]
     pub fn run(&self) -> f32 {
         f32::from(self.risers_per_flight) * self.going
@@ -189,7 +200,9 @@ impl StaircaseLayout {
     }
     #[must_use]
     pub fn span(&self) -> f32 {
-        if self.grand {
+        if !self.cargo_wells.is_empty() {
+            self.opening.max[1] - self.opening.min[1]
+        } else if self.grand {
             4. * self.width + 2. * GRAND_FLIGHT_GAP
         } else {
             2. * self.width + FLIGHT_GAP
@@ -261,6 +274,12 @@ pub(crate) fn resolve_placement(
         ));
     }
     check_settings(&recipe.staircase)?;
+    if let Some(warehouse) = &recipe.warehouse {
+        return Ok(Some(Placement {
+            layout: warehouse.stairs(recipe)?,
+            entrance_offsets: Vec::new(),
+        }));
+    }
     check_enclosure(recipe)?;
     if recipe.storeys == 1 {
         return Ok(None);
@@ -349,6 +368,7 @@ fn layout(
             .collect(),
         landings: Vec::new(),
         turn_landings: Vec::new(),
+        cargo_wells: Vec::new(),
         opening: empty,
         bounds: empty,
     };

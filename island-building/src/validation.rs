@@ -152,6 +152,12 @@ pub(crate) fn validate_structure(recipe: &BuildingRecipe) -> Result<(), Building
     palette(recipe, &mut checks);
     grub(recipe, &mut checks);
     chimney_rules(recipe, &mut checks);
+    if recipe.warehouse.is_some() && (recipe.church.is_some() || recipe.storeys < 2) {
+        return Err(BuildingError::new(
+            "warehouse",
+            "Loading wells require a multi-storey rectangular building.",
+        ));
+    }
     if recipe.church.is_some() {
         crate::church::validate(recipe)?;
     }

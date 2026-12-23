@@ -85,7 +85,7 @@ fn boxes(recipe: &BuildingRecipe) -> impl Iterator<Item = BoxCollider> {
     })
 }
 
-fn timber_box(builder: &mut Builder, beam: BoxCollider, along: usize) {
+pub(crate) fn timber_box(builder: &mut Builder, beam: BoxCollider, along: usize) {
     let across = 1 - along;
     let start = builder.mesh(MaterialSlot::Timber).positions.len();
     builder.cube(MaterialSlot::Timber, beam.min, beam.max);

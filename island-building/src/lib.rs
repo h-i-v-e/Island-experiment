@@ -40,6 +40,8 @@ pub(crate) mod storeys;
 pub mod studio;
 pub mod units;
 pub mod validation;
+mod warehouse;
+pub use warehouse::WarehouseRecipe;
 mod window_panes;
 pub use model::*;
 pub use recipe::*;
@@ -74,7 +76,9 @@ fn fit_floor_plan(
     let placement = stairs::resolve_placement(recipe.as_ref(), base)?;
     let hall = if let Some(stairs) = &placement {
         openings::apply_entrance_offsets(recipe, &stairs.entrance_offsets);
-        stairs::fit_windows(recipe, &stairs.layout);
+        if stairs.layout.cargo_wells.is_empty() {
+            stairs::fit_windows(recipe, &stairs.layout);
+        }
         palladian::Hall::fit(recipe, &stairs.layout)?
     } else {
         None

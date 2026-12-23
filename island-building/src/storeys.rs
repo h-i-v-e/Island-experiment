@@ -84,6 +84,9 @@ pub(crate) fn near(
     }
     geometry::chimney::near(&mut builder, recipe, &mut result.colliders);
     if let Some(stairs) = stairs {
+        if let Some(warehouse) = &recipe.warehouse {
+            warehouse.frame(recipe, stairs, &mut builder, &mut result.colliders);
+        }
         geometry::stairwell::generate(
             &mut builder,
             recipe,
