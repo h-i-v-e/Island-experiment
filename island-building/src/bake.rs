@@ -13,44 +13,50 @@ use crate::{
 
 mod doors;
 mod roof_filter;
-use roof_filter::FilteredRoof;
+use crate::warehouse::quoins::Quoins;
+use roof_filter::FilteredTexture;
 
 struct Sources<'a> {
     materials: &'a [MaterialTexture],
-    roof: Option<FilteredRoof>,
-    thatch_end: Option<FilteredRoof>,
+    quoins: Option<&'a Quoins>,
+    brick: Option<FilteredTexture>,
+    roof: Option<FilteredTexture>,
+    thatch_end: Option<FilteredTexture>,
     frames: [Vec<crate::geometry::timber_frame::Member>; 4],
 }
 impl<'a> Sources<'a> {
-    fn new(recipe: &BuildingRecipe, materials: &'a [MaterialTexture]) -> Self {
-        let roof = (recipe.roof.covering != RoofCovering::StandingSeam)
-            .then(|| materials.iter().find(|m| m.slot == MaterialSlot::Roof))
-            .flatten()
-            .map(|texture| {
-                let (width, height) = chart_dimensions(recipe, 4);
-                let width_pixels = recipe.atlas_size as f32 * 0.9 / 4.;
-                let height_pixels =
-                    recipe.atlas_size as f32 * 0.9 / crate::lod::atlas_rows(recipe) as f32;
-                FilteredRoof::new(texture, [width / width_pixels, height / height_pixels])
-            });
-        let thatch_end = materials
-            .iter()
-            .find(|m| m.slot == MaterialSlot::ThatchEnd)
-            .map(|texture| {
-                let ([width, height], _) = crate::lod::thatch_end_chart(recipe);
-                let pixels = recipe.atlas_size as f32 * 0.9;
-                FilteredRoof::new(
-                    texture,
-                    [
-                        width / (pixels / 4.),
-                        height / (pixels / crate::lod::atlas_rows(recipe) as f32),
-                    ],
-                )
-            });
+    fn new(
+        recipe: &BuildingRecipe,
+        materials: &'a [MaterialTexture],
+        quoins: Option<&'a Quoins>,
+    ) -> Self {
+        let filtered = |slot, chart| {
+            let texture = materials.iter().find(|m| m.slot == slot)?;
+            let (width, height) = chart_dimensions(recipe, chart);
+            let pixels = recipe.atlas_size as f32 * 0.9;
+            let rows = crate::lod::atlas_rows(recipe) as f32;
+            Some(FilteredTexture::new(
+                texture,
+                [width / (pixels / 4.), height / (pixels / rows)],
+            ))
+        };
+        // Sample the mortar over the atlas pixel footprint. A single point on each
+        // course aliases into broad stripes on the long walls of the distant store.
+        let brick = quoins.and_then(|_| {
+            let longest = usize::from(recipe.depth > recipe.width);
+            filtered(MaterialSlot::Wall, longest)
+        });
+        let roof = if recipe.roof.covering == RoofCovering::StandingSeam {
+            None
+        } else {
+            filtered(MaterialSlot::Roof, 4)
+        };
         Self {
             materials,
+            quoins,
+            brick,
             roof,
-            thatch_end,
+            thatch_end: filtered(MaterialSlot::ThatchEnd, 7),
             frames: Facade::ALL.map(|facade| crate::geometry::timber_frame::layout(recipe, facade)),
         }
     }
@@ -67,8 +73,12 @@ struct Sample {
 }
 /// Bake the same eight padded charts used by the minimal exterior mesh.
 #[must_use]
-pub(crate) fn bake(r: &BuildingRecipe, materials: &[MaterialTexture]) -> BakedAtlas {
-    let sources = Sources::new(r, materials);
+pub(crate) fn bake(
+    r: &BuildingRecipe,
+    materials: &[MaterialTexture],
+    quoins: Option<&Quoins>,
+) -> BakedAtlas {
+    let sources = Sources::new(r, materials, quoins);
     let size = r.atlas_size;
     let count = (size * size * 4) as usize;
     let rows = crate::lod::atlas_rows(r);
@@ -178,6 +188,13 @@ fn sample(r: &BuildingRecipe, sources: &Sources<'_>, chart: usize, u: f32, v: f3
                 }
                 result
             }
+            7 if r.roof.has_timber_edges() => texture(
+                materials,
+                MaterialSlot::Timber,
+                u * r.roof.thickness,
+                v * roof_depth(r),
+                r.materials.timber,
+            ),
             7 if sources.thatch_end.is_some() => {
                 let ([width, height], inset) = crate::lod::thatch_end_chart(r);
                 sources
@@ -236,10 +253,26 @@ fn wall_sample(
     chart: usize,
     point: [f32; 2],
 ) -> Sample {
+    if let Some(height) = sources.quoins.and_then(|q| q.relief(chart, point)) {
+        let [x, y, z] = Facade::ALL[chart].point(recipe, point[0], point[1], -height);
+        let mut stone = texture(
+            sources.materials,
+            MaterialSlot::StoneSlab,
+            x + y,
+            z,
+            recipe.materials.stone_slab,
+        );
+        stone.height = height;
+        return stone;
+    }
+    let x = point[0] + Facade::ALL[chart].length(recipe) * 0.5;
+    if let Some(brick) = &sources.brick {
+        return brick.sample(x, point[1]);
+    }
     let plaster = texture(
         sources.materials,
         MaterialSlot::Wall,
-        point[0] + Facade::ALL[chart].length(recipe) * 0.5,
+        x,
         point[1],
         recipe.materials.wall,
     );
@@ -468,6 +501,37 @@ fn chimney_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_warehouse_keeps_alternating_stone_returns_and_filters_subpixel_mortar() {
+        let mut r: BuildingRecipe =
+            serde_json::from_str(include_str!("../recipes/dockyard-warehouse.json")).unwrap();
+        r.atlas_size = 128;
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+        let wall = crate::materials::material(
+            &r,
+            &base,
+            MaterialSlot::Wall,
+            r.materials.wall,
+            r.materials.wall_recipe.as_deref(),
+        )
+        .unwrap();
+        let materials = [wall];
+        let corners = Quoins::new(&r, None);
+        let sources = Sources::new(&r, &materials, Some(&corners));
+        let at = |wall: Facade, x, z| wall_sample(&r, &sources, wall.index(), [x, z]);
+        let front = r.width * 0.5 - 0.33;
+        let side = -r.depth * 0.5 + 0.33;
+        for (z, long_front) in [(0.1, true), (0.35, false)] {
+            assert_eq!(at(Facade::South, front, z).height > 0., long_front);
+            assert_eq!(at(Facade::East, side, z).height > 0., !long_front);
+        }
+        // At this distance one atlas pixel covers several whole courses.
+        let joint = at(Facade::East, 0., 0.).albedo;
+        let brick = at(Facade::East, 0., 0.0375).albedo;
+        assert!(joint[1].abs_diff(brick[1]) < 5);
+    }
+
     #[test]
     fn distant_wall_and_chimney_charts_preserve_the_same_edge_phase_as_near_meshes() {
         let mut recipe = BuildingRecipe::hut();
@@ -494,7 +558,7 @@ mod tests {
             gradient(MaterialSlot::Wall),
             gradient(MaterialSlot::Chimney),
         ];
-        let sources = Sources::new(&recipe, &maps);
+        let sources = Sources::new(&recipe, &maps, None);
         for facade in Facade::ALL {
             let (u, v) = (0.31, 0.37);
             let z = v * (recipe.eaves_height() + recipe.roof.rise + recipe.floor_thickness)
@@ -545,7 +609,7 @@ mod tests {
             physical_size: [0.16; 2],
             source_hash: "cut-straw-chart".into(),
         };
-        let atlas = bake(&recipe, &[end]);
+        let atlas = bake(&recipe, &[end], None);
         let offset = (96 * 128 + 112) * 4;
         assert_eq!(&atlas.albedo[offset..offset + 4], &[83, 121, 45, 255]);
         assert_eq!(&atlas.masks[offset..offset + 4], &[225, 250, 0, 255]);
@@ -568,7 +632,7 @@ mod tests {
             physical_size: [2., 2.],
             source_hash: "normal-parity".into(),
         });
-        let atlas = bake(&recipe, &materials);
+        let atlas = bake(&recipe, &materials, None);
         // Interior of chimney chart8 has no relief-height override. Its UV V
         // reverses the source bitangent, so positive near G must become negative.
         let offset = (84 * 128 + 16) * 4;
@@ -582,13 +646,13 @@ mod tests {
         recipe.atlas_size = 512;
         let (_, width) = roof_dimensions(&recipe);
         let count = (width / 0.35).ceil();
-        let sources = Sources::new(&recipe, &[]);
+        let sources = Sources::new(&recipe, &[], None);
         let rib = roof_sample(&recipe, &sources, 1. / count, 0.5);
         let flat = roof_sample(&recipe, &sources, 1.5 / count, 0.5);
         assert!(rib.height > flat.height);
         assert!(rib.ao < flat.ao);
         assert_ne!(rib.albedo, flat.albedo);
-        let atlas = bake(&recipe, &[]);
+        let atlas = bake(&recipe, &[], None);
         let size = recipe.atlas_size as usize;
         let roof_row = size * 3 / (2 * crate::lod::atlas_rows(&recipe) as usize);
         assert!((0..size / 4).any(|x| {

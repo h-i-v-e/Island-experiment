@@ -1,7 +1,7 @@
 //! Continue an attachment's roof pitch into the host, then clip their intersection.
 use super::{
     clip::{self, Plane, Vertex},
-    node::Node,
+    node::{Node, Placement},
 };
 use crate::{BuildingLod, BuildingMesh, BuildingRecipe, MaterialSlot};
 
@@ -59,7 +59,17 @@ pub(super) fn roof_surface(
     slot: MaterialSlot,
     vertices: &[Vertex],
     recipe: &BuildingRecipe,
+    placement: Placement,
 ) -> bool {
+    if slot == MaterialSlot::Timber && recipe.roof.has_timber_edges() {
+        // Fascias share their material with the frame and stairs. Only the
+        // boards within the sloping deck follow the roof into the host.
+        return vertices.iter().all(|v| {
+            let [x, _, z] = placement.local(v.point);
+            let depth = crate::geometry::chimney::roof_height(recipe, x) - z;
+            (-0.0001..=recipe.roof.thickness + 0.0001).contains(&depth)
+        });
+    }
     if slot == MaterialSlot::Atlas {
         let row = if recipe.chimney.is_some() { 0.25 } else { 0.5 };
         return vertices
@@ -115,7 +125,7 @@ fn reshape_mesh(
         if back_face {
             continue;
         }
-        let roof = roof_surface(slot, &vertices, &node.recipe);
+        let roof = roof_surface(slot, &vertices, &node.recipe, Placement::identity());
         if !roof {
             clip::append(&mut output, &vertices);
             continue;

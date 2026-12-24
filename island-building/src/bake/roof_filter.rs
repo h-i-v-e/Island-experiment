@@ -1,4 +1,4 @@
-//! Roof-only CPU mip filtering; source material maps remain untouched.
+//! CPU mip filtering for walls and roofs. Source material maps remain untouched.
 use super::{Sample, encode, srgb};
 use crate::MaterialTexture;
 
@@ -129,12 +129,12 @@ impl Level {
     }
 }
 
-pub(super) struct FilteredRoof {
+pub(super) struct FilteredTexture {
     physical_size: [f32; 2],
     levels: Vec<Level>,
     lod: f32,
 }
-impl FilteredRoof {
+impl FilteredTexture {
     /// Physical atlas-pixel dimensions select a conservative isotropic footprint.
     pub(super) fn new(texture: &MaterialTexture, footprint: [f32; 2]) -> Self {
         let source = Level::source(texture);
@@ -202,7 +202,7 @@ mod tests {
     #[test]
     fn minified_checker_preserves_linear_mean_and_unit_normals_at_every_phase() {
         let original = checker();
-        let roof = FilteredRoof::new(&original, [0.5, 0.5]);
+        let roof = FilteredTexture::new(&original, [0.5, 0.5]);
         for phase in [0., 0.031, 0.24, 0.499, 0.91, 1.7] {
             let sample = roof.sample(phase, phase * 0.37);
             assert_eq!(sample.albedo, [188, 188, 188, 255]);
@@ -226,7 +226,7 @@ mod tests {
         for colour in texture.albedo.chunks_exact_mut(4) {
             colour.copy_from_slice(&[47, 139, 201, 255]);
         }
-        let roof = FilteredRoof::new(&texture, [0.83, 0.31]);
+        let roof = FilteredTexture::new(&texture, [0.83, 0.31]);
         for position in [-7.13, 0., 0.29, 1.99, 5.7] {
             assert_eq!(
                 roof.sample(position, position * 1.3).albedo,
@@ -242,7 +242,7 @@ mod tests {
             let value = [24, 90, 160, 240][index % 4];
             colour.copy_from_slice(&[value, value, value, 255]);
         }
-        let roof = FilteredRoof::new(&texture, [0., 0.]);
+        let roof = FilteredTexture::new(&texture, [0., 0.]);
         for (index, value) in [24, 90, 160, 240].into_iter().enumerate() {
             let x = (index as f32 + 0.5) * 0.25;
             assert_eq!(roof.sample(x, 0.125).albedo, [value, value, value, 255]);

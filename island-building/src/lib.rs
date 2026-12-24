@@ -121,6 +121,14 @@ pub(crate) fn generate_standard(
     let materials = materials::generate(recipe, base)?;
     let mut middle = lod::middle(recipe);
     let mut distant = lod::distant(recipe);
+    let quoins = recipe
+        .warehouse
+        .as_ref()
+        .map(|_| warehouse::quoins::Quoins::new(recipe, None));
+    if let Some(corners) = &quoins {
+        corners.append(recipe, &mut structure.near, true);
+        corners.append(recipe, &mut middle, false);
+    }
     for (level, lod) in [&mut structure.near, &mut middle, &mut distant]
         .into_iter()
         .enumerate()
@@ -135,7 +143,7 @@ pub(crate) fn generate_standard(
     for door in &mut structure.doors {
         finalize::door(door);
     }
-    let atlas = bake::bake(recipe, &materials);
+    let atlas = bake::bake(recipe, &materials, quoins.as_ref());
     let hash = materials::prototype_hash(recipe, &materials)?;
     Ok(BuildingPrototype {
         recipe: recipe.clone(),

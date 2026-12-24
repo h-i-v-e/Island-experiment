@@ -223,22 +223,31 @@ fn distant_roof(builder: &mut Builder, recipe: &BuildingRecipe) {
         let chart = 4 + i;
         let low0 = z0 - recipe.roof.effective_thickness();
         let low1 = z1 - recipe.roof.effective_thickness();
-        let uv = [
-            atlas_uv(recipe, chart, 0., 0.),
-            atlas_uv(recipe, chart, 1., 0.),
-            atlas_uv(recipe, chart, 1., 1.),
-            atlas_uv(recipe, chart, 0., 1.),
-        ];
+        // At this distance a single timber face replaces the projecting lip.
+        // Chart 7 is reserved for the roof ends and runs lengthwise along V.
+        let edge_chart = if recipe.roof.has_timber_edges() {
+            7
+        } else {
+            chart
+        };
+        let uv = [[0., 0.], [1., 0.], [1., 1.], [0., 1.]].map(|[u, v]| {
+            if edge_chart == 7 {
+                atlas_uv(recipe, edge_chart, v, u)
+            } else {
+                atlas_uv(recipe, chart, u, v)
+            }
+        });
         let z = |x: f32| z0 + (z1 - z0) * (x - x0) / (x1 - x0);
-        let tex =
-            |x: f32, y: f32| atlas_uv(recipe, chart, (x - x0) / (x1 - x0), (y + d) / (2. * d));
+        let tex = |chart, x: f32, y: f32| {
+            atlas_uv(recipe, chart, (x - x0) / (x1 - x0), (y + d) / (2. * d))
+        };
         for (min, max) in geometry::chimney::roof_cells(recipe, [x0, -d], [x1, d]) {
             let [a, b] = min;
             let [c, e] = max;
             builder.quad(
                 MaterialSlot::Atlas,
                 [[a, b, z(a)], [c, b, z(c)], [c, e, z(c)], [a, e, z(a)]],
-                [tex(a, b), tex(c, b), tex(c, e), tex(a, e)],
+                [[a, b], [c, b], [c, e], [a, e]].map(|[x, y]| tex(chart, x, y)),
             );
             builder.quad(
                 MaterialSlot::Atlas,
@@ -248,7 +257,7 @@ fn distant_roof(builder: &mut Builder, recipe: &BuildingRecipe) {
                     [c, b, z(c) - recipe.roof.effective_thickness()],
                     [a, b, z(a) - recipe.roof.effective_thickness()],
                 ],
-                [tex(a, e), tex(c, e), tex(c, b), tex(a, b)],
+                [[a, e], [c, e], [c, b], [a, b]].map(|[x, y]| tex(edge_chart, x, y)),
             );
         }
         builder.quad(

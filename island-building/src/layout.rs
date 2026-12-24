@@ -97,7 +97,7 @@ pub(crate) fn resolve(
             .into_iter()
             .map(|x| crate::geometry::chimney::roof_height(recipe, x))
             .fold(layout.bounds_max[2], f32::max)
-            + recipe.roof.covering.detail_height();
+            + recipe.roof.detail_height();
     }
     if let Some(stack) = crate::geometry::chimney::stack_bounds(recipe) {
         for axis in 0..2 {
@@ -110,7 +110,7 @@ pub(crate) fn resolve(
         let roof_top = crate::geometry::chimney::roof_height(recipe, -edge)
             .max(crate::geometry::chimney::roof_height(recipe, edge))
             .max(crate::geometry::chimney::roof_height(recipe, 0.))
-            + recipe.roof.covering.detail_height();
+            + recipe.roof.detail_height();
         layout.bounds_max[2] = layout.bounds_max[2].max(stack.max[2]).max(roof_top);
     }
     for opening in recipe

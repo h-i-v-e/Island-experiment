@@ -14,6 +14,8 @@ struct Stringer {
     across: [f32; 2],
     /// Convex profile in along/height coordinates, with a flat top at the landing.
     profile: [[f32; 2]; 5],
+    /// Unit direction of the sloping timber in the profile plane.
+    uphill: [f32; 2],
 }
 
 struct Rail {
@@ -262,6 +264,12 @@ fn flight_sides(
 ) {
     let shoulder = layout.run() - layout.going;
     let depth = layout.riser + TREAD_THICKNESS + STRINGER_LIP;
+    let run = if returning {
+        -layout.going
+    } else {
+        layout.going
+    };
+    let length = run.hypot(layout.riser);
     for u in [across, across + layout.width - STRINGER_WIDTH] {
         let mut profile = [
             [along(0.), top(0.) - depth],
@@ -276,6 +284,7 @@ fn flight_sides(
         result.stringers.push(Stringer {
             across: [u, u + STRINGER_WIDTH],
             profile,
+            uphill: [run / length, layout.riser / length],
         });
         if !layout.cargo_wells.is_empty() {
             continue;
@@ -294,14 +303,12 @@ fn flight_sides(
 fn tread_mesh(builder: &mut Builder, layout: &StaircaseLayout, tread: BoxCollider) {
     let [a, b, c] = tread.min;
     let [d, e, f] = tread.max;
-    builder.face(
-        MaterialSlot::Timber,
-        [[a, b, f], [d, b, f], [d, e, f], [a, e, f]],
-    );
-    builder.face(
-        MaterialSlot::Timber,
-        [[a, e, c], [d, e, c], [d, b, c], [a, b, c]],
-    );
+    let span = usize::from(layout.axis == crate::StairAxis::X);
+    let run = 1 - span;
+    // Move along the grain with each step, even when the riser matches the texture repeat.
+    let mut board = |points, across| builder.board_face(points, span, across, tread.min[run]);
+    board([[a, b, f], [d, b, f], [d, e, f], [a, e, f]], run);
+    board([[a, e, c], [d, e, c], [d, b, c], [a, b, c]], run);
     let sides = if layout.axis == crate::StairAxis::X {
         [
             [[d, b, c], [d, e, c], [d, e, f], [d, b, f]],
@@ -314,28 +321,41 @@ fn tread_mesh(builder: &mut Builder, layout: &StaircaseLayout, tread: BoxCollide
         ]
     };
     for face in sides {
-        builder.face(MaterialSlot::Timber, face);
+        board(face, 2);
     }
 }
 
 fn stringer_mesh(builder: &mut Builder, layout: &StaircaseLayout, stringer: &Stringer) {
     let point = |u: f32, [v, z]: [f32; 2]| layout.point(u, v, z);
     let [left, right] = stringer.across;
+    // Project the entire board once so the grain runs up the pitch through every triangle.
+    let [run, rise] = stringer.uphill;
+    let [v0, z0] = stringer.profile[0];
+    let uvs = stringer.profile.map(|[v, z]| {
+        let (along, height) = (v - v0, z - z0);
+        [
+            (along * rise - height * run) * 0.5,
+            (along * run + height * rise) * 0.5,
+        ]
+    });
     // A convex five-sided profile keeps the final tread housed beneath a flat landing end.
     for i in 1..4 {
         for (u, indices) in [(left, [0, i + 1, i]), (right, [0, i, i + 1])] {
-            let profile = indices.map(|index| stringer.profile[index]);
             builder.triangle(
                 MaterialSlot::Timber,
-                profile.map(|p| point(u, p)),
-                profile.map(|[v, z]| [-z * 0.5, v * 0.5]),
+                indices.map(|index| point(u, stringer.profile[index])),
+                indices.map(|index| uvs[index]),
             );
         }
     }
+    // Unwrap the narrow faces as a continuous strip with V along the edge.
+    let width = (right - left) * 0.5;
+    let mut start = 0.;
     for i in 0..5 {
         let a = stringer.profile[i];
         let b = stringer.profile[(i + 1) % 5];
-        builder.face(
+        let end = start + (b[0] - a[0]).hypot(b[1] - a[1]) * 0.5;
+        builder.quad(
             MaterialSlot::Timber,
             [
                 point(left, a),
@@ -343,7 +363,9 @@ fn stringer_mesh(builder: &mut Builder, layout: &StaircaseLayout, stringer: &Str
                 point(right, b),
                 point(right, a),
             ],
+            [[0., start], [0., end], [width, end], [width, start]],
         );
+        start = end;
     }
 }
 
@@ -432,6 +454,64 @@ fn rail_mesh(builder: &mut Builder, layout: &StaircaseLayout, rail: &Rail) {
 mod tests {
     use super::*;
     use crate::StairAxis;
+
+    #[test]
+    fn tread_grain_runs_between_stringers_on_both_axes() {
+        let mut recipe = BuildingRecipe::procedural(10., 10.);
+        recipe.storeys = 2;
+        for axis in [StairAxis::X, StairAxis::Y] {
+            recipe.staircase.axis = axis;
+            let layout = crate::stairs::resolve(&recipe).unwrap().unwrap();
+            let mut builder = Builder::default();
+            for tread in assemble(&recipe, &layout).treads {
+                tread_mesh(&mut builder, &layout, tread);
+            }
+            let mesh = builder.mesh(MaterialSlot::Timber);
+            let across = usize::from(axis == StairAxis::X);
+            assert!(!mesh.positions.is_empty());
+            for (points, uv) in mesh.positions.chunks_exact(4).zip(mesh.uvs.chunks_exact(4)) {
+                for i in 1..4 {
+                    let span = (points[i][across] - points[0][across]).abs();
+                    assert!(((uv[i][1] - uv[0][1]).abs() - span * 0.5).abs() < 1e-5);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn stringer_grain_follows_the_pitch_on_both_flights() {
+        let recipe: BuildingRecipe =
+            serde_json::from_str(include_str!("../../recipes/dockyard-warehouse.json")).unwrap();
+        let layout = crate::stairs::resolve(&recipe).unwrap().unwrap();
+        let mut slopes = [0; 2];
+        for stringer in assemble(&recipe, &layout).stringers {
+            let mut builder = Builder::default();
+            stringer_mesh(&mut builder, &layout, &stringer);
+            let mesh = builder.mesh(MaterialSlot::Timber);
+            for tri in mesh.indices.chunks_exact(3) {
+                for i in 0..3 {
+                    let a = tri[i] as usize;
+                    let b = tri[(i + 1) % 3] as usize;
+                    let [u, v, z] = layout.coordinates(mesh.positions[a]);
+                    let [x, y, h] = layout.coordinates(mesh.positions[b]);
+                    let (run, rise) = (y - v, h - z);
+                    // The long top edge occurs on each broad side and on the narrow top.
+                    if (x - u).abs() > 1e-5
+                        || run.abs() < layout.run() * 0.5
+                        || (rise.abs() / run.abs() - layout.riser / layout.going).abs() > 1e-5
+                    {
+                        continue;
+                    }
+                    let [u0, v0] = mesh.uvs[a];
+                    let [u1, v1] = mesh.uvs[b];
+                    assert!((u1 - u0).abs() < 1e-5);
+                    assert!(((v1 - v0).abs() - run.hypot(rise) * 0.5).abs() < 1e-5);
+                    slopes[usize::from(run * rise > 0.)] += 1;
+                }
+            }
+        }
+        assert_eq!(slopes, [8, 8]);
+    }
 
     #[test]
     fn landing_guards_follow_wall_clearance_on_both_axes_and_reversed_flights() {

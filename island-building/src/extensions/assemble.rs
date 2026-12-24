@@ -63,7 +63,15 @@ pub(super) fn generate(
                 "Raise the extension walls to provide at least 2 m of interior headroom.",
             ));
         }
-        components.push(component(&node, &materials, base, bottom)?);
+        let quoins = resolved.warehouse.as_ref().map(|_| {
+            let back = if placement.lean {
+                crate::Facade::East
+            } else {
+                crate::Facade::North
+            };
+            crate::warehouse::quoins::Quoins::new(&node.recipe, Some(back))
+        });
+        components.push(component(&node, &materials, base, bottom, quoins.as_ref())?);
         nodes.push(node);
     }
     for (node, component) in nodes.iter_mut().zip(&components) {
@@ -170,6 +178,7 @@ fn component(
     materials: &[crate::MaterialTexture],
     base: &Path,
     bottom: f32,
+    quoins: Option<&crate::warehouse::quoins::Quoins>,
 ) -> Result<Component, BuildingError> {
     let r = &node.recipe;
     let pitch = if r.roof.covering == crate::RoofCovering::Slate {
@@ -185,6 +194,10 @@ fn component(
         crate::lod::distant_attachment(r, node.placement.lean),
     ];
     super::junction::reshape(&mut lods, node);
+    if let Some(corners) = quoins {
+        corners.append(r, &mut lods[0], true);
+        corners.append(r, &mut lods[1], false);
+    }
     let old_bottom = crate::geometry::foundation::bounds(r).min[2];
     for lod in &mut lods {
         for part in &mut lod.parts {
@@ -217,7 +230,7 @@ fn component(
     supports.push(node.placement.transform_box(floor));
     Ok(Component {
         lods,
-        atlas: crate::bake::bake(r, materials),
+        atlas: crate::bake::bake(r, materials, quoins),
         colliders,
         supports,
     })
@@ -285,7 +298,12 @@ fn mesh(
                 }
             })
             .collect();
-        let roof = super::junction::roof_surface(slot, &vertices, &nodes[owner].recipe);
+        let roof = super::junction::roof_surface(
+            slot,
+            &vertices,
+            &nodes[owner].recipe,
+            nodes[owner].placement,
+        );
         let underside = roof && vertices[0].normal[2] < -0.01;
         let interior_detail = slot == MaterialSlot::Interior
             && !underside

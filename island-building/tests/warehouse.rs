@@ -21,6 +21,91 @@ fn close(a: f32, b: f32) -> bool {
 }
 
 #[test]
+fn preview_keeps_lime_mortar_across_every_course_and_both_tile_edges() {
+    let p = warehouse();
+    let wall = p
+        .materials
+        .iter()
+        .find(|m| m.slot == MaterialSlot::Wall)
+        .unwrap();
+    let size = wall.size as usize;
+    let mortar = |pixel: &[u8]| u16::from(pixel[1]) * 4 > u16::from(pixel[0]) * 3;
+    let row = |y: usize| wall.albedo[y * size * 4..(y + 1) * size * 4].chunks_exact(4);
+    for y in (0..24).map(|i| i * size / 24).chain([size - 1]) {
+        assert!(row(y).all(mortar), "interrupted mortar at row {y}");
+    }
+    assert!(row(size / 48).filter(|p| !mortar(p)).count() > size * 3 / 4);
+}
+
+#[test]
+fn stone_returns_wrap_the_store_and_the_two_free_office_corners() {
+    let p = warehouse();
+    for lod in &p.lods[..2] {
+        let stone = &lod
+            .parts
+            .iter()
+            .find(|part| part.material == MaterialSlot::StoneSlab)
+            .unwrap()
+            .mesh;
+        for (x, y) in [(5.4, -13.5), (5.4, 13.5), (4.2, -17.25)] {
+            for sign in [-1., 1.] {
+                let corner = [sign * (x + 0.03), y + 0.03 * f32::signum(y)];
+                for axis in 0..2 {
+                    assert!(
+                        stone.positions.iter().zip(&stone.normals).any(|(v, n)| {
+                            close(v[0], corner[0])
+                                && close(v[1], corner[1])
+                                && v[2] < 0.1
+                                && n[axis] * corner[axis].signum() > 0.99
+                        }),
+                        "missing return {axis} at {corner:?}"
+                    );
+                }
+            }
+        }
+        assert!(stone.positions.iter().all(|p| p[0].abs() > 3.4));
+    }
+}
+
+#[test]
+fn projecting_slate_sits_on_timber_at_the_store_and_office_eaves() {
+    let p = warehouse();
+    for (level, lod) in p.lods[..2].iter().enumerate() {
+        let mesh = |slot| {
+            &lod.parts
+                .iter()
+                .find(|part| part.material == slot)
+                .unwrap()
+                .mesh
+        };
+        let slate = mesh(MaterialSlot::Roof);
+        let timber = mesh(MaterialSlot::Timber);
+        for (x, y) in [(5.72, -13.82), (4.52, -17.57)] {
+            let (low, high) = slate
+                .positions
+                .iter()
+                .filter(|v| close(v[0], x) && close(v[1], y))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| {
+                    (a.min(v[2]), b.max(v[2]))
+                });
+            assert!(close(high - low, if level == 0 { 0.018 } else { 0.008 }));
+
+            // Fascia, sloping verge and underside meet at one inset corner.
+            for axis in 0..3 {
+                assert!(
+                    timber.positions.iter().zip(&timber.normals).any(|(v, n)| {
+                        close(v[0], x - 0.025)
+                            && close(v[1], y + 0.025)
+                            && n[axis] * if axis == 0 { 1. } else { -1. } > 0.8
+                    }),
+                    "missing roof board on axis {axis} at ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn four_goods_gates_have_paired_leaves_and_a_single_threshold_each() {
     let p = warehouse();
     let gates = &p.recipe.warehouse.as_ref().unwrap().goods_doors;

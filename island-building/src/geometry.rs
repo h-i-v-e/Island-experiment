@@ -72,6 +72,14 @@ impl Builder {
     pub(crate) fn quad(&mut self, slot: MaterialSlot, p: [[f32; 3]; 4], uv: [[f32; 2]; 4]) {
         quad(self.mesh(slot), p, uv);
     }
+    /// The grain follows V. Offset each board once, keeping its faces aligned.
+    fn board_face(&mut self, points: [[f32; 3]; 4], along: usize, across: usize, offset: f32) {
+        self.quad(
+            MaterialSlot::Timber,
+            points,
+            points.map(|p| [p[across] * 0.5, (p[along] + offset) * 0.5]),
+        );
+    }
     pub(crate) fn face(&mut self, slot: MaterialSlot, p: [[f32; 3]; 4]) {
         let width = distance(p[0], p[1]);
         let height = distance(p[1], p[2]);
@@ -285,13 +293,7 @@ fn intermediate_floor(
     }
 }
 
-fn floor_cell(
-    b: &mut Builder,
-    r: &BuildingRecipe,
-    cell: BoxCollider,
-    whole: BoxCollider,
-    cuts: &[BoxCollider],
-) {
+fn floor_surfaces(b: &mut Builder, r: &BuildingRecipe, cell: BoxCollider) {
     let [a, c, z] = cell.min;
     let [d, e, f] = cell.max;
     for (slot, points) in [
@@ -315,6 +317,18 @@ fn floor_cell(
             }),
         );
     }
+}
+
+fn floor_cell(
+    b: &mut Builder,
+    r: &BuildingRecipe,
+    cell: BoxCollider,
+    whole: BoxCollider,
+    cuts: &[BoxCollider],
+) {
+    let [a, c, z] = cell.min;
+    let [d, e, f] = cell.max;
+    let mut surface = cell;
     for (facade, edge, outer, points) in [
         (
             Facade::South,
@@ -361,33 +375,59 @@ fn floor_cell(
                     }
                 }),
             );
-        } else {
-            floor_cut_edge(b, facade, points, cuts, r.warehouse.is_some());
+        } else if faces_cut(facade, points, cuts) {
+            if r.warehouse.is_some() {
+                floor_fascia(b, facade, points, &mut surface);
+            } else {
+                floor_cut_edge(b, facade, points);
+            }
         }
     }
+    floor_surfaces(b, r, surface);
 }
 
-fn floor_cut_edge(
-    b: &mut Builder,
-    facade: Facade,
-    points: [[f32; 3]; 4],
-    cuts: &[BoxCollider],
-    flush: bool,
-) {
+fn faces_cut(facade: Facade, points: [[f32; 3]; 4], cuts: &[BoxCollider]) -> bool {
     let normal = facade.normal();
     let sample =
         std::array::from_fn::<_, 2, _>(|i| (points[0][i] + points[2][i]) * 0.5 + normal[i] * 0.001);
-    if !cuts
-        .iter()
+    cuts.iter()
         .any(|cut| (0..2).all(|i| sample[i] > cut.min[i] && sample[i] < cut.max[i]))
-    {
-        return;
-    }
-    if flush {
-        // A full-height flight meets the slab directly, without an inset landing.
-        b.face(MaterialSlot::Timber, points);
-        return;
-    }
+}
+
+/// Seat the board inside the slab so the stair landing and lifting clearance stay flush.
+fn floor_fascia(b: &mut Builder, facade: Facade, front: [[f32; 3]; 4], surface: &mut BoxCollider) {
+    const THICKNESS: f32 = 0.038;
+    let across = usize::from(matches!(facade, Facade::South | Facade::North));
+    let along = 1 - across;
+    let sign = facade.normal()[across];
+    let edge = if sign > 0. {
+        &mut surface.max[across]
+    } else {
+        &mut surface.min[across]
+    };
+    *edge -= sign * THICKNESS;
+    let back = front.map(|mut p| {
+        p[across] = *edge;
+        p
+    });
+    let offset = front[0][across];
+    b.board_face(front, along, 2, offset);
+    b.board_face(
+        [front[3], front[2], back[2], back[3]],
+        along,
+        across,
+        offset,
+    );
+    b.board_face(
+        [front[1], front[0], back[0], back[1]],
+        along,
+        across,
+        offset,
+    );
+}
+
+fn floor_cut_edge(b: &mut Builder, facade: Facade, points: [[f32; 3]; 4]) {
+    let normal = facade.normal();
     let inset = points.map(|mut p| {
         for i in 0..2 {
             p[i] += normal[i] * timber_frame::joists::RIM_INSET;
@@ -912,6 +952,9 @@ pub(crate) fn roof(b: &mut Builder, r: &BuildingRecipe, detailed: bool, course_p
             roof_edge(b, r, section, p);
         }
         for (x, z, flip) in [(x0, z0, true), (x1, z1, false)] {
+            if r.roof.has_timber_edges() && r.roof.kind == RoofKind::Gable && x == 0. {
+                continue; // The two decks meet at the ridge.
+            }
             for [a, c] in chimney::strip_spans(r, x, d) {
                 if c > a {
                     let mut p = [
@@ -941,6 +984,8 @@ pub(crate) fn roof(b: &mut Builder, r: &BuildingRecipe, detailed: bool, course_p
 fn roof_edge(b: &mut Builder, r: &BuildingRecipe, s: RoofSection, p: [[f32; 3]; 4]) {
     if r.roof.covering == RoofCovering::StandingSeam {
         b.face(MaterialSlot::Trim, p);
+    } else if r.roof.has_timber_edges() {
+        roof_covering::timber_edge(b, r, s, p);
     } else {
         b.quad(MaterialSlot::Roof, p, s.face_uvs(p));
     }
@@ -1011,42 +1056,36 @@ fn roof_surfaces(b: &mut Builder, r: &BuildingRecipe, s: RoofSection, detailed: 
             ],
             [uv(x0, y0), uv(x1, y0), uv(x1, y1), uv(x0, y1)],
         );
-        if detailed {
-            b.quad(
-                MaterialSlot::Interior,
-                [
-                    [x0, y1, z(x0)],
-                    [x1, y1, z(x1)],
-                    [x1, y0, z(x1)],
-                    [x0, y0, z(x0)],
-                ],
-                [uv(x0, y1), uv(x1, y1), uv(x1, y0), uv(x0, y0)],
-            );
+        if r.roof.has_timber_edges() {
+            roof_covering::timber_underside(b, r, s, min, max, detailed);
+        } else if detailed {
+            roof_soffit(b, s, min, max, MaterialSlot::Interior);
         } else {
             for (min, max) in roof_soffit_cells(r, min, max) {
-                roof_soffit(b, s, min, max);
+                roof_soffit(b, s, min, max, MaterialSlot::Roof);
             }
         }
     }
 }
 
-fn roof_soffit(builder: &mut Builder, section: RoofSection, min: [f32; 2], max: [f32; 2]) {
+fn roof_soffit(
+    builder: &mut Builder,
+    section: RoofSection,
+    min: [f32; 2],
+    max: [f32; 2],
+    material: MaterialSlot,
+) {
     let [a, b] = min;
     let [c, d] = max;
+    let points = [[a, d], [c, d], [c, b], [a, b]];
+    let along_slope = material == MaterialSlot::Timber && c - a > d - b;
     builder.quad(
-        MaterialSlot::Roof,
-        [
-            [a, d, section.height(a)],
-            [c, d, section.height(c)],
-            [c, b, section.height(c)],
-            [a, b, section.height(a)],
-        ],
-        [
-            section.uv(a, d),
-            section.uv(c, d),
-            section.uv(c, b),
-            section.uv(a, b),
-        ],
+        material,
+        points.map(|[x, y]| [x, y, section.height(x)]),
+        points.map(|[x, y]| {
+            let [u, v] = section.uv(x, y);
+            if along_slope { [v, u] } else { [u, v] }
+        }),
     );
 }
 
@@ -1101,6 +1140,48 @@ fn roof_seams(b: &mut Builder, r: &BuildingRecipe, s: RoofSection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warehouse_fascias_wrap_every_well_and_finish_flush_with_the_floor() {
+        let recipe: BuildingRecipe =
+            serde_json::from_str(include_str!("../recipes/dockyard-warehouse.json")).unwrap();
+        let stairs = crate::stairs::resolve(&recipe).unwrap().unwrap();
+        let mut builder = Builder::default();
+        intermediate_floor(
+            &mut builder,
+            &recipe,
+            Some(&stairs),
+            &[],
+            &mut Vec::new(),
+            &mut Vec::new(),
+        );
+        let timber = builder.mesh(MaterialSlot::Timber);
+        let mut faces = [0; 3];
+        for ((points, normals), uv) in timber
+            .positions
+            .chunks_exact(4)
+            .zip(timber.normals.chunks_exact(4))
+            .zip(timber.uvs.chunks_exact(4))
+        {
+            let normal = normals[0];
+            let side = if normal[2].abs() < 0.5 {
+                0
+            } else if normal[2] > 0. {
+                1
+            } else {
+                2
+            };
+            faces[side] += 1;
+            let length = distance(points[0], points[1]);
+            assert!((uv[1][0] - uv[0][0]).abs() < 1e-5);
+            assert!(((uv[1][1] - uv[0][1]).abs() - length * 0.5).abs() < 1e-5);
+            if side == 1 {
+                assert!(points.iter().all(|p| p[2].abs() < 1e-5));
+                assert!(distance(points[1], points[2]) > 0.02);
+            }
+        }
+        assert_eq!(faces, [4 * stairs.cargo_wells.len(); 3]);
+    }
 
     #[test]
     fn raised_ceiling_fits_shallow_and_steep_roofs_without_changing_plain_walls() {

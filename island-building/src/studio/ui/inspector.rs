@@ -585,6 +585,9 @@ fn roof(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
     roof_dimensions(ui, draft, dimensions);
     scalar(ui, "Eaves", &mut draft.roof.overhang, 0.025, " m");
     scalar(ui, "Thickness", &mut draft.roof.thickness, 0.01, " m");
+    if draft.roof.covering == RoofCovering::Slate && draft.roof.kind != RoofKind::Hip {
+        ui.checkbox(&mut draft.roof.timber_edges, "Timber fascia and soffits");
+    }
     if draft.roof.covering == RoofCovering::Thatch {
         ui.label(
             egui::RichText::new("Thatch is at least 0.45 m thick.")
@@ -656,11 +659,16 @@ fn roof_dimensions(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Di
 
 fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioState) {
     ui.heading("Surface palette");
+    let stone = if draft.warehouse.is_some() {
+        "Corner stone"
+    } else {
+        "Hearth slab"
+    };
     for (label, color) in [
         ("Exterior", &mut draft.materials.wall),
         ("Roof", &mut draft.materials.roof),
         ("Floor", &mut draft.materials.floor),
-        ("Hearth slab", &mut draft.materials.stone_slab),
+        (stone, &mut draft.materials.stone_slab),
         ("Ceiling", &mut draft.materials.ceiling),
         ("Interior", &mut draft.materials.interior),
         ("Trim", &mut draft.materials.trim),
@@ -739,20 +747,25 @@ fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioSt
 }
 
 fn foundation_materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioState) {
+    let (label, description) = if draft.warehouse.is_some() {
+        (
+            "Corner stone material",
+            "Dressed stone for the alternating blocks at exposed brick corners.",
+        )
+    } else {
+        (
+            "Hearth slab material",
+            "Dressed stone for the fireplace hearth. Entrance treads share the foundation stone.",
+        )
+    };
     material_path(
         ui,
-        "Hearth slab material",
+        label,
         &mut draft.materials.stone_slab_recipe,
         state,
         dialogs::MaterialTarget::StoneSlab,
     );
-    ui.label(
-        egui::RichText::new(
-            "Dressed stone for the fireplace hearth; entrance treads share the foundation stone.",
-        )
-        .small()
-        .color(DIM),
-    );
+    ui.label(egui::RichText::new(description).small().color(DIM));
     material_path(
         ui,
         "Foundation / stairs / tread material",

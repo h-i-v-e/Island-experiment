@@ -658,7 +658,13 @@ ceiling openings follow the flue. Fire and smoke are not generated.
 The **Roof** tab offers **Metal**, **Slate** and **Thatch** coverings independently
 of the gable or single-slope shape. Selecting a covering restores its default
 material and colour; the Materials tab can override it with a custom JSON recipe.
-Slate uses staggered courses and shallow overlapping lips. Thatch uses straight,
+Slate uses staggered courses and shallow overlapping lips. On a gable or
+single-slope roof, **Timber fascia and soffits** (`roof.timber_edges`) sets the
+boards back up to 25 mm beneath a thin slate edge. The boards use the frame
+timber with the grain running along each edge. The dockyard warehouse and its
+tally office use this finish. The overall roof thickness includes the boards.
+
+Thatch uses straight,
 thick roof runs with horizontal eave caps and a separate solid ridge prism.
 The coat is at least 0.45 m thick. LOD0 applies one Catmull-Clark subdivision and
 smooths the roof runs and ridge cap separately, then fits each piece back to its

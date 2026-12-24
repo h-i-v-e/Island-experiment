@@ -318,8 +318,23 @@ pub struct RoofRecipe {
     pub rise: f32,
     pub overhang: f32,
     pub thickness: f32,
+    /// Set slate proud of timber fascia, verge and soffit boards.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub timber_edges: bool,
 }
 impl RoofRecipe {
+    pub(crate) fn has_timber_edges(&self) -> bool {
+        self.timber_edges && self.covering == RoofCovering::Slate && self.kind != RoofKind::Hip
+    }
+
+    pub(crate) fn detail_height(&self) -> f32 {
+        if self.has_timber_edges() {
+            0.01
+        } else {
+            self.covering.detail_height()
+        }
+    }
+
     /// Covering depth grows upwards, preserving the structural underside.
     #[must_use]
     pub fn effective_thickness(&self) -> f32 {
@@ -521,6 +536,7 @@ impl BuildingRecipe {
                 rise: 1.4,
                 overhang: 0.35,
                 thickness: 0.12,
+                timber_edges: false,
             },
             opening_defaults: crate::openings::OpeningDefaults::default(),
             opening_generation: None,

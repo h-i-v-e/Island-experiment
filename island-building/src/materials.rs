@@ -75,8 +75,12 @@ pub(crate) fn generate(
         MaterialSlot::Interior => r.church.is_some() || r.walls.style == WallStyle::WattleAndDaub,
         MaterialSlot::Trim => r.church.is_some(),
         MaterialSlot::Door => path.is_some(),
+        MaterialSlot::StoneSlab if r.warehouse.is_some() => true,
         MaterialSlot::Timber => {
-            r.walls.style == WallStyle::WattleAndDaub || r.storeys > 1 || path.is_some()
+            r.walls.style == WallStyle::WattleAndDaub
+                || r.storeys > 1
+                || r.roof.has_timber_edges()
+                || path.is_some()
         }
         MaterialSlot::Chimney | MaterialSlot::StoneSlab => {
             r.chimney.is_some() || (r.palladian.is_some() && r.storeys > 1) || path.is_some()
@@ -108,6 +112,9 @@ pub(crate) fn material(
     // Fine straw retains its 1024px source even with a small editing atlas.
     // The other surfaces retain their existing preview/final source budget.
     let size = match (slot, r.roof.covering) {
+        // A 128 px preview skips every third 9 mm bed joint on the 1.8 m brick tile.
+        // Keep two or more texels across the mortar, including at the repeat boundary.
+        (MaterialSlot::Wall, _) if r.warehouse.is_some() => 512,
         (MaterialSlot::Foundation, _) if path.is_none() => crate::foundation_stone::TEXTURE_SIZE,
         (MaterialSlot::Roof, RoofCovering::Thatch) => 1024,
         (MaterialSlot::Roof, RoofCovering::Slate)
@@ -413,7 +420,10 @@ pub(crate) fn prototype_hash(
         hash.update(b":paired-entrance1:continuous-frieze1:aligned-bays1:interior-mouldings3");
     }
     if recipe.warehouse.is_some() {
-        hash.update(b":warehouse-frame1:paired-gates1:open-flights1");
+        hash.update(b":warehouse-frame1:paired-gates1:open-flights1:well-fascias1:brick-quoin2");
+    }
+    if recipe.storeys > 1 && recipe.palladian.is_none() {
+        hash.update(b":timber-stringer-uv1:tread-uv1");
     }
     if recipe.palladian.is_some() && recipe.storeys > 1 {
         hash.update(b":grand-marble-stairs2:gallery-rooms4:shared-hearths3");

@@ -38,7 +38,8 @@
     "covering": "slate",
     "rise": 3.15,
     "overhang": 0.32,
-    "thickness": 0.14
+    "thickness": 0.14,
+    "timber_edges": true
   },
   "opening_defaults": {
     "window": {
@@ -1143,6 +1144,11 @@
       0.051
     ],
     "wall_recipe": "../material-recipes/dockyard-brick.json",
+    "stone_slab": [
+      0.525,
+      0.458,
+      0.345
+    ],
     "roof": [
       0.085,
       0.116,

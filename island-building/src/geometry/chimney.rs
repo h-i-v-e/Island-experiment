@@ -238,7 +238,7 @@ pub fn highest_roof(recipe: &BuildingRecipe, bounds: BoxCollider) -> f32 {
     result
         + match recipe.roof.covering {
             crate::RoofCovering::StandingSeam => 0.,
-            covering => covering.detail_height(),
+            _ => recipe.roof.detail_height(),
         }
 }
 #[must_use]
