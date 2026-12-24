@@ -45,6 +45,13 @@ Choose **New → Palladian civic hall** for a two-storey civic building, or
 same Palladian formula with a columned portico, a triangular pediment, a
 hipped roof and entrance steps that fit the terrain.
 
+Both presets use the warehouse's red brick, lime mortar and alternating stone
+corners. **Structure → Dockyard brick and stone corners** controls this finish.
+The corner blocks and hearths share the stone material. The main hip and portico
+use thin slate courses over white-painted boards. Their eaves meet at a common
+height at both inside corners. **Roof → White fascia and soffits** controls this
+finish. Earlier designs without the setting retain their original roof edges.
+
 The entrance faces a central marble staircase. A double-width flight rises to
 a shared half-landing, where two flanking flights turn back to the gallery.
 The arrangement repeats up to the top floor, with carved marble balustrades
@@ -658,14 +665,14 @@ ceiling openings follow the flue. Fire and smoke are not generated.
 The **Roof** tab offers **Metal**, **Slate** and **Thatch** coverings independently
 of the gable or single-slope shape. Selecting a covering restores its default
 material and colour; the Materials tab can override it with a custom JSON recipe.
-Slate uses staggered courses and shallow overlapping lips. On a gable or
-single-slope roof, **Timber fascia and soffits** (`roof.timber_edges`) sets the
-boards back up to 25 mm beneath a thin slate edge. The boards use the frame
-timber with the grain running along each edge. The dockyard warehouse and its
-tally office use this finish. The overall roof thickness includes the boards.
+Slate uses staggered courses and shallow overlapping lips. On gable, hipped
+and single-slope roofs, **White fascia and soffits** (`roof.timber_edges`) sets
+white-painted boards beneath the thin slate edge. The dockyard warehouse, tally
+office and Palladian presets use this finish. The paint is independent of the
+frame timber and interior woodwork. The roof thickness includes the boards.
 
-Thatch uses straight,
-thick roof runs with horizontal eave caps and a separate solid ridge prism.
+Thatch uses straight, thick roof runs with horizontal eave caps and a separate
+solid ridge prism.
 The coat is at least 0.45 m thick. LOD0 applies one Catmull-Clark subdivision and
 smooths the roof runs and ridge cap separately, then fits each piece back to its
 original dimensions. Short supporting edges retain the broad slopes and distinct

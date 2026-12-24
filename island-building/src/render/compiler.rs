@@ -352,6 +352,7 @@ fn compile_materials(
         MaterialSlot::Ceiling,
         MaterialSlot::Interior,
         MaterialSlot::Trim,
+        MaterialSlot::Fascia,
         MaterialSlot::Door,
         MaterialSlot::WindowProxy,
     ]
@@ -627,6 +628,33 @@ mod tests {
 mod grub_tests {
     use super::*;
     use bevy::mesh::VertexAttributeValues;
+
+    #[test]
+    fn painted_eaves_compile_without_a_wood_map_or_weathering() {
+        let mut recipe = crate::BuildingRecipe::palladian();
+        recipe.atlas_size = 128;
+        recipe.grub_filter.enabled = true;
+        let mut materials = Assets::default();
+        let compiled = compile_building_with_grub(
+            Arc::new(crate::generate(&recipe).unwrap()),
+            &mut Assets::default(),
+            &mut materials,
+            &mut Assets::default(),
+            &mut Assets::default(),
+        );
+        for (level, lod) in compiled.source.lods.iter().enumerate() {
+            let index = lod
+                .parts
+                .iter()
+                .position(|p| p.material == MaterialSlot::Fascia)
+                .unwrap();
+            let part = &compiled.lods[level][index];
+            let paint = materials.get(&part.material).unwrap();
+            assert_eq!(paint.base_color, Color::linear_rgb(0.9, 0.9, 0.9));
+            assert!(paint.base_color_texture.is_none() && paint.normal_map_texture.is_none());
+            assert!(part.grub_material.is_none());
+        }
+    }
 
     #[test]
     fn distinct_buildings_share_one_foundation_material_and_grub_handle() {

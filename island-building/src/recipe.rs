@@ -318,13 +318,13 @@ pub struct RoofRecipe {
     pub rise: f32,
     pub overhang: f32,
     pub thickness: f32,
-    /// Set slate proud of timber fascia, verge and soffit boards.
+    /// Set slate proud of white-painted timber fascia, verge and soffit boards.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub timber_edges: bool,
 }
 impl RoofRecipe {
     pub(crate) fn has_timber_edges(&self) -> bool {
-        self.timber_edges && self.covering == RoofCovering::Slate && self.kind != RoofKind::Hip
+        self.timber_edges && self.covering == RoofCovering::Slate
     }
 
     pub(crate) fn detail_height(&self) -> f32 {
@@ -489,6 +489,10 @@ impl Default for BuildingRecipe {
     }
 }
 impl BuildingRecipe {
+    pub(crate) fn has_stone_corners(&self) -> bool {
+        self.warehouse.is_some() || self.palladian.is_some_and(|style| style.brick_walls)
+    }
+
     #[must_use]
     pub fn floor_height(&self, storey: u8) -> f32 {
         f32::from(storey) * (self.wall_height + self.floor_thickness)

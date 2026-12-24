@@ -1,6 +1,9 @@
 //! Four equal-pitch roof faces meet at a ridge, or at one apex on a square plan.
-use super::Builder;
+use super::{Builder, roof_covering};
 use crate::{BuildingRecipe, Facade, MaterialSlot, collision::BoxCollider};
+
+mod slate;
+pub(crate) use slate::courses;
 
 pub(crate) fn run(recipe: &BuildingRecipe) -> f32 {
     recipe.width.min(recipe.depth) * 0.5
@@ -23,14 +26,49 @@ pub(crate) fn height_at(recipe: &BuildingRecipe, x: f32, y: f32) -> f32 {
     eaves + recipe.roof.effective_thickness() + rise * (inset / run(recipe))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Pitch {
+    Hip,
+    Wings([Eave; 2]),
+    Canopy,
+}
+
+impl Pitch {
+    fn main(recipe: &BuildingRecipe, facade: Facade) -> Self {
+        if facade == Facade::South
+            && recipe.roof.has_timber_edges()
+            && let Some(style) = recipe.palladian
+        {
+            let half = recipe.width * 0.5 * style.portico_width_ratio;
+            Self::Wings([-half, half].map(|side| Eave::valley(recipe, side)))
+        } else {
+            Self::Hip
+        }
+    }
+}
+
 /// Clip each pitch separately so shafts can straddle a hip or the ridge.
-fn pierced_pitch(
-    builder: &mut Builder,
-    top: &[[f32; 3]],
-    shafts: &[BoxCollider],
-    surface: impl Fn([f32; 2]) -> ([f32; 3], [f32; 2]),
-) {
-    let mut pieces = vec![top.iter().map(|p| [p[0], p[1]]).collect::<Vec<_>>()];
+fn exposed(top: &[[f32; 3]; 4], shafts: &[BoxCollider], pitch: Pitch) -> Vec<Vec<[f32; 2]>> {
+    let xy = |p: [f32; 3]| [p[0], p[1]];
+    // Stop the front courses at the valleys. Even a thin raised lip would
+    // otherwise break through the canopy on the opposite side of the join.
+    let [a, b, c, d] = top.map(xy);
+    let apex = (c[0] - d[0]).hypot(c[1] - d[1]) < 0.0001;
+    let mut pieces = match pitch {
+        Pitch::Wings([left, right]) => {
+            let peak = [0., c[1]];
+            if apex {
+                vec![vec![a, xy(left.tile), peak], vec![xy(right.tile), b, peak]]
+            } else {
+                vec![
+                    vec![a, xy(left.tile), peak, d],
+                    vec![xy(right.tile), b, c, peak],
+                ]
+            }
+        }
+        _ if apex => vec![vec![a, b, c]],
+        _ => vec![vec![a, b, c, d]],
+    };
     for shaft in shafts {
         let [x0, y0, _] = shaft.min;
         let [x1, y1, _] = shaft.max;
@@ -40,6 +78,14 @@ fn pierced_pitch(
             .flat_map(|polygon| super::timber_frame::subtract(polygon, &cut))
             .collect();
     }
+    pieces
+}
+
+fn pierced_pitch(
+    builder: &mut Builder,
+    pieces: Vec<Vec<[f32; 2]>>,
+    surface: impl Fn([f32; 2]) -> ([f32; 3], [f32; 2]),
+) {
     for polygon in pieces {
         for pair in polygon[1..].windows(2) {
             let triangle = [polygon[0], pair[0], pair[1]].map(&surface);
@@ -52,7 +98,12 @@ fn pierced_pitch(
     }
 }
 
-pub(crate) fn generate(builder: &mut Builder, recipe: &BuildingRecipe, shafts: &[BoxCollider]) {
+pub(crate) fn generate(
+    builder: &mut Builder,
+    recipe: &BuildingRecipe,
+    shafts: &[BoxCollider],
+    course: Option<f32>,
+) {
     let run = run(recipe);
     let (eaves, rise) = profile(recipe);
     let projection = recipe.roof.overhang;
@@ -87,11 +138,13 @@ pub(crate) fn generate(builder: &mut Builder, recipe: &BuildingRecipe, shafts: &
             uv(ridge_right, run),
             uv(ridge_left, run),
         ];
-        if !shafts.is_empty() {
-            let count = if half > run { 4 } else { 3 };
+        let face = Pitch::main(recipe, facade);
+        if let Some(spacing) = course {
+            courses(builder, recipe, top, shafts, spacing, face);
+        } else if !shafts.is_empty() || matches!(face, Pitch::Wings(_)) {
             let normal = facade.normal();
             let edge = facade.point(recipe, 0., 0., 0.);
-            pierced_pitch(builder, &top[..count], shafts, |[x, y]| {
+            pierced_pitch(builder, exposed(&top, shafts, face), |[x, y]| {
                 let inset = (edge[0] - x) * normal[0] + (edge[1] - y) * normal[1];
                 let point = [x, y, eaves + inset * pitch + thickness];
                 (point, uv(point, inset))
@@ -107,6 +160,10 @@ pub(crate) fn generate(builder: &mut Builder, recipe: &BuildingRecipe, shafts: &
         }
 
         let [left_uv, right_uv] = [top_uv[0], top_uv[1]];
+        if recipe.roof.has_timber_edges() {
+            timber_eaves(builder, recipe, facade, face);
+            continue;
+        }
         builder.quad(
             MaterialSlot::Roof,
             [left, right, top[1], top[0]],
@@ -129,6 +186,82 @@ pub(crate) fn generate(builder: &mut Builder, recipe: &BuildingRecipe, shafts: &
     }
 }
 
+/// One end of an eave, measured at the slate surface, fascia foot and wall.
+/// Sharing these three points also mitres the drip and soffit at inside corners.
+#[derive(Clone, Copy)]
+pub(crate) struct Eave {
+    pub tile: [f32; 3],
+    pub board: [f32; 3],
+    pub wall: [f32; 3],
+}
+
+impl Eave {
+    fn new(recipe: &BuildingRecipe, point: impl Fn(f32) -> [f32; 3]) -> Self {
+        let projection = recipe.roof.overhang;
+        let mut tile = point(projection);
+        tile[2] += recipe.roof.effective_thickness();
+        Self {
+            tile,
+            board: point((projection - roof_covering::DRIP).max(0.)),
+            wall: point(0.),
+        }
+    }
+
+    /// Follow the valley out past the wall. The two pitches have the same
+    /// rise, so their horizontal offsets scale with their respective runs.
+    pub(crate) fn valley(recipe: &BuildingRecipe, side: f32) -> Self {
+        let (eaves, rise) = profile(recipe);
+        Self::new(recipe, |outset| {
+            let fraction = outset / run(recipe);
+            [
+                side * (1. + fraction),
+                -recipe.depth * 0.5 - outset,
+                eaves - rise * fraction,
+            ]
+        })
+    }
+}
+
+fn timber_eaves(builder: &mut Builder, recipe: &BuildingRecipe, facade: Facade, face: Pitch) {
+    let half = facade.length(recipe) * 0.5;
+    let (eaves, rise) = profile(recipe);
+    let corner = |sign: f32| {
+        Eave::new(recipe, |outset| {
+            let z = eaves - outset * rise / run(recipe);
+            facade.point(recipe, sign * (half + outset), z, -outset)
+        })
+    };
+    if let Pitch::Wings([left, right]) = face {
+        timber_eave(builder, recipe, [corner(-1.), left]);
+        timber_eave(builder, recipe, [right, corner(1.)]);
+    } else {
+        timber_eave(builder, recipe, [corner(-1.), corner(1.)]);
+    }
+}
+
+pub(crate) fn timber_eave(builder: &mut Builder, recipe: &BuildingRecipe, ends: [Eave; 2]) {
+    let [left, right] = ends.map(|end| end.board);
+    let [start, end] = ends.map(|end| end.tile);
+    let [a, b] = [start, end].map(|[x, y, z]| [x, y, z - roof_covering::SLATE]);
+    let length = super::distance(a, b) * 0.5;
+    let lip = roof_covering::SLATE * 0.5;
+    builder.quad(
+        MaterialSlot::Roof,
+        [a, b, end, start],
+        [[-lip, 0.], [-lip, length], [0., length], [0., 0.]],
+    );
+    let height = recipe.roof.thickness - roof_covering::SLATE;
+    roof_covering::fascia(builder, [left, right], height);
+    if a[..2] != left[..2] || b[..2] != right[..2] {
+        let raise = |[x, y, z]: [f32; 3]| [x, y, z + height];
+        builder.face(MaterialSlot::Roof, [b, a, raise(left), raise(right)]);
+    }
+    let [wall_left, wall_right] = ends.map(|end| end.wall);
+    if left[..2] != wall_left[..2] || right[..2] != wall_right[..2] {
+        builder.face(MaterialSlot::Fascia, [right, left, wall_left, wall_right]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,7 +278,7 @@ mod tests {
             recipe.depth = depth;
             recipe.roof.overhang = projection;
             let mut builder = Builder::default();
-            generate(&mut builder, &recipe, &[]);
+            generate(&mut builder, &recipe, &[], None);
             let lod = builder.finish();
             let mesh = &lod.parts[0].mesh;
 

@@ -219,8 +219,8 @@ impl Node {
             max: [self.recipe.width * 0.5, self.recipe.depth * 0.5, 1000.],
         });
         for (level, lod) in lods.iter().enumerate() {
-            let soffits = overhang_soffits(lod, &self.recipe, self.placement, bounds);
-            for points in roof_faces(lod, &self.recipe, self.placement) {
+            let soffits = overhang_soffits(lod, &self.recipe, bounds);
+            for points in roof_faces(lod, &self.recipe) {
                 if let Some(volume) = clip::roof_volume(points, bottom, Some(bounds)) {
                     self.outer[level].items.push(volume);
                 }
@@ -248,15 +248,10 @@ impl Node {
 
 // Only the roof skin beyond the walls needs an underside limit. Inside, the
 // occupied wall envelope extends all the way down to the foundations.
-fn overhang_soffits(
-    lod: &BuildingLod,
-    recipe: &BuildingRecipe,
-    placement: Placement,
-    walls: BoxCollider,
-) -> Volumes {
+fn overhang_soffits(lod: &BuildingLod, recipe: &BuildingRecipe, walls: BoxCollider) -> Volumes {
     let mut soffits = Volumes::default();
     soffits.items.extend(
-        roof_faces(lod, recipe, placement)
+        roof_faces(lod, recipe)
             .filter_map(|points| clip::soffit_volume(points, walls.max[2]))
             .filter(|soffit| {
                 (0..2).any(|i| {
@@ -271,18 +266,18 @@ fn overhang_soffits(
 fn roof_faces<'a>(
     lod: &'a BuildingLod,
     recipe: &'a BuildingRecipe,
-    placement: Placement,
 ) -> impl Iterator<Item = [[f32; 3]; 3]> + 'a {
     lod.parts
         .iter()
-        .filter(move |part| {
+        .filter(|part| {
             matches!(
                 part.material,
                 MaterialSlot::Roof
+                    | MaterialSlot::Fascia
                     | MaterialSlot::ThatchEnd
                     | MaterialSlot::Atlas
                     | MaterialSlot::Interior
-            ) || (part.material == MaterialSlot::Timber && recipe.roof.has_timber_edges())
+            )
         })
         .flat_map(move |part| {
             let mesh = &part.mesh;
@@ -295,7 +290,7 @@ fn roof_faces<'a>(
                         uv: mesh.uvs[index],
                     }
                 });
-                super::junction::roof_surface(part.material, &vertices, recipe, placement)
+                super::junction::roof_surface(part.material, &vertices, recipe)
                     .then(|| vertices.map(|v| v.point))
             })
         })

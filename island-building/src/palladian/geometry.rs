@@ -2,7 +2,7 @@ use super::Portico;
 use crate::{
     BuildingRecipe, MaterialSlot, OpeningKind,
     collision::BoxCollider,
-    geometry::{Builder, hip_roof, slabs},
+    geometry::{Builder, hip_roof, roof_covering, slabs},
 };
 use std::f32::consts::TAU;
 
@@ -12,6 +12,7 @@ pub(super) fn append(
     portico: Portico,
     lod: usize,
     shafts: &[BoxCollider],
+    course: Option<f32>,
 ) {
     let sides = match lod {
         0 => 24,
@@ -29,8 +30,8 @@ pub(super) fn append(
         );
     }
     entablature(builder, recipe, portico, lod);
-    hip_roof::generate(builder, recipe, shafts);
-    pediment(builder, recipe, portico);
+    hip_roof::generate(builder, recipe, shafts, course);
+    pediment(builder, recipe, portico, course);
     body_mouldings(builder, recipe);
     if lod < 2 {
         window_hoods(builder, recipe);
@@ -224,7 +225,7 @@ fn dentil_row(
     }
 }
 
-fn pediment(builder: &mut Builder, recipe: &BuildingRecipe, portico: Portico) {
+fn pediment(builder: &mut Builder, recipe: &BuildingRecipe, portico: Portico, course: Option<f32>) {
     let front = portico.wall_y - portico.depth;
     let [left, ridge, right] = [
         [-portico.half_width, portico.pediment_base_z],
@@ -239,12 +240,17 @@ fn pediment(builder: &mut Builder, recipe: &BuildingRecipe, portico: Portico) {
     );
 
     for edge in [[left, ridge], [ridge, right]] {
-        raking_cornice(builder, edge, front);
-        canopy_slope(builder, recipe, portico.wall_y, edge, front);
+        let timber = recipe.roof.has_timber_edges();
+        raking_cornice(builder, edge, front, if timber { 0. } else { 0.03 });
+        if timber {
+            canopy_slope(builder, recipe, edge, front, course);
+        } else {
+            plain_canopy(builder, recipe, edge, front, portico.wall_y);
+        }
     }
 }
 
-fn raking_cornice(builder: &mut Builder, edge: [[f32; 2]; 2], front: f32) {
+fn raking_cornice(builder: &mut Builder, edge: [[f32; 2]; 2], front: f32, top: f32) {
     let at = |[x, z]: [f32; 2], outset, offset| [x, front - outset, z + offset];
     let [left, right] = edge;
     let band = |outset, bottom, top| {
@@ -256,7 +262,7 @@ fn raking_cornice(builder: &mut Builder, edge: [[f32; 2]; 2], front: f32) {
         ]
     };
     builder.face(MaterialSlot::Trim, band(0.07, -0.20, -0.08));
-    builder.face(MaterialSlot::Trim, band(0.13, -0.08, 0.03));
+    builder.face(MaterialSlot::Trim, band(0.13, -0.08, top));
     for (height, near, far) in [(-0.20, 0.07, -0.02), (-0.08, 0.13, 0.07)] {
         builder.face(
             MaterialSlot::Trim,
@@ -270,7 +276,7 @@ fn raking_cornice(builder: &mut Builder, edge: [[f32; 2]; 2], front: f32) {
     }
     let left_side = left[0] < 0.;
     let eave = if left_side { left } else { right };
-    for (outset, low, high) in [(0.07, -0.20, -0.08), (0.13, -0.08, 0.03)] {
+    for (outset, low, high) in [(0.07, -0.20, -0.08), (0.13, -0.08, top)] {
         let mut cap = [
             at(eave, -0.02, low),
             at(eave, outset, low),
@@ -287,15 +293,61 @@ fn raking_cornice(builder: &mut Builder, edge: [[f32; 2]; 2], front: f32) {
 fn canopy_slope(
     builder: &mut Builder,
     recipe: &BuildingRecipe,
-    wall_y: f32,
-    edge: [[f32; 2]; 2],
+    [left, right]: [[f32; 2]; 2],
     front: f32,
+    course: Option<f32>,
 ) {
-    let [left, right] = edge;
+    let left_side = left[0] < 0.;
+    let (side, peak) = if left_side {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    let valley = hip_roof::Eave::valley(recipe, side[0]);
+    let ridge_y = -recipe.depth * 0.5 + hip_roof::run(recipe);
+    let ridge = [0., ridge_y, peak[1] + recipe.roof.thickness];
+
+    // Carry the same profile around the front rake and back to the valley.
+    let board_y = front - 0.16;
+    let at_front = |mut end: hip_roof::Eave| {
+        end.tile[1] = board_y - roof_covering::DRIP;
+        end.board[1] = board_y;
+        end.wall[1] = front + 0.02;
+        end
+    };
+    let corner = at_front(valley);
+    let apex = at_front(hip_roof::Eave {
+        tile: ridge,
+        board: [0., ridge_y, peak[1]],
+        wall: [0., ridge_y, peak[1]],
+    });
+    let (rake, eave, slope) = if left_side {
+        (
+            [corner, apex],
+            [valley, corner],
+            [corner.tile, apex.tile, ridge, valley.tile],
+        )
+    } else {
+        (
+            [apex, corner],
+            [corner, valley],
+            [apex.tile, corner.tile, valley.tile, ridge],
+        )
+    };
+    canopy_tiles(builder, recipe, slope, left_side, course);
+    hip_roof::timber_eave(builder, recipe, rake);
+    hip_roof::timber_eave(builder, recipe, eave);
+}
+
+fn plain_canopy(
+    builder: &mut Builder,
+    recipe: &BuildingRecipe,
+    [left, right]: [[f32; 2]; 2],
+    front: f32,
+    wall_y: f32,
+) {
     let start = front - 0.13;
     let roof = |[x, z]: [f32; 2], y| [x, y, z + recipe.roof.effective_thickness()];
-    // With matching eaves and ridges, each slope is one plane from the
-    // pediment to the valley between the wall line and the main ridge.
     let ridge_y = wall_y + hip_roof::run(recipe);
     let back = |p: [f32; 2]| roof(p, if p[0] == 0. { ridge_y } else { wall_y });
     let slope = [
@@ -304,35 +356,66 @@ fn canopy_slope(
         back(right),
         back(left),
     ];
-    let scale = (right[1] - left[1]).hypot(right[0] - left[0]) / (right[0] - left[0]);
-    builder.quad(
-        MaterialSlot::Roof,
-        slope,
-        slope.map(|[x, y, _]| [(x - left[0]) * scale * 0.5, (y - start) * 0.5]),
-    );
-    let foot = |[x, z]: [f32; 2], y| [x, y, z + 0.03];
+    let left_side = left[0] < 0.;
+    canopy_tiles(builder, recipe, slope, left_side, None);
+    let foot = |[x, z]: [f32; 2]| [x, start, z + 0.03];
     builder.face(
         MaterialSlot::Trim,
-        [
-            foot(left, start),
-            foot(right, start),
-            roof(right, start),
-            roof(left, start),
-        ],
+        [foot(left), foot(right), slope[1], slope[0]],
     );
-    let (eave, left_side) = if left[0] < 0. {
-        (left, true)
-    } else {
-        (right, false)
-    };
+    let eave = if left_side { left } else { right };
     let [x, z] = eave;
     let cap_end = front + 0.02;
     for (a, b, lower) in [(start, cap_end, z + 0.03), (cap_end, wall_y, z)] {
-        let mut side = [[x, a, lower], [x, b, lower], roof(eave, b), roof(eave, a)];
-        if left_side {
-            side.reverse();
-        }
-        builder.face(MaterialSlot::Trim, side);
+        let [a, b] = if left_side { [b, a] } else { [a, b] };
+        builder.face(
+            MaterialSlot::Trim,
+            [[x, a, lower], [x, b, lower], roof(eave, b), roof(eave, a)],
+        );
+    }
+}
+
+fn canopy_tiles(
+    builder: &mut Builder,
+    recipe: &BuildingRecipe,
+    slope: [[f32; 3]; 4],
+    left_side: bool,
+    course: Option<f32>,
+) {
+    let [left, right, _, _] = slope;
+    let start = left[1];
+    let eave = if left_side { left } else { right };
+    let scale = (right[2] - left[2]).hypot(right[0] - left[0]) / (right[0] - left[0]);
+    let uv = |[x, y, _]: [f32; 3]| {
+        let u = if recipe.roof.has_timber_edges() {
+            (x - eave[0]).abs()
+        } else {
+            x - left[0]
+        };
+        [u * scale * 0.5, (y - start) * 0.5]
+    };
+    if let Some(spacing) = course {
+        // Leave a narrow continuous flashing at the valley, where the two
+        // different pitches meet. Both edges still land on the hip plane.
+        let [a, b, c, d] = slope;
+        let [inner_c, inner_d] = [c, d].map(|[x, y, z]| [x, y - 0.05, z]);
+        let flashing = [inner_d, inner_c, c, d];
+        builder.quad(MaterialSlot::Roof, flashing, flashing.map(uv));
+        let panel = if left_side {
+            [inner_d, a, b, inner_c]
+        } else {
+            [b, inner_c, inner_d, a]
+        };
+        hip_roof::courses(
+            builder,
+            recipe,
+            panel,
+            &[],
+            spacing,
+            hip_roof::Pitch::Canopy,
+        );
+    } else {
+        builder.quad(MaterialSlot::Roof, slope, slope.map(uv));
     }
 }
 

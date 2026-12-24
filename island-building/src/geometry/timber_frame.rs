@@ -408,7 +408,7 @@ fn area(polygon: &[Point]) -> f32 {
         * 0.5
 }
 
-fn clip(polygon: &[Point], a: Point, b: Point, inside: bool) -> Vec<Point> {
+pub(super) fn clip(polygon: &[Point], a: Point, b: Point, inside: bool) -> Vec<Point> {
     let mut result = Vec::new();
     for (p, q) in edges(polygon) {
         let d = side(a, b, p);

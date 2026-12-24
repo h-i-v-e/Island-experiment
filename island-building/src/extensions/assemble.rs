@@ -63,13 +63,13 @@ pub(super) fn generate(
                 "Raise the extension walls to provide at least 2 m of interior headroom.",
             ));
         }
-        let quoins = resolved.warehouse.as_ref().map(|_| {
+        let quoins = resolved.has_stone_corners().then(|| {
             let back = if placement.lean {
                 crate::Facade::East
             } else {
                 crate::Facade::North
             };
-            crate::warehouse::quoins::Quoins::new(&node.recipe, Some(back))
+            crate::geometry::quoins::Quoins::new(&node.recipe, Some(back))
         });
         components.push(component(&node, &materials, base, bottom, quoins.as_ref())?);
         nodes.push(node);
@@ -178,7 +178,7 @@ fn component(
     materials: &[crate::MaterialTexture],
     base: &Path,
     bottom: f32,
-    quoins: Option<&crate::warehouse::quoins::Quoins>,
+    quoins: Option<&crate::geometry::quoins::Quoins>,
 ) -> Result<Component, BuildingError> {
     let r = &node.recipe;
     let pitch = if r.roof.covering == crate::RoofCovering::Slate {
@@ -298,12 +298,7 @@ fn mesh(
                 }
             })
             .collect();
-        let roof = super::junction::roof_surface(
-            slot,
-            &vertices,
-            &nodes[owner].recipe,
-            nodes[owner].placement,
-        );
+        let roof = super::junction::roof_surface(slot, &vertices, &nodes[owner].recipe);
         let underside = roof && vertices[0].normal[2] < -0.01;
         let interior_detail = slot == MaterialSlot::Interior
             && !underside

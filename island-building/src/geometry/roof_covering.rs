@@ -4,10 +4,11 @@ use crate::{BuildingRecipe, MaterialSlot, RoofCovering};
 
 // The authored roof depth includes the timber deck. Keep the tile outline and
 // pitch fixed and set the boards back to form a small projecting drip edge.
-const SLATE: f32 = 0.008;
+pub(crate) const SLATE: f32 = 0.008;
+pub(crate) const DRIP: f32 = 0.025;
 
 fn deck_bounds(r: &BuildingRecipe) -> [f32; 2] {
-    let overhang = (r.roof.overhang - 0.025).max(0.);
+    let overhang = (r.roof.overhang - DRIP).max(0.);
     [r.width * 0.5 + overhang, r.depth * 0.5 + overhang]
 }
 
@@ -40,13 +41,12 @@ pub(super) fn timber_edge(
             reveal.map(|[x, y, _]| s.uv(x, y)),
         );
     }
-    let length = super::distance(start, end) * 0.5;
-    let height = board_height * 0.5;
-    b.quad(
-        MaterialSlot::Timber,
-        [start, end, raise(end), raise(start)],
-        [[0., 0.], [0., length], [height, length], [height, 0.]],
-    );
+    fascia(b, [start, end], board_height);
+}
+
+pub(crate) fn fascia(b: &mut Builder, [start, end]: [[f32; 3]; 2], height: f32) {
+    let raise = |[x, y, z]: [f32; 3]| [x, y, z + height];
+    b.face(MaterialSlot::Fascia, [start, end, raise(end), raise(start)]);
 }
 
 pub(super) fn timber_underside(
@@ -67,23 +67,26 @@ pub(super) fn timber_underside(
     }
     if let Some((a, c)) = clip(deck_bounds(r)) {
         for (lo, hi) in super::roof_soffit_cells(r, a, c) {
-            super::roof_soffit(b, s, lo, hi, MaterialSlot::Timber);
+            super::roof_soffit(b, s, lo, hi, MaterialSlot::Fascia);
         }
     }
 }
 
-/// Slate course lips provide depth while the material supplies individual joints.
-/// Large buildings retain a bounded number of broad bands.
+/// Keep the bounded relief on an integer multiple of the material courses.
 #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+pub(super) fn course_spacing(length: f32, pitch: f32) -> (f32, u16) {
+    let pitch = pitch * (length / (128. * pitch)).ceil().max(1.);
+    (pitch, (length / pitch).ceil().clamp(1., 128.) as u16)
+}
+
+/// Slate course lips provide depth while the material supplies individual joints.
 pub(super) fn courses(b: &mut Builder, recipe: &BuildingRecipe, section: RoofSection, pitch: f32) {
     let length = (section.x[1] - section.x[0]) * (1. + section.slope().powi(2)).sqrt();
     match recipe.roof.covering {
         RoofCovering::Slate => {}
         RoofCovering::StandingSeam | RoofCovering::Thatch => return,
     }
-    // Keep the bounded relief on an integer multiple of the material courses.
-    let pitch = pitch * (length / (128. * pitch)).ceil().max(1.);
-    let count = (length / pitch).ceil().clamp(1., 128.) as u16;
+    let (pitch, count) = course_spacing(length, pitch);
     let step = pitch / (1. + section.slope().powi(2)).sqrt();
     let lip = recipe.roof.detail_height();
     for index in 0..count {

@@ -13,6 +13,8 @@ use std::{collections::BTreeMap, path::Path};
 mod marble;
 mod thatch_ends;
 
+pub(crate) const FASCIA_WHITE: [f32; 3] = [0.90; 3];
+
 pub(crate) fn generate(
     r: &BuildingRecipe,
     base: &Path,
@@ -75,12 +77,9 @@ pub(crate) fn generate(
         MaterialSlot::Interior => r.church.is_some() || r.walls.style == WallStyle::WattleAndDaub,
         MaterialSlot::Trim => r.church.is_some(),
         MaterialSlot::Door => path.is_some(),
-        MaterialSlot::StoneSlab if r.warehouse.is_some() => true,
+        MaterialSlot::StoneSlab if r.has_stone_corners() => true,
         MaterialSlot::Timber => {
-            r.walls.style == WallStyle::WattleAndDaub
-                || r.storeys > 1
-                || r.roof.has_timber_edges()
-                || path.is_some()
+            r.walls.style == WallStyle::WattleAndDaub || r.storeys > 1 || path.is_some()
         }
         MaterialSlot::Chimney | MaterialSlot::StoneSlab => {
             r.chimney.is_some() || (r.palladian.is_some() && r.storeys > 1) || path.is_some()
@@ -114,7 +113,7 @@ pub(crate) fn material(
     let size = match (slot, r.roof.covering) {
         // A 128 px preview skips every third 9 mm bed joint on the 1.8 m brick tile.
         // Keep two or more texels across the mortar, including at the repeat boundary.
-        (MaterialSlot::Wall, _) if r.warehouse.is_some() => 512,
+        (MaterialSlot::Wall, _) if r.has_stone_corners() => 512,
         (MaterialSlot::Foundation, _) if path.is_none() => crate::foundation_stone::TEXTURE_SIZE,
         (MaterialSlot::Roof, RoofCovering::Thatch) => 1024,
         (MaterialSlot::Roof, RoofCovering::Slate)
@@ -137,6 +136,7 @@ pub(crate) fn material(
         {
             Some("plaster_colour")
         }
+        MaterialSlot::Wall if r.has_stone_corners() => Some("stone_colour"),
         MaterialSlot::Ceiling if r.palladian.is_some() => None,
         MaterialSlot::Timber | MaterialSlot::Floor | MaterialSlot::Ceiling => Some("wood_colour"),
         MaterialSlot::Chimney | MaterialSlot::Foundation | MaterialSlot::StoneSlab => {
@@ -282,6 +282,12 @@ fn default_material(
     slot: MaterialSlot,
     colour: [f32; 3],
 ) -> Result<TextureRecipe, BuildingError> {
+    // Built-in presets have no document directory. Embed the warehouse source
+    // with its authored seed so the same brick and mortar repeat on every wall.
+    if slot == MaterialSlot::Wall && recipe.has_stone_corners() {
+        return serde_json::from_slice(include_bytes!("../material-recipes/dockyard-brick.json"))
+            .map_err(|e| BuildingError::new("dockyard brick", e.to_string()));
+    }
     let bytes: &[u8] = match slot {
         MaterialSlot::Wall
         | MaterialSlot::Interior
@@ -413,6 +419,9 @@ pub(crate) fn prototype_hash(
     portable.materials.ceiling_recipe = None;
     let mut hash = Sha256::new();
     hash.update(b"island-building:geometry65:material22:bake25");
+    if recipe.roof.has_timber_edges() {
+        hash.update(b":white-fascia1:joined-eaves1");
+    }
     if recipe.church.is_some() {
         hash.update(b":church-pews1:belfry2");
     }
@@ -447,6 +456,7 @@ pub fn colour(recipe: &BuildingRecipe, slot: MaterialSlot) -> [f32; 4] {
     let c = match slot {
         MaterialSlot::Wall => m.wall,
         MaterialSlot::Timber => m.timber,
+        MaterialSlot::Fascia => FASCIA_WHITE,
         MaterialSlot::Roof
         | MaterialSlot::ThatchEnd
         | MaterialSlot::ThatchShell1

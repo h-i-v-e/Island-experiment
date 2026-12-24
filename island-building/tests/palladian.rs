@@ -38,6 +38,109 @@ fn civic_and_palace_presets_keep_a_walkable_portico_at_every_lod() {
 }
 
 #[test]
+fn both_presets_match_the_warehouse_brick_and_frame_the_slate_in_timber() {
+    fn wall(p: &BuildingPrototype) -> &island_building::MaterialTexture {
+        p.materials
+            .iter()
+            .find(|m| m.slot == MaterialSlot::Wall)
+            .unwrap()
+    }
+    let mut warehouse: BuildingRecipe =
+        serde_json::from_str(include_str!("../recipes/dockyard-warehouse.json")).unwrap();
+    warehouse.atlas_size = 128;
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
+    let warehouse = island_building::generate_with_base(&warehouse, &base).unwrap();
+    let brick = wall(&warehouse);
+    for mut recipe in [
+        BuildingRecipe::palladian(),
+        BuildingRecipe::palladian_palace(),
+    ] {
+        recipe.atlas_size = 128;
+        let building = generate(&recipe).unwrap();
+        let material = wall(&building);
+        assert!(
+            material.albedo == brick.albedo
+                && material.normal == brick.normal
+                && material.masks == brick.masks
+        );
+        assert_eq!(
+            material.physical_size.map(f32::to_bits),
+            brick.physical_size.map(f32::to_bits)
+        );
+        for (level, lod) in building.lods.iter().enumerate() {
+            assert_slate_edges(lod, &recipe, level);
+            if level < 2 {
+                let stone = &lod
+                    .parts
+                    .iter()
+                    .find(|p| p.material == MaterialSlot::StoneSlab)
+                    .unwrap()
+                    .mesh;
+                for x in [-1., 1.] {
+                    for y in [-1., 1.] {
+                        assert!(has_vertex(
+                            stone,
+                            [
+                                x * (recipe.width * 0.5 + 0.03),
+                                y * (recipe.depth * 0.5 + 0.03),
+                                0.008
+                            ]
+                        ));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assert_slate_edges(lod: &BuildingLod, r: &BuildingRecipe, level: usize) {
+    let mesh = |slot| &lod.parts.iter().find(|p| p.material == slot).unwrap().mesh;
+    let wood = mesh(MaterialSlot::Fascia);
+    let slate = mesh(MaterialSlot::Roof);
+    let overhang = r.roof.overhang;
+    for facade in Facade::ALL {
+        let corner = |outset: f32| facade.point(r, facade.length(r) * 0.5 + outset, 0., -outset);
+        let at = |p: &[f32; 3], extent: f32| {
+            (0..2).all(|i| (p[i] - corner(extent)[i]).abs() < TOLERANCE)
+        };
+        assert!(
+            wood.positions
+                .iter()
+                .zip(&wood.normals)
+                .any(|(p, n)| at(p, overhang - 0.025) && n[2] < -0.8)
+        );
+        let (low, high) = slate
+            .positions
+            .iter()
+            .filter(|p| at(p, overhang))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| {
+                (a.min(p[2]), b.max(p[2]))
+            });
+        assert!((high - low - if level == 0 { 0.018 } else { 0.008 }).abs() < TOLERANCE);
+    }
+    let style = r.palladian.unwrap();
+    let front = -r.depth * 0.5 - style.portico_depth;
+    assert!(
+        wood.positions
+            .iter()
+            .any(|p| p[1] < front && p[0].abs() < TOLERANCE)
+    );
+}
+
+#[test]
+fn old_palladian_documents_do_not_gain_brick_or_timber_by_default() {
+    let mut old = serde_json::to_value(BuildingRecipe::palladian()).unwrap();
+    old["palladian"]
+        .as_object_mut()
+        .unwrap()
+        .remove("brick_walls");
+    old["roof"].as_object_mut().unwrap().remove("timber_edges");
+    let loaded: BuildingRecipe = serde_json::from_value(old).unwrap();
+    assert!(!loaded.palladian.unwrap().brick_walls);
+    assert!(!loaded.roof.timber_edges);
+}
+
+#[test]
 fn portico_clears_the_upper_windows_and_meets_the_hip_at_every_lod() {
     let mut steep = BuildingRecipe::palladian();
     // Saved recipes can still have an independent rise. The pediment wins.
@@ -145,12 +248,35 @@ fn assert_roof_valleys(lod: &BuildingLod, recipe: &BuildingRecipe, half: f32, wa
             && (p[2] - ridge).abs() < TOLERANCE),
         "pediment and main ridge differ"
     );
+    let projection = if recipe.roof.timber_edges {
+        recipe.roof.overhang
+    } else {
+        0.
+    };
+    if recipe.roof.timber_edges {
+        assert_fascia_joins(lod, recipe, half, ridge);
+        // No course from the south pitch may continue across the valley
+        // into the portico, even where the canopy hides most of the roof.
+        for ([x, y, _], normal) in roof.positions.iter().zip(&roof.normals) {
+            if normal[2] > 0.8 && normal[1] < -0.001 {
+                let boundary = half * (1. - (y - wall) / run);
+                assert!(
+                    x.abs() + TOLERANCE >= boundary,
+                    "slate crosses valley at ({x}, {y})"
+                );
+            }
+        }
+    }
     let on_hip = |[_, y, z]: [f32; 3]| {
         let inset = y - wall;
         let height = ridge - rise * (1. - inset / run);
-        inset >= -TOLERANCE && inset <= run + TOLERANCE && (z - height).abs() < TOLERANCE
+        inset >= -projection - TOLERANCE
+            && inset <= run + TOLERANCE
+            && (z - height).abs() < TOLERANCE
     };
-    for side in [-half, half] {
+    // Both slopes must meet all the way out to the projecting tile edge.
+    let outer = half + projection * half / run;
+    for side in [-outer, outer] {
         assert!(
             roof.indices.chunks_exact(3).any(|tri| {
                 let normal = roof.normals[tri[0] as usize];
@@ -164,6 +290,46 @@ fn assert_roof_valleys(lod: &BuildingLod, recipe: &BuildingRecipe, half: f32, wa
             }),
             "missing valley between portico edge {side} and ridge"
         );
+    }
+}
+
+fn assert_fascia_joins(lod: &BuildingLod, recipe: &BuildingRecipe, half: f32, ridge: f32) {
+    let fascia = &lod
+        .parts
+        .iter()
+        .find(|p| p.material == MaterialSlot::Fascia)
+        .unwrap()
+        .mesh;
+    let run = recipe.width.min(recipe.depth) * 0.5;
+    let projection = (recipe.roof.overhang - 0.025).max(0.);
+    let y = -recipe.depth * 0.5 - projection;
+    let x = half * (1. + projection / run);
+    let height = ridge - recipe.roof.rise * (1. + projection / run);
+    for side in [-1., 1.] {
+        for z in [height - recipe.roof.thickness, height - 0.008] {
+            let point = [side * x, y, z];
+            for (axis, sign) in [(0, side), (1, -1.)] {
+                assert!(
+                    fascia.positions.iter().zip(&fascia.normals).any(|(p, n)| {
+                        n[axis] * sign > 0.999
+                            && (0..3).all(|i| (p[i] - point[i]).abs() < TOLERANCE)
+                    }),
+                    "missing fascia on axis {axis} at {point:?}"
+                );
+            }
+        }
+    }
+    // Neither wing's front board can run through the portico.
+    for tri in fascia.indices.chunks_exact(3) {
+        if fascia.normals[tri[0] as usize][1] < -0.999
+            && (fascia.positions[tri[0] as usize][1] - y).abs() < TOLERANCE
+        {
+            let side = fascia.positions[tri[0] as usize][0].signum();
+            assert!(
+                tri.iter()
+                    .all(|&i| fascia.positions[i as usize][0] * side >= x - TOLERANCE)
+            );
+        }
     }
 }
 

@@ -13,7 +13,7 @@ use crate::{
 
 mod doors;
 mod roof_filter;
-use crate::warehouse::quoins::Quoins;
+use crate::geometry::quoins::Quoins;
 use roof_filter::FilteredTexture;
 
 struct Sources<'a> {
@@ -188,13 +188,7 @@ fn sample(r: &BuildingRecipe, sources: &Sources<'_>, chart: usize, u: f32, v: f3
                 }
                 result
             }
-            7 if r.roof.has_timber_edges() => texture(
-                materials,
-                MaterialSlot::Timber,
-                u * r.roof.thickness,
-                v * roof_depth(r),
-                r.materials.timber,
-            ),
+            7 if r.roof.has_timber_edges() => plain(crate::materials::FASCIA_WHITE, 0., 190),
             7 if sources.thatch_end.is_some() => {
                 let ([width, height], inset) = crate::lod::thatch_end_chart(r);
                 sources
@@ -501,6 +495,16 @@ fn chimney_sample(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn distant_slate_boards_match_the_untextured_white_fascia() {
+        let r: BuildingRecipe =
+            serde_json::from_str(include_str!("../recipes/dockyard-warehouse.json")).unwrap();
+        let sources = Sources::new(&r, &[], None);
+        let board = sample(&r, &sources, 7, 0.2, 0.5);
+        assert_eq!(board.albedo, rgba(crate::materials::FASCIA_WHITE));
+        assert_eq!(board.normal, [128, 128, 255, 255]);
+    }
 
     #[test]
     fn distant_warehouse_keeps_alternating_stone_returns_and_filters_subpixel_mortar() {

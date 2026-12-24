@@ -13,6 +13,7 @@ pub(crate) mod hardware;
 pub(crate) mod hip_roof;
 pub(crate) mod interior_wall;
 pub(crate) mod internal_stairs;
+pub(crate) mod quoins;
 pub(crate) mod roof_covering;
 pub(crate) mod slabs;
 pub(crate) mod stairwell;
@@ -1078,14 +1079,10 @@ fn roof_soffit(
     let [a, b] = min;
     let [c, d] = max;
     let points = [[a, d], [c, d], [c, b], [a, b]];
-    let along_slope = material == MaterialSlot::Timber && c - a > d - b;
     builder.quad(
         material,
         points.map(|[x, y]| [x, y, section.height(x)]),
-        points.map(|[x, y]| {
-            let [u, v] = section.uv(x, y);
-            if along_slope { [v, u] } else { [u, v] }
-        }),
+        points.map(|[x, y]| section.uv(x, y)),
     );
 }
 

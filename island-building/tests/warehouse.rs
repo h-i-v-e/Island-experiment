@@ -68,8 +68,12 @@ fn stone_returns_wrap_the_store_and_the_two_free_office_corners() {
 }
 
 #[test]
-fn projecting_slate_sits_on_timber_at_the_store_and_office_eaves() {
+fn projecting_slate_sits_on_white_boards_at_the_store_and_office_eaves() {
     let p = warehouse();
+    let paint = island_building::materials::colour(&p.recipe, MaterialSlot::Fascia);
+    assert!(paint[..3].iter().all(|v| (*v - 0.90).abs() < 0.001));
+    assert!(!p.materials.iter().any(|m| m.slot == MaterialSlot::Fascia));
+    assert!(p.materials.iter().any(|m| m.slot == MaterialSlot::Timber));
     for (level, lod) in p.lods[..2].iter().enumerate() {
         let mesh = |slot| {
             &lod.parts
@@ -79,7 +83,7 @@ fn projecting_slate_sits_on_timber_at_the_store_and_office_eaves() {
                 .mesh
         };
         let slate = mesh(MaterialSlot::Roof);
-        let timber = mesh(MaterialSlot::Timber);
+        let fascia = mesh(MaterialSlot::Fascia);
         for (x, y) in [(5.72, -13.82), (4.52, -17.57)] {
             let (low, high) = slate
                 .positions
@@ -93,7 +97,7 @@ fn projecting_slate_sits_on_timber_at_the_store_and_office_eaves() {
             // Fascia, sloping verge and underside meet at one inset corner.
             for axis in 0..3 {
                 assert!(
-                    timber.positions.iter().zip(&timber.normals).any(|(v, n)| {
+                    fascia.positions.iter().zip(&fascia.normals).any(|(v, n)| {
                         close(v[0], x - 0.025)
                             && close(v[1], y + 0.025)
                             && n[axis] * if axis == 0 { 1. } else { -1. } > 0.8

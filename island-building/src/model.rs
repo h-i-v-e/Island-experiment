@@ -29,6 +29,8 @@ pub enum MaterialSlot {
     StoneSlab,
     StairTreads,
     Marble,
+    /// Plain white paint on exterior roof boards, independent of the structural timber.
+    Fascia,
 }
 impl MaterialSlot {
     #[must_use]

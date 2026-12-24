@@ -516,6 +516,7 @@ fn material_name(slot: MaterialSlot) -> &'static str {
         MaterialSlot::Stairs => "stairs",
         MaterialSlot::StoneSlab => "stone_slab",
         MaterialSlot::Marble => "marble",
+        MaterialSlot::Fascia => "fascia",
         MaterialSlot::StairTreads => "stair_treads",
         MaterialSlot::Ceiling => "ceiling",
         MaterialSlot::Interior => "interior",
@@ -538,6 +539,7 @@ fn material_library(prototype: &BuildingPrototype) -> String {
     for (slot, color) in [
         (MaterialSlot::Wall, p.wall),
         (MaterialSlot::Timber, p.timber),
+        (MaterialSlot::Fascia, crate::materials::FASCIA_WHITE),
         (MaterialSlot::Roof, p.roof),
         (MaterialSlot::Floor, p.floor),
         (MaterialSlot::Foundation, p.foundation),

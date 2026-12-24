@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PalladianRecipe {
+    /// Dockyard brick with alternating dressed stone returns at the corners.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub brick_walls: bool,
     /// Portico and entrance landing width as a fraction of the main façade.
     pub portico_width_ratio: f32,
     /// Projection of the entrance landing from the south wall, in metres.
@@ -26,6 +29,7 @@ pub struct PalladianRecipe {
 impl Default for PalladianRecipe {
     fn default() -> Self {
         Self {
+            brick_walls: false,
             portico_width_ratio: 0.40,
             portico_depth: 3.8,
             columns: 4,
@@ -56,7 +60,12 @@ impl BuildingRecipe {
     pub fn palladian() -> Self {
         let mut recipe = Self::procedural(28., 18.);
         recipe.name = "Palladian civic hall".into();
-        let style = PalladianRecipe::default();
+        // Keep the short stone returns legible on the long distant façades.
+        recipe.atlas_size = 1024;
+        let style = PalladianRecipe {
+            brick_walls: true,
+            ..PalladianRecipe::default()
+        };
         recipe.palladian = Some(style);
         recipe.wall_height = 3.8;
         recipe.storeys = 2;
@@ -70,6 +79,7 @@ impl BuildingRecipe {
         recipe.staircase.going = 0.32;
         recipe.roof.kind = RoofKind::Hip;
         recipe.roof.covering = RoofCovering::Slate;
+        recipe.roof.timber_edges = true;
         recipe.roof.rise = style.pediment_rise;
         recipe.roof.overhang = 0.28;
         recipe.roof.thickness = 0.18;
@@ -98,10 +108,12 @@ impl BuildingRecipe {
             columns: 2,
             rows: 3,
         };
-        recipe.materials.wall = [0.68, 0.63, 0.54];
+        recipe.materials.wall = [0.285, 0.087, 0.051];
+        recipe.materials.stone_slab = [0.525, 0.458, 0.345];
+        recipe.materials.timber = [0.126, 0.069, 0.033];
         recipe.materials.trim = [0.84, 0.79, 0.68];
         recipe.materials.interior = [0.73, 0.69, 0.60];
-        recipe.materials.roof = [0.16, 0.20, 0.24];
+        recipe.materials.roof = [0.085, 0.116, 0.15];
         recipe.materials.door = [0.11, 0.16, 0.15];
         recipe.materials.floor = [0.49, 0.39, 0.29];
         recipe.materials.ceiling = PLASTER_WHITE;
@@ -119,6 +131,7 @@ impl BuildingRecipe {
         recipe.wall_height = 4.05;
         recipe.storeys = 3;
         let style = PalladianRecipe {
+            brick_walls: true,
             portico_width_ratio: 0.49,
             portico_depth: 5.1,
             columns: 6,
@@ -130,9 +143,7 @@ impl BuildingRecipe {
         recipe.opening_defaults.door.height = 3.35;
         recipe.opening_defaults.window.width = 1.55;
         recipe.opening_defaults.window.height = 2.33;
-        recipe.materials.wall = [0.69, 0.55, 0.40];
         recipe.materials.trim = [0.87, 0.76, 0.60];
-        recipe.materials.roof = [0.28, 0.16, 0.115];
         recipe.materials.door = [0.19, 0.085, 0.049];
         recipe
     }
@@ -316,6 +327,7 @@ pub(crate) fn augment(
     rooms: &RoomPlan,
     lod: &mut BuildingLod,
     level: usize,
+    roof_pitch: f32,
 ) {
     let Some(style) = recipe.palladian else {
         return;
@@ -327,6 +339,7 @@ pub(crate) fn augment(
         Portico::new(recipe, style),
         level,
         &rooms.shafts,
+        (level == 0 && recipe.roof.has_timber_edges()).then_some(roof_pitch),
     );
     if level == 0 {
         rooms::trim::append(&mut builder, recipe, rooms);

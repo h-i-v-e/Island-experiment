@@ -122,9 +122,8 @@ pub(crate) fn generate_standard(
     let mut middle = lod::middle(recipe);
     let mut distant = lod::distant(recipe);
     let quoins = recipe
-        .warehouse
-        .as_ref()
-        .map(|_| warehouse::quoins::Quoins::new(recipe, None));
+        .has_stone_corners()
+        .then(|| geometry::quoins::Quoins::new(recipe, None));
     if let Some(corners) = &quoins {
         corners.append(recipe, &mut structure.near, true);
         corners.append(recipe, &mut middle, false);
@@ -133,7 +132,7 @@ pub(crate) fn generate_standard(
         .into_iter()
         .enumerate()
     {
-        palladian::augment(recipe, &rooms, lod, level);
+        palladian::augment(recipe, &rooms, lod, level, roof_pitch);
         finalize::lod(lod);
     }
     for shaft in &rooms.shafts {

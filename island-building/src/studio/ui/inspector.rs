@@ -205,6 +205,10 @@ fn structure(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensio
     footprint(ui, draft, dimensions);
     dimensions.length(ui, "Storey wall height", &mut draft.wall_height, 1);
     if let Some(palladian) = &mut draft.palladian {
+        ui.checkbox(
+            &mut palladian.brick_walls,
+            "Dockyard brick and stone corners",
+        );
         let previous = palladian.pediment_rise;
         portico(ui, palladian);
         if previous.to_bits() != palladian.pediment_rise.to_bits() {
@@ -585,8 +589,8 @@ fn roof(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Dimensions) {
     roof_dimensions(ui, draft, dimensions);
     scalar(ui, "Eaves", &mut draft.roof.overhang, 0.025, " m");
     scalar(ui, "Thickness", &mut draft.roof.thickness, 0.01, " m");
-    if draft.roof.covering == RoofCovering::Slate && draft.roof.kind != RoofKind::Hip {
-        ui.checkbox(&mut draft.roof.timber_edges, "Timber fascia and soffits");
+    if draft.roof.covering == RoofCovering::Slate {
+        ui.checkbox(&mut draft.roof.timber_edges, "White fascia and soffits");
     }
     if draft.roof.covering == RoofCovering::Thatch {
         ui.label(
@@ -659,7 +663,9 @@ fn roof_dimensions(ui: &mut egui::Ui, draft: &mut BuildingRecipe, dimensions: Di
 
 fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioState) {
     ui.heading("Surface palette");
-    let stone = if draft.warehouse.is_some() {
+    let stone = if draft.palladian.is_some() && draft.has_stone_corners() {
+        "Corner stone and hearth"
+    } else if draft.warehouse.is_some() {
         "Corner stone"
     } else {
         "Hearth slab"
@@ -747,7 +753,12 @@ fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioSt
 }
 
 fn foundation_materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioState) {
-    let (label, description) = if draft.warehouse.is_some() {
+    let (label, description) = if draft.palladian.is_some() && draft.has_stone_corners() {
+        (
+            "Corner stone and hearth material",
+            "Dressed stone for the alternating corner blocks and fireplace hearths.",
+        )
+    } else if draft.warehouse.is_some() {
         (
             "Corner stone material",
             "Dressed stone for the alternating blocks at exposed brick corners.",

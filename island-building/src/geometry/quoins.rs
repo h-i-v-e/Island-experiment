@@ -1,4 +1,4 @@
-//! Alternating dressed stone returns at the exposed corners of a brick store.
+//! Alternating dressed stone returns at exposed brick corners.
 use crate::{BuildingLod, BuildingRecipe, Facade, MaterialSlot, RoofKind, geometry::Builder};
 
 // Two brick lengths on the long face, one on the return.
