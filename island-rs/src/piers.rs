@@ -3,6 +3,7 @@
 mod berth_works;
 mod channel;
 mod harbour;
+mod inlets;
 mod mesh;
 #[cfg(test)]
 mod planning_tests;
@@ -10,8 +11,12 @@ mod planning_tests;
 pub(crate) use berth_works::{
     PierBasin, PierWorks, certify_berth, find_coastal_work_pier, survey_piers_with_works,
 };
-pub(crate) use channel::{DredgedChannel, plan_channel};
-pub(crate) use harbour::{BreakwaterPlan, HarbourPlan, find_coastal_harbour_with_works};
+pub(crate) use channel::DredgedChannel;
+#[cfg(test)]
+pub(crate) use channel::plan_channel;
+pub(crate) use harbour::{
+    BreakwaterPlan, HarbourPlan, find_coastal_harbour_with_works, find_sheltered_harbour_with_works,
+};
 pub use mesh::{PierMeshes, PierPropPoint, build_pier_meshes};
 
 use crate::{DecorationClearance, Vec2, Vec3};

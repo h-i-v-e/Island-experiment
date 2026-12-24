@@ -8,10 +8,10 @@ mod wall;
 use super::{
     BERTH_LENGTH, BERTH_WIDTH, DECK_FREEBOARD, DECK_WIDTH, DEPTH_STEP, FENDER_GAP, MIN_DEPTH,
     PierBerth, PierLayout, Survey,
-    channel::{DredgedChannel, plan_channel},
-    coastal_eastings, find_coastal_pier, inside, stations,
+    channel::{DredgedChannel, plan_channel, plan_traced_channel},
+    coastal_eastings, find_coastal_pier, inlets, inside, stations,
 };
-use crate::{DecorationClearance, Mesh, Vec2, sea_mask::WaveShelter};
+use crate::{DecorationClearance, Mesh, Vec2, Vec3, sea_mask::WaveShelter};
 pub(crate) use breakwater::BreakwaterPlan;
 use wall::WallArm;
 
@@ -31,6 +31,19 @@ const MOUTH_PAST_TURN: f32 = TURNING_RADIUS + 8.;
 const MOUTH_WALL_OFFSET: f32 = CHANNEL_HALF_WIDTH + 6.5;
 // Clear the masonry and leave the hull room to straighten before the first bend.
 const CHANNEL_JOIN_PAST_MOUTH: f32 = 24.;
+
+// Keep expensive channel searches bounded even when a whole section is blocked.
+// Reserve independent attempts for the open-coast fallback on starting sections.
+const INLET_ROUTES: usize = 24;
+const OPEN_COAST_ROUTES: usize = 12;
+const ROUTES_PER_SITE: usize = 3;
+const LANDING_SPACING: f32 = 10.;
+
+#[derive(Clone, Copy, PartialEq)]
+enum SearchArea {
+    ShelteredOnly,
+    WholeCoast,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct HarbourPlan {
@@ -255,12 +268,39 @@ pub(crate) fn find_coastal_harbour<T>(
         &survey,
         shoreline_allowed,
         None::<&fn(Vec2) -> bool>,
+        SearchArea::WholeCoast,
         |plan, _| build(plan),
     )
 }
 
-/// Check the straight harbour first and survey an outside route if the berth
-/// and mouth fit but the usual offshore approach is obstructed.
+/// Reserve only sheltered sites for optional ports. Leave exposed beaches
+/// available to the town planner if none of these inlets fits the ship.
+pub(crate) fn find_sheltered_harbour_with_works<T>(
+    preferred_x: f32,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    sample: &impl Fn(Vec2) -> Option<f32>,
+    shoreline_allowed: &impl Fn(Vec2) -> bool,
+    cut_allowed: &impl Fn(Vec2) -> bool,
+    build: impl FnMut(HarbourPlan, Option<DredgedChannel>) -> Option<T>,
+) -> Option<T> {
+    let survey = Survey {
+        sea_level,
+        bounds,
+        sample,
+    };
+    find_harbour(
+        preferred_x,
+        &survey,
+        shoreline_allowed,
+        Some(cut_allowed),
+        SearchArea::ShelteredOnly,
+        build,
+    )
+}
+
+/// A starting ship needs a berth even on an exposed section. Prefer a sheltered
+/// inlet, then try the original straight and surveyed open-coast approaches.
 pub(crate) fn find_coastal_harbour_with_works<T>(
     preferred_x: f32,
     sea_level: f32,
@@ -280,6 +320,7 @@ pub(crate) fn find_coastal_harbour_with_works<T>(
         &survey,
         shoreline_allowed,
         Some(cut_allowed),
+        SearchArea::WholeCoast,
         build,
     )
 }
@@ -289,6 +330,7 @@ fn find_harbour<T>(
     survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
     shoreline_allowed: &impl Fn(Vec2) -> bool,
     cut_allowed: Option<&impl Fn(Vec2) -> bool>,
+    area: SearchArea,
     mut build: impl FnMut(HarbourPlan, Option<DredgedChannel>) -> Option<T>,
 ) -> Option<T> {
     let [min, max] = survey.bounds;
@@ -300,7 +342,40 @@ fn find_harbour<T>(
     {
         return None;
     }
-    let mut fit = |shore| fit_harbour(survey, shore, shoreline_allowed, cut_allowed, &mut build);
+    // The caller may retain a candidate and ask for more, or reject its
+    // foundations. Either way, another orientation at that shore is redundant.
+    let mut offered: Vec<Vec2> = Vec::new();
+    let mut try_site = |shore, inlet: Option<&inlets::Landing>, routes: &mut usize| {
+        if offered
+            .iter()
+            .any(|p| p.distance_squared(shore) < LANDING_SPACING * LANDING_SPACING)
+        {
+            return None;
+        }
+        let (plan, channel) =
+            fit_harbour(survey, shore, shoreline_allowed, cut_allowed, inlet, routes)?;
+        if cut_allowed.is_some() {
+            offered.push(shore);
+        }
+        build(plan, channel)
+    };
+    if cut_allowed.is_some() {
+        let mut routes = INLET_ROUTES;
+        for inlet in inlets::survey(survey, preferred_x, shoreline_allowed) {
+            if routes == 0 {
+                break;
+            }
+            if let Some(result) = try_site(inlet.shore, Some(&inlet), &mut routes) {
+                return Some(result);
+            }
+        }
+    }
+    if area == SearchArea::ShelteredOnly {
+        return None;
+    }
+
+    let mut routes = OPEN_COAST_ROUTES;
+    let mut fit = |shore| try_site(shore, None, &mut routes);
     // The straight pier survey can relocate to clear its approach. Try the
     // preferred shore first when we can survey an outside route from it.
     let preferred_shore = cut_allowed
@@ -365,88 +440,120 @@ fn fit_near_landfall<T>(
     None
 }
 
-fn fit_harbour<T>(
+fn fit_harbour(
     survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
     shore: Vec2,
     shoreline_allowed: &impl Fn(Vec2) -> bool,
     cut_allowed: Option<&impl Fn(Vec2) -> bool>,
-    build: &mut impl FnMut(HarbourPlan, Option<DredgedChannel>) -> Option<T>,
-) -> Option<T> {
+    inlet: Option<&inlets::Landing>,
+    routes: &mut usize,
+) -> Option<(HarbourPlan, Option<DredgedChannel>)> {
+    let axis = inlet.map_or(Vec2::NEG_Y, |site| site.axis);
+    let remaining_after_site = routes.saturating_sub(ROUTES_PER_SITE);
     let mut alternatives = Vec::new();
-    let mut straight_fit = false;
     for angle in [0_f32, 12., -12., 24., -24.] {
-        let (sin, cos) = angle.to_radians().sin_cos();
-        let axis = Vec2::new(sin, -cos);
-        let Some(landing) = survey.landing(shore, axis, shoreline_allowed) else {
+        let before_heading = *routes;
+        let heading = Vec2::from_angle(angle.to_radians()).rotate(axis);
+        let Some(landing) = survey.landing(shore, heading, shoreline_allowed) else {
             continue;
         };
         for berth_start in [6., 10., 14.] {
             // Two metres of deck beyond the 34 metre hull's stern at rest.
             let pier_length = berth_start + BERTH_LENGTH - 2.;
-            if survey.unobstructed_deck(shore, axis, pier_length) != Some(pier_length) {
+            if survey.unobstructed_deck(shore, heading, pier_length) != Some(pier_length) {
                 continue;
             }
             for side in [1., -1.] {
-                let frame = HarbourFrame::new(shore, axis, side);
-                let turn = pier_length + TURN_PAST_DECK;
-                let mouth = turn + MOUTH_PAST_TURN;
-                let layout = PierLayout {
+                let Some(basin) = fit_basin(
+                    survey,
                     shore,
-                    start: landing,
-                    end: shore + axis * pier_length,
-                    axis,
-                    deck_height: survey.sea_level + DECK_FREEBOARD,
-                    width: DECK_WIDTH,
-                    berth_side: side,
-                    berth: PierBerth {
-                        position: frame
-                            .point(0., berth_start + BERTH_LENGTH * 0.5)
-                            .extend(survey.sea_level),
-                        approach: frame.point(0., turn).extend(survey.sea_level),
-                        heading: -axis,
-                        min_depth: MIN_DEPTH,
-                        length: BERTH_LENGTH,
-                        width: BERTH_WIDTH,
-                    },
-                };
-                let Some(basin) =
-                    fit_basin(survey, layout, frame, mouth, berth_start, shoreline_allowed)
-                else {
+                    heading,
+                    landing,
+                    berth_start,
+                    side,
+                    shoreline_allowed,
+                ) else {
                     continue;
                 };
-                if let Some(natural_water) = find_natural_water(survey, frame, mouth) {
-                    let plan = HarbourPlan {
-                        exit: HarbourExit::Straight { natural_water },
-                        ..basin
-                    };
-                    if plan.wet_envelope(survey) {
-                        straight_fit = true;
-                        if let Some(result) = build(plan, None) {
-                            return Some(result);
-                        }
+                if let Some(site) = inlet {
+                    // Trace the actual mouth, not the survey's unshifted centreline.
+                    if let Some(channel) =
+                        fit_outside_channel(survey, &basin, cut_allowed?, Some(&site.trace), routes)
+                    {
+                        return Some((basin, Some(channel)));
                     }
-                }
-                if cut_allowed.is_some() && !straight_fit {
+                    if *routes == remaining_after_site {
+                        return None;
+                    }
+                } else if let Some(plan) = straight_plan(survey, basin) {
+                    return Some((plan, None));
+                } else if cut_allowed.is_some() && *routes > 0 {
                     alternatives.push(basin);
                 }
             }
+            // A different heading moves the mouth much more than another
+            // four metres of deck. Try both sides first at the shortest fit.
+            if *routes < before_heading {
+                break;
+            }
         }
     }
-    let cut_allowed = cut_allowed.filter(|_| !straight_fit)?;
-    alternatives.into_iter().find_map(|plan| {
-        fit_outside_channel(survey, &plan, cut_allowed)
-            .and_then(|channel| build(plan, Some(channel)))
-    })
+    let cut_allowed = cut_allowed?;
+    for basin in alternatives {
+        if *routes == remaining_after_site {
+            break;
+        }
+        if let Some(channel) = fit_outside_channel(survey, &basin, cut_allowed, None, routes) {
+            return Some((basin, Some(channel)));
+        }
+    }
+    None
+}
+
+fn straight_plan(
+    survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
+    basin: HarbourPlan,
+) -> Option<HarbourPlan> {
+    let natural_water = find_natural_water(survey, basin.frame, basin.mouth)?;
+    let plan = HarbourPlan {
+        exit: HarbourExit::Straight { natural_water },
+        ..basin
+    };
+    plan.wet_envelope(survey).then_some(plan)
 }
 
 fn fit_basin(
     survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
-    layout: PierLayout,
-    frame: HarbourFrame,
-    mouth: f32,
+    shore: Vec2,
+    axis: Vec2,
+    start: Vec3,
     berth_start: f32,
+    side: f32,
     shoreline_allowed: &impl Fn(Vec2) -> bool,
 ) -> Option<HarbourPlan> {
+    let frame = HarbourFrame::new(shore, axis, side);
+    let pier_length = berth_start + BERTH_LENGTH - 2.;
+    let turn = pier_length + TURN_PAST_DECK;
+    let mouth = turn + MOUTH_PAST_TURN;
+    let layout = PierLayout {
+        shore,
+        start,
+        end: shore + axis * pier_length,
+        axis,
+        deck_height: survey.sea_level + DECK_FREEBOARD,
+        width: DECK_WIDTH,
+        berth_side: side,
+        berth: PierBerth {
+            position: frame
+                .point(0., berth_start + BERTH_LENGTH * 0.5)
+                .extend(survey.sea_level),
+            approach: frame.point(0., turn).extend(survey.sea_level),
+            heading: -axis,
+            min_depth: MIN_DEPTH,
+            length: BERTH_LENGTH,
+            width: BERTH_WIDTH,
+        },
+    };
     let walls = [
         WallArm::fit(
             survey,
@@ -477,8 +584,10 @@ fn fit_outside_channel(
     survey: &Survey<'_, impl Fn(Vec2) -> Option<f32>>,
     plan: &HarbourPlan,
     cut_allowed: &impl Fn(Vec2) -> bool,
+    trace: Option<&[Vec2]>,
+    routes: &mut usize,
 ) -> Option<DredgedChannel> {
-    if !plan.wet_envelope(survey) || !basin_cut_allowed(survey, plan, cut_allowed) {
+    if *routes == 0 || !plan.wet_envelope(survey) || !basin_cut_allowed(survey, plan, cut_allowed) {
         return None;
     }
     let staged_bed = |point| {
@@ -486,14 +595,28 @@ fn fit_outside_channel(
             .height(point)
             .map(|height| plan.bed_height(point, height))
     };
-    plan_channel(
-        plan.frame.point(0., plan.channel_join()),
-        plan.layout.axis,
-        survey.sea_level,
-        survey.bounds,
-        &staged_bed,
-        cut_allowed,
-    )
+    let start = plan.frame.point(0., plan.channel_join());
+    *routes -= 1;
+    if let Some(trace) = trace {
+        plan_traced_channel(
+            start,
+            plan.layout.axis,
+            survey.sea_level,
+            survey.bounds,
+            &staged_bed,
+            cut_allowed,
+            trace,
+        )
+    } else {
+        plan_channel(
+            start,
+            plan.layout.axis,
+            survey.sea_level,
+            survey.bounds,
+            &staged_bed,
+            cut_allowed,
+        )
+    }
 }
 
 fn basin_cut_allowed(

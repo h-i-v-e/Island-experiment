@@ -23,6 +23,8 @@ struct Request {
     seed: u64,
     #[serde(default)]
     harbour: bool,
+    #[serde(default)]
+    sheltered_only: bool,
 }
 
 #[derive(Serialize)]
@@ -212,6 +214,7 @@ fn prepare_report(island: &mut Island, bytes: &[u8], whole_coast: bool) -> Resul
         || request.mouth.is_some_and(|point| !inside(point))
         || request.blockers.len() > 8192
         || (request.harbour && !whole_coast)
+        || (request.sheltered_only && !request.harbour)
     {
         return Err("invalid pier location, blocker count or harbour request".into());
     }
@@ -220,7 +223,9 @@ fn prepare_report(island: &mut Island, bytes: &[u8], whole_coast: bool) -> Resul
         .iter()
         .try_for_each(DecorationClearance::validate)?;
 
-    let pier = if request.harbour {
+    let pier = if request.sheltered_only {
+        island.prepare_sheltered_harbour(request.centre, &request.blockers)?
+    } else if request.harbour {
         island.prepare_coastal_harbour(request.centre, &request.blockers)?
     } else if whole_coast {
         island.prepare_coastal_fallback_pier(request.centre, &request.blockers)?

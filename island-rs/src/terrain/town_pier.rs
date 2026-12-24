@@ -6,7 +6,7 @@ use crate::{
     piers::{
         BreakwaterPlan, PierLayout, PierMeshes, PierWorks, build_pier_meshes, certify_berth,
         find_coastal_harbour_with_works, find_coastal_pier, find_coastal_work_pier,
-        survey_piers_with_works,
+        find_sheltered_harbour_with_works, survey_piers_with_works,
     },
 };
 
@@ -92,24 +92,32 @@ impl Island {
         centre: Vec2,
         blockers: &[DecorationClearance],
     ) -> Result<Option<CapitalPier>, String> {
-        let height = |point| self.pier_height(point);
+        self.prepare_harbour(centre, blockers, false)
+    }
+
+    /// Optional ports reserve the inlet before town grading. If there is no
+    /// sheltered site, leave the terrain unchanged for the town's pier survey.
+    pub(crate) fn prepare_sheltered_harbour(
+        &mut self,
+        centre: Vec2,
+        blockers: &[DecorationClearance],
+    ) -> Result<Option<CapitalPier>, String> {
+        self.prepare_harbour(centre, blockers, true)
+    }
+
+    fn prepare_harbour(
+        &mut self,
+        centre: Vec2,
+        blockers: &[DecorationClearance],
+        sheltered_only: bool,
+    ) -> Result<Option<CapitalPier>, String> {
         let mut candidates = Vec::new();
-        find_coastal_harbour_with_works(
-            centre.x,
-            0.,
-            COAST_BOUNDS,
-            &height,
-            &self.pier_landing_allowed(None, blockers),
-            &self.channel_cut_allowed(None, blockers),
-            |plan, channel| {
-                if candidates
-                    .iter()
-                    .any(|(earlier, _): &(crate::piers::HarbourPlan, _)| {
-                        earlier.layout.shore.distance_squared(plan.layout.shore) < 10. * 10.
-                    })
-                {
-                    return None;
-                }
+        {
+            let height = |point| self.pier_height(point);
+            let landing = self.pier_landing_allowed(None, blockers);
+            let cut = self.channel_cut_allowed(None, blockers);
+            let accept = |plan: crate::piers::HarbourPlan,
+                          channel: Option<crate::piers::DredgedChannel>| {
                 let dredged = |point| {
                     let bed = plan.bed_height(point, height(point)?);
                     Some(
@@ -124,8 +132,29 @@ impl Island {
                 }
                 candidates.push((plan, channel));
                 (candidates.len() == 3).then_some(())
-            },
-        );
+            };
+            if sheltered_only {
+                find_sheltered_harbour_with_works(
+                    centre.x,
+                    0.,
+                    COAST_BOUNDS,
+                    &height,
+                    &landing,
+                    &cut,
+                    accept,
+                );
+            } else {
+                find_coastal_harbour_with_works(
+                    centre.x,
+                    0.,
+                    COAST_BOUNDS,
+                    &height,
+                    &landing,
+                    &cut,
+                    accept,
+                );
+            }
+        }
         for (plan, channel) in candidates {
             let layout = plan.layout;
             let built = self.excavate_harbour_channel(plan, channel.as_ref(), |sample| {
@@ -390,3 +419,7 @@ mod tests {
         assert!(!has_paved_landing(terrain, landing + forward * 0.25));
     }
 }
+
+#[cfg(test)]
+#[path = "coastal_harbour_survey.rs"]
+mod coastal_harbour_survey;

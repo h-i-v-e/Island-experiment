@@ -2,19 +2,22 @@
 
 #[cfg(test)]
 mod tests;
+mod trace;
 
 use std::{cmp::Ordering, collections::BinaryHeap, collections::HashMap};
 
 use super::{MIN_DEPTH, inside, stations};
 use crate::Vec2;
+use trace::Guide;
 
 // The 34 × 12 m hull reaches 7.5 m across the tangent at 5° of yaw.
 // Allow 1 m of tracking error and 3 m for the sweep around a 53 m bend.
-const HALF_WIDTH: f32 = 13.;
+const STRAIGHT_HALF_WIDTH: f32 = 11.;
+const BEND_HALF_WIDTH: f32 = 13.;
 const BED_DEPTH: f32 = 6.5;
 // Keep the surveyed ribbon on the plateau after two-metre terrain refinement.
-const PLATEAU: f32 = HALF_WIDTH + 2.25;
-const CUT_RADIUS: f32 = PLATEAU + 5.;
+const PLATEAU_MARGIN: f32 = 2.25;
+const BANK_WIDTH: f32 = 5.;
 const SIDE_SETBACK: f32 = 34.;
 const OTHER_SETBACK: f32 = 24.;
 const OPEN_REACH: f32 = 64.;
@@ -51,7 +54,8 @@ impl DredgedChannel {
         self.bounds
     }
 
-    /// Approximate excavation in cubic metres for comparing candidate routes.
+    /// Approximate excavation in cubic metres for checking candidate routes.
+    #[cfg(test)]
     pub(crate) fn excavation_cost(&self) -> f32 {
         self.cost.excavation
     }
@@ -83,8 +87,8 @@ impl DredgedChannel {
     /// Verify the installed surface across the entire course, through the south edge.
     pub(crate) fn certify(&self, sample: &(impl Fn(Vec2) -> Option<f32> + ?Sized)) -> bool {
         let limit = self.sea_level - MIN_DEPTH;
-        self.route.iter().all(|leg| {
-            leg.ribbon(HALF_WIDTH, SURVEY_STEP, |point| {
+        self.route.iter().enumerate().all(|(index, leg)| {
+            leg.ribbon(Width::on_route(&self.route, index), SURVEY_STEP, |point| {
                 sample(point).is_some_and(|bed| bed.is_finite() && bed <= limit)
             })
         })
@@ -103,8 +107,64 @@ pub(crate) fn plan_channel(
     sample: &(impl Fn(Vec2) -> Option<f32> + ?Sized),
     cut_allowed: &(impl Fn(Vec2) -> bool + ?Sized),
 ) -> Option<DredgedChannel> {
+    let initial = initial_pose(start, outward, sea_level, bounds, MAX_BEARING)?;
+    let survey = ChannelSurvey {
+        sea_level,
+        bounds,
+        sample,
+        cut_allowed,
+    };
+    let direct =
+        direct_route(initial, bounds[0].y).and_then(|route| survey.finish(route, false).ok());
+    if let Some((plan, true)) = direct {
+        return Some(plan);
+    }
+
+    direct
+        .into_iter()
+        .map(|(plan, _)| plan)
+        .chain(search_alternatives(&survey, initial, false, None))
+        .min_by(|a, b| a.cost.cmp(b.cost))
+        .or_else(|| search_alternatives(&survey, initial, true, None))
+}
+
+/// Follow the sea survey out of a sheltered basin. The trace guides the
+/// search only. The navigable course still has to pass the full survey.
+pub(super) fn plan_traced_channel(
+    start: Vec2,
+    outward: Vec2,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    sample: &(impl Fn(Vec2) -> Option<f32> + ?Sized),
+    cut_allowed: &(impl Fn(Vec2) -> bool + ?Sized),
+    trace: &[Vec2],
+) -> Option<DredgedChannel> {
+    let initial = initial_pose(start, outward, sea_level, bounds, trace::MAX_BEARING)?;
+    let guide = Guide::new(trace)?;
+    let survey = ChannelSurvey {
+        sea_level,
+        bounds,
+        sample,
+        cut_allowed,
+    };
+    search_alternatives(&survey, initial, true, Some(guide))
+}
+
+fn initial_pose(
+    start: Vec2,
+    outward: Vec2,
+    sea_level: f32,
+    bounds: [Vec2; 2],
+    max_bearing: i8,
+) -> Option<Pose> {
     let [min, max] = bounds;
-    let bearing = outward.x.atan2(-outward.y);
+    // Survey axes constructed from sin/cos can round a few ulps away
+    // from their original grid angle. Don't turn that into a tiny bend.
+    let mut bearing = outward.x.atan2(-outward.y);
+    let grid = (bearing / BEARING_STEP).round() * BEARING_STEP;
+    if (bearing - grid).abs() < 1e-6 {
+        bearing = grid;
+    }
     if !sea_level.is_finite()
         || !min.is_finite()
         || !max.is_finite()
@@ -114,32 +174,14 @@ pub(crate) fn plan_channel(
         || !outward.is_finite()
         || outward.length_squared() < f32::EPSILON
         || !bearing.is_finite()
-        || bearing.abs() > f32::from(MAX_BEARING) * BEARING_STEP
+        || bearing.abs() > f32::from(max_bearing) * BEARING_STEP
     {
         return None;
     }
-    let survey = ChannelSurvey {
-        sea_level,
-        bounds,
-        sample,
-        cut_allowed,
-    };
-    let initial = Pose {
+    Some(Pose {
         point: start,
         bearing,
-    };
-
-    let direct = direct_route(initial, min.y).and_then(|route| survey.finish(route, false).ok());
-    if let Some((plan, true)) = direct {
-        return Some(plan);
-    }
-
-    direct
-        .into_iter()
-        .map(|(plan, _)| plan)
-        .chain(search_alternatives(&survey, initial, false))
-        .min_by(|a, b| a.cost.cmp(b.cost))
-        .or_else(|| search_alternatives(&survey, initial, true))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,10 +229,11 @@ impl Leg {
         self.start.bearing == 0. && self.end_bearing == 0.
     }
 
-    fn ribbon(self, half_width: f32, step: f32, mut visit: impl FnMut(Vec2) -> bool) -> bool {
+    fn ribbon(self, width: Width, step: f32, mut visit: impl FnMut(Vec2) -> bool) -> bool {
         stations(0., self.length, step).all(|distance| {
             let position = self.at(distance);
             let across = direction(position.bearing).perp();
+            let half_width = width.half_at(distance, self.length);
             stations(-half_width, half_width, step)
                 .all(|offset| visit(position.point + across * offset))
         })
@@ -199,18 +242,23 @@ impl Leg {
     fn bounds(self) -> [Vec2; 2] {
         let start = self.start.point;
         let finish = self.end().point;
-        // Southbound arcs are monotonic in y. A turn through zero bearing
-        // reaches its extreme easting inside the arc.
-        let extreme = if self.bend() == 0. {
-            start
-        } else {
-            self.at(self.length * (-self.start.bearing / self.bend()).clamp(0., 1.))
-                .point
-        };
-        [
-            start.min(finish).min(extreme),
-            start.max(finish).max(extreme),
-        ]
+        let mut min = start.min(finish);
+        let mut max = start.max(finish);
+        // A turn through south has an interior x extremum. Rounding a
+        // headland through due east or west can also have a y extremum.
+        let sideways = std::f32::consts::FRAC_PI_2;
+        for heading in [-sideways, 0., sideways] {
+            if heading > self.start.bearing.min(self.end_bearing)
+                && heading < self.start.bearing.max(self.end_bearing)
+            {
+                let extreme = self
+                    .at(self.length * (heading - self.start.bearing) / self.bend())
+                    .point;
+                min = min.min(extreme);
+                max = max.max(extreme);
+            }
+        }
+        [min, max]
     }
 
     fn distance_squared(self, point: Vec2) -> f32 {
@@ -239,6 +287,9 @@ impl Leg {
 }
 
 fn direction(bearing: f32) -> Vec2 {
+    if (bearing.abs() - std::f32::consts::FRAC_PI_2).abs() < f32::EPSILON {
+        return Vec2::X * bearing.signum();
+    }
     let (sin, cos) = bearing.sin_cos();
     Vec2::new(sin, -cos)
 }
@@ -267,23 +318,80 @@ fn direct_route(initial: Pose, edge: f32) -> Option<Vec<Leg>> {
     Some(route)
 }
 
+/// Transition on the straight adjoining an arc, keeping the entire arc
+/// wide. A single straight step between bends stays wide throughout.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Width {
+    Straight,
+    Wide,
+    Widen,
+    Narrow,
+}
+
+impl Width {
+    fn on_route(route: &[Leg], index: usize) -> Self {
+        let bends = |leg: &Leg| leg.bend() != 0.;
+        let before = route[..index].last().is_some_and(bends);
+        let after = route.get(index + 1).is_some_and(bends);
+        match (before, after) {
+            _ if bends(&route[index]) => Self::Wide,
+            (true, true) => Self::Wide,
+            (true, false) => Self::Narrow,
+            (false, true) => Self::Widen,
+            (false, false) => Self::Straight,
+        }
+    }
+
+    fn half_at(self, along: f32, length: f32) -> f32 {
+        let from_bend = match self {
+            Self::Straight => return STRAIGHT_HALF_WIDTH,
+            Self::Wide => return BEND_HALF_WIDTH,
+            Self::Widen => length - along,
+            Self::Narrow => along,
+        };
+        let t = (from_bend / STEP_LENGTH).clamp(0., 1.);
+        BEND_HALF_WIDTH - (BEND_HALF_WIDTH - STRAIGHT_HALF_WIDTH) * smooth(t)
+    }
+}
+
+fn smooth(t: f32) -> f32 {
+    t * t * (3. - 2. * t)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cut {
     leg: Leg,
+    width: Width,
     bounds: [Vec2; 2],
 }
 
 impl Cut {
-    fn new(leg: Leg) -> Self {
+    fn new(leg: Leg, width: Width) -> Self {
         let [min, max] = leg.bounds();
-        let bounds = [min - CUT_RADIUS, max + CUT_RADIUS];
-        Self { leg, bounds }
+        let half = if width == Width::Straight {
+            STRAIGHT_HALF_WIDTH
+        } else {
+            BEND_HALF_WIDTH
+        };
+        let radius = half + PLATEAU_MARGIN + BANK_WIDTH;
+        let bounds = [min - radius, max + radius];
+        Self { leg, width, bounds }
+    }
+
+    fn radius_at(self, point: Vec2) -> f32 {
+        // Only a straight can taper, so its tangent gives the station.
+        let along = match self.width {
+            Width::Widen | Width::Narrow => (point - self.leg.start.point)
+                .dot(direction(self.leg.start.bearing))
+                .clamp(0., self.leg.length),
+            _ => 0.,
+        };
+        self.width.half_at(along, self.leg.length) + PLATEAU_MARGIN + BANK_WIDTH
     }
 
     fn blend(self, point: Vec2) -> f32 {
         let distance = self.leg.distance_squared(point).sqrt();
-        let scale = ((CUT_RADIUS - distance) / (CUT_RADIUS - PLATEAU)).clamp(0., 1.);
-        scale * scale * (3. - 2. * scale)
+        smooth(((self.radius_at(point) - distance) / BANK_WIDTH).clamp(0., 1.))
     }
 }
 
@@ -330,11 +438,11 @@ where
         (height.is_finite() && height < self.sea_level).then_some(self.sea_level - height)
     }
 
-    fn survey_leg(&self, leg: Leg, dredge: bool, step: f32) -> Option<Cost> {
+    fn survey_leg(&self, leg: Leg, width: Width, dredge: bool, step: f32) -> Option<Cost> {
         let mut soundings = 0.;
         let mut deficit = 0.;
         let mut needs_cut = false;
-        if !leg.ribbon(HALF_WIDTH, step, |point| {
+        if !leg.ribbon(width, step, |point| {
             let Some(depth) = self.depth(point) else {
                 return false;
             };
@@ -352,9 +460,11 @@ where
         }
         let mean_deficit = deficit / soundings;
         let excavation = if needs_cut {
-            let cut = Cut::new(leg);
+            let cut = Cut::new(leg, width);
             self.check_cut(cut, step)?;
-            mean_deficit * (2. * PLATEAU) * leg.length
+            // A dredged taper spans one step. Its midpoint is its mean width.
+            let plateau = width.half_at(0.5 * leg.length, leg.length) + PLATEAU_MARGIN;
+            mean_deficit * (2. * plateau) * leg.length
         } else {
             0.
         };
@@ -375,7 +485,7 @@ where
         let clear = stations(first.y, last.y, step).all(|y| {
             stations(first.x, last.x, step).all(|x| {
                 let point = Vec2::new(x, y);
-                cut.leg.distance_squared(point) >= CUT_RADIUS * CUT_RADIUS
+                cut.leg.distance_squared(point) >= cut.radius_at(point).powi(2)
                     || ((self.cut_allowed)(point) && self.depth(point).is_some())
             })
         });
@@ -391,12 +501,13 @@ where
 
         for (index, &leg) in route.iter().enumerate() {
             let final_leg = index + 1 == route.len();
+            let width = Width::on_route(&route, index);
             let stage = self
-                .survey_leg(leg, dredge && !final_leg, SURVEY_STEP)
+                .survey_leg(leg, width, dredge && !final_leg, SURVEY_STEP)
                 .ok_or(leg)?;
             cost = cost.plus(stage);
             if stage.excavation > 0. {
-                let cut = Cut::new(leg);
+                let cut = Cut::new(leg, width);
                 bounds = Some(bounds.map_or(cut.bounds, |prior: [Vec2; 2]| {
                     [prior[0].min(cut.bounds[0]), prior[1].max(cut.bounds[1])]
                 }));
@@ -437,23 +548,21 @@ where
 
 fn waypoints(route: &[Leg], release_y: f32) -> Vec<Vec2> {
     let mut points = vec![route[0].start.point];
-    for &leg in route {
-        let end = leg.end().point;
-        let reached = end.y <= release_y;
-        let distance = if reached {
-            // Release is always on a straight southerly leg.
-            leg.start.point.y - release_y
-        } else {
-            leg.length
-        };
-        points.extend(
-            stations(0., distance, WAYPOINT_STEP)
-                .skip(1)
-                .map(|along| leg.at(along).point),
-        );
-        if reached {
-            break;
-        }
+    // Only the final southbound straight contains the release. Earlier
+    // legs can cross its latitude while wrapping around a headland.
+    let tail = route
+        .iter()
+        .rposition(|leg| !leg.straight_south())
+        .map_or(0, |index| index + 1);
+    let release = Leg {
+        length: route[tail].start.point.y - release_y,
+        ..route[tail]
+    };
+    for leg in route[..tail].iter().chain([&release]) {
+        // Divide each complete leg evenly. A tiny remainder after a fixed
+        // four-metre step would be rejected as a duplicate waypoint.
+        let count = (leg.length / WAYPOINT_STEP).ceil();
+        points.extend(stations(1., count, 1.).map(|i| leg.at(leg.length * (i / count)).point));
     }
     points
 }
@@ -539,14 +648,45 @@ fn search_alternatives(
     >,
     initial: Pose,
     dredge: bool,
+    mut guide: Option<Guide<'_>>,
 ) -> Option<DredgedChannel> {
     // Search on sparse soundings, then check every retained leg at metre
     // spacing. A missed obstruction blocks that transition on the next pass.
     let mut excluded = Vec::new();
-    let mut remaining = MAX_EXPANSIONS;
+    let (mut remaining, retries) = if guide.is_some() {
+        (trace::MAX_EXPANSIONS, trace::MAX_RETRIES)
+    } else {
+        (MAX_EXPANSIONS, MAX_RETRIES)
+    };
     let edge = survey.bounds[0].y;
-    for _ in 0..MAX_RETRIES {
-        let route = search(survey, initial, dredge, &excluded, &mut remaining)?;
+    for attempt in 0..retries {
+        // Reserve a final pass for inlets that need an immediate turn.
+        // Fine soundings can also reject a transition on an otherwise
+        // usable straight approach, so keep one retry with it enabled.
+        if attempt + 1 == retries
+            && let Some(g) = &mut guide
+        {
+            g.straight_start = false;
+        }
+        let straight = guide.as_ref().is_some_and(|g| g.straight_start);
+        let reserve = if straight { remaining / 2 } else { 0 };
+        remaining -= reserve;
+        let route = search(
+            survey,
+            initial,
+            dredge,
+            &excluded,
+            &mut remaining,
+            guide.as_ref(),
+        );
+        remaining += reserve;
+        let Some(route) = route else {
+            if straight && let Some(g) = &mut guide {
+                g.straight_start = false;
+                continue;
+            }
+            return None;
+        };
         match survey.finish(route, dredge) {
             Ok((plan, _)) => return Some(plan),
             Err(leg) => excluded.push(Transition::new(leg, initial, edge)),
@@ -565,6 +705,7 @@ fn search(
     dredge: bool,
     excluded: &[Transition],
     remaining: &mut usize,
+    guide: Option<&Guide<'_>>,
 ) -> Option<Vec<Leg>> {
     let edge = survey.bounds[0].y;
     let initial_cell = cell(initial, initial.point);
@@ -593,16 +734,35 @@ fn search(
         }
         *remaining = remaining.checked_sub(1)?;
 
-        for leg in next_legs(pose, here.bearing, edge).into_iter().flatten() {
+        for leg in next_legs(pose, here.bearing, edge, guide.is_some())
+            .into_iter()
+            .flatten()
+        {
+            // Leave the captain a full ship length after the stern clears
+            // the walls. The three 14 m steps give 42 m of sailing room.
+            if guide.is_some_and(|g| g.straight_start)
+                && pose.point.distance(initial.point) < 34.
+                && leg.bend().abs() > f32::EPSILON
+            {
+                continue;
+            }
             let end = leg.end();
-            if (end.point.x - initial.point.x).abs() > LATERAL_REACH
+            if (guide.is_none() && (end.point.x - initial.point.x).abs() > LATERAL_REACH)
                 || excluded.contains(&Transition::new(leg, initial, edge))
             {
                 continue;
             }
             let terminal = end.point.y <= edge + 0.001;
             let goal = cell(end, initial.point);
-            let Some(stage) = survey.survey_leg(leg, dredge && !terminal, SEARCH_STEP) else {
+            // The upcoming turn is unknown during sparse search. The final
+            // survey adds and verifies both tapers once the route is fixed.
+            let width = if leg.bend() == 0. {
+                Width::Straight
+            } else {
+                Width::Wide
+            };
+            let Some(stage) = survey.survey_leg(leg, width, dredge && !terminal, SEARCH_STEP)
+            else {
                 continue;
             };
             let cost = cost.plus(stage);
@@ -620,19 +780,28 @@ fn search(
                 parent: Some((index, leg)),
                 cost,
             });
-            pending.push(Pending {
-                index: next,
-                estimate: Cost {
+            let estimate = guide.map_or_else(
+                || Cost {
                     excavation: cost.excavation,
                     travel: cost.travel + (end.point.y - edge).max(0.),
                 },
+                |guide| guide.estimate(end, cost, terminal),
+            );
+            pending.push(Pending {
+                index: next,
+                estimate,
             });
         }
     }
     None
 }
 
-fn next_legs(pose: Pose, bearing: i8, edge: f32) -> [Option<Leg>; 4] {
+fn next_legs(pose: Pose, bearing: i8, edge: f32, guided: bool) -> [Option<Leg>; 5] {
+    let max_bearing = if guided {
+        trace::MAX_BEARING
+    } else {
+        MAX_BEARING
+    };
     let remaining = pose.point.y - edge;
     let terminal = (pose.bearing == 0.
         && (OPEN_REACH..=OPEN_REACH + 2. * STEP_LENGTH).contains(&remaining))
@@ -648,12 +817,22 @@ fn next_legs(pose: Pose, bearing: i8, edge: f32) -> [Option<Leg>; 4] {
             end_bearing,
             length: STEP_LENGTH,
         };
-        (next.abs() <= MAX_BEARING
+        (next.abs() <= max_bearing
             && leg.bend().abs() <= BEARING_STEP + 1e-6
             && leg.end().point.y - edge >= OPEN_REACH)
             .then_some(leg)
     });
-    [terminal, steps[0], steps[1], steps[2]]
+    // An oblique berth axis need not coincide with the 15° heading grid.
+    let along_axis = Leg {
+        start: pose,
+        end_bearing: pose.bearing,
+        length: STEP_LENGTH,
+    };
+    let straight = (guided
+        && (pose.bearing - f32::from(bearing) * BEARING_STEP).abs() > f32::EPSILON
+        && along_axis.end().point.y - edge >= OPEN_REACH)
+        .then_some(along_axis);
+    [terminal, straight, steps[0], steps[1], steps[2]]
 }
 
 fn trace_route(nodes: &[Node], mut index: usize) -> Vec<Leg> {

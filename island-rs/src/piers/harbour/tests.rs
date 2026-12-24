@@ -180,6 +180,127 @@ fn works_survey_keeps_the_existing_straight_harbour() {
 }
 
 #[test]
+fn sheltered_survey_leaves_a_flat_beach_for_the_open_coast_fallback() {
+    let found = find_sheltered_harbour_with_works(
+        0.,
+        SEA,
+        BOUNDS,
+        &coast,
+        &|_| true,
+        &|_| true,
+        |plan, _| Some(plan),
+    );
+    assert!(found.is_none());
+}
+
+#[test]
+fn production_search_offers_each_landing_once_and_stops_when_accepted() {
+    let mut shores = Vec::new();
+    let found = find_coastal_harbour_with_works(
+        0.,
+        SEA,
+        BOUNDS,
+        &coast,
+        &|_| true,
+        &|_| true,
+        |plan, _| {
+            let shore = plan.layout.shore;
+            assert!(shores.iter().all(|&p| shore.distance(p) >= LANDING_SPACING));
+            shores.push(shore);
+            (shores.len() == 3).then_some(shore)
+        },
+    );
+    assert_eq!(shores.len(), 3);
+    assert_eq!(found, shores.last().copied());
+}
+
+#[test]
+fn starting_harbour_prefers_a_recess_and_traces_from_the_offset_mouth() {
+    let bounds = [Vec2::new(-420., -360.), Vec2::new(420., 440.)];
+    let recess = |point: Vec2| {
+        // Two headlands extend 310 m south from the back of a 250 m wide bay.
+        let bank = (point.x.abs() - 125.).min(point.y);
+        coast(Vec2::new(point.x, (point.y - 310.).max(bank)))
+    };
+    let (plan, channel) = find_coastal_harbour_with_works(
+        300.,
+        SEA,
+        bounds,
+        &recess,
+        &|_| true,
+        &|_| true,
+        |plan, route| Some((plan, route)),
+    )
+    .expect("the bay has a landward beach and a clear exit");
+    let channel = channel.expect("sheltered sites need a surveyed course even in deep water");
+    assert!(plan.layout.shore.y > 250., "{:?}", plan.layout.shore);
+    assert!(plan.layout.shore.x.abs() < 125.);
+    let join = plan.frame.point(0., plan.channel_join());
+    assert!(channel.release_waypoints()[0].distance(join) < 0.01);
+    let staged = |point| Some(channel.bed_height(point, plan.bed_height(point, recess(point)?)));
+    assert!(plan.certify(&staged));
+    assert!(channel.certify(&staged));
+}
+
+#[test]
+fn a_diagonal_bank_uses_the_inlet_axis_for_the_berth_and_channel_join() {
+    let bounds = [Vec2::new(-400., -550.), Vec2::new(650., 450.)];
+    let axis = Vec2::new(1., -1.).normalize();
+    let slope = |p: Vec2| coast(Vec2::new(0., -p.dot(axis)));
+    let survey = Survey {
+        sea_level: SEA,
+        bounds,
+        sample: &slope,
+    };
+    let site = inlets::Landing {
+        shore: Vec2::ZERO,
+        axis,
+        trace: vec![axis * 140., axis * 300., Vec2::new(220., bounds[0].y)],
+    };
+    let (plan, channel) = fit_harbour(
+        &survey,
+        site.shore,
+        &|_| true,
+        Some(&|_| true),
+        Some(&site),
+        &mut 1,
+    )
+    .expect("the diagonal bank can be reached head-on");
+    assert!(plan.layout.axis.dot(axis) > 0.9999);
+    assert!(plan.layout.berth.heading.dot(-axis) > 0.9999);
+    let join = channel.unwrap().release_waypoints()[0];
+    assert!(join.distance(plan.frame.point(0., plan.channel_join())) < 0.01);
+}
+
+#[test]
+fn an_unusable_trace_cannot_spend_all_the_channel_attempts_at_one_site() {
+    let survey = Survey {
+        sea_level: SEA,
+        bounds: BOUNDS,
+        sample: &coast,
+    };
+    let shore = survey.shore(0., BOUNDS[0].y, BOUNDS[1].y).unwrap();
+    let inlet = inlets::Landing {
+        shore,
+        axis: Vec2::NEG_Y,
+        trace: Vec::new(),
+    };
+    let mut routes = INLET_ROUTES;
+    assert!(
+        fit_harbour(
+            &survey,
+            shore,
+            &|_| true,
+            Some(&|_| true),
+            Some(&inlet),
+            &mut routes
+        )
+        .is_none()
+    );
+    assert_eq!(routes, INLET_ROUTES - ROUTES_PER_SITE);
+}
+
+#[test]
 fn obstructed_exit_bends_around_shelf_from_the_preferred_harbour() {
     let bounds = [Vec2::new(-185., -350.), Vec2::new(185., 65.)];
     let shelf = |point: Vec2| {
@@ -244,7 +365,7 @@ fn outside_dredging_connects_the_basin_through_a_submerged_sill() {
         sample: &sill,
     };
     assert!(find_natural_water(&survey, plan.frame, plan.mouth).is_none());
-    let route = fit_outside_channel(&survey, &plan, &|_| true)
+    let route = fit_outside_channel(&survey, &plan, &|_| true, None, &mut 1)
         .expect("the submerged sill can be dredged before the open-water reach");
     assert!(route.excavation_bounds().is_some());
     let basin_bed = |point| Some(plan.bed_height(point, sill(point)?));
@@ -293,7 +414,18 @@ fn channel_basin_preserves_dry_ground_and_honours_cut_exclusions() {
     };
     assert!(plan.wet_envelope(&survey));
     let cut_allowed = |point: Vec2| point.distance(turning_area) > 2.;
-    assert!(fit_outside_channel(&survey, &plan, &cut_allowed).is_none());
+    let trace = [
+        plan.frame.point(0., plan.channel_join()),
+        Vec2::new(0., BOUNDS[0].y),
+    ];
+    for guide in [None, Some(trace.as_slice())] {
+        let mut routes = 1;
+        assert!(fit_outside_channel(&survey, &plan, &cut_allowed, guide, &mut routes).is_none());
+        assert_eq!(
+            routes, 1,
+            "protected basins must fail before searching a route"
+        );
+    }
 }
 
 #[test]

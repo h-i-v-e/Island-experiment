@@ -4,6 +4,8 @@
     clippy::cast_sign_loss
 )]
 
+mod headlands;
+
 use std::thread;
 
 use crate::{ISLAND_WORLD_METRES, Terrain, Vec2};
@@ -14,7 +16,7 @@ pub(crate) const LAND_DISTANCE_RANGE_METRES: f32 = 128.0;
 
 /// Interleaved linear RGBA8 data. R contains the land/shallow-water wave mask,
 /// G contains distance from land normalized over 128 metres, B contains wave
-/// suppression from riverbeds, submerged river-carve coverage and sheltered harbours,
+/// suppression from rivers, headlands and harbour walls,
 /// and A contains the exterior breakwater guide over the same distance range.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeaMask {
@@ -87,6 +89,7 @@ pub(crate) fn bake_sea_mask(
         thread_count,
         &mut rgba,
     );
+    headlands::apply(&mut rgba, width as usize, height as usize);
     Some(SeaMask {
         width,
         height,
@@ -253,6 +256,48 @@ mod tests {
                 expected,
                 "distance {metres} m"
             );
+        }
+    }
+
+    #[test]
+    fn broad_coastal_headlands_shelter_the_inner_bay_without_a_wall() {
+        // Match the nominal 2 km coastal strip: 720 m of recession between headlands.
+        let mut mesh = Mesh::default();
+        for i in 0..=32 {
+            let x = i as f32 / 32.;
+            let shore = 0.26 + 0.18 * (1. - (x * std::f32::consts::TAU).cos());
+            for y in [0., 1.] {
+                mesh.vertices.push(Vec3::new(x, y, (y - shore) * 0.15));
+            }
+            if i > 0 {
+                let j = i * 2;
+                mesh.triangles.extend([j - 2, j, j - 1, j - 1, j, j + 1]);
+            }
+        }
+        mesh.calculate_normals();
+        let terrain = Terrain::new(mesh);
+        let distance = vec![1.; terrain.vertex_count()];
+        let river = vec![0.; terrain.vertex_count()];
+        for side in [16, 64, 256] {
+            let mask = bake_sea_mask(
+                &terrain,
+                &distance,
+                &river,
+                &|_| WaveShelter::OPEN,
+                side,
+                side,
+            )
+            .unwrap();
+            let blue = |v: f32| {
+                mask.rgba()[(4 * ((v * side as f32) as u32 * side + side / 2) + 2) as usize]
+            };
+            let samples = [0.56, 0.45, 0.35, 0.20].map(blue);
+            assert!((64..=160).contains(&samples[0]), "{samples:?}");
+            assert!(
+                samples[0] > samples[1] && samples[1] >= samples[2],
+                "{samples:?}"
+            );
+            assert_eq!(samples[3], 0);
         }
     }
 
