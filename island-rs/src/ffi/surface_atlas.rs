@@ -269,7 +269,7 @@ mod tests {
             },
         )
         .unwrap();
-        let floor = -crate::sea_mask::SEA_MASK_DEPTH_METRES / crate::ISLAND_WORLD_METRES;
+        let floor = crate::terrain::TERRAIN_RENDER_FLOOR;
         assert!(
             island
                 .terrain()
@@ -433,8 +433,13 @@ mod tests {
                 assert!(owner.mesh.uv.iter().all(|uv| uv.is_finite()
                     && uv.min_element() >= 0.0
                     && uv.max_element() <= 1.0));
-                assert!(owner.mesh.vertices.iter().all(|point| point.z
-                    >= -crate::sea_mask::SEA_MASK_DEPTH_METRES / crate::ISLAND_WORLD_METRES));
+                assert!(
+                    owner
+                        .mesh
+                        .vertices
+                        .iter()
+                        .all(|point| point.z >= crate::terrain::TERRAIN_RENDER_FLOOR)
+                );
             }
             let normal_before_release = *first.normalRgb;
             super::super::ReleaseMotu(handle);

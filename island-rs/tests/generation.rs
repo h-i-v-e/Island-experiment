@@ -663,26 +663,28 @@ fn lods_reduce_mesh_density() {
 }
 
 #[test]
-fn exported_terrain_is_clipped_ten_metres_below_sea_level() {
+fn exported_terrain_reaches_the_twenty_metre_anchor_limit() {
     let island = Island::generate(19, small_options()).unwrap();
-    let floor = -10.0 / motu::ISLAND_WORLD_METRES;
+    let floor = -20.0 / motu::ISLAND_WORLD_METRES;
     let source = island.lod(0).unwrap();
     let support = island.mesh_in(0, BoundingBox::default()).unwrap();
-    let render = island.render_mesh_in(0, BoundingBox::default(), 0).unwrap();
+    let renders = (0..3).map(|lod| {
+        island
+            .render_mesh_in(lod, BoundingBox::default(), 0)
+            .unwrap()
+    });
+    let horizon = island.horizon_mesh();
     let tiles = island
         .render_mesh_grid(0, BoundingBox::default(), 2, 0)
         .unwrap();
 
     assert!(source.vertices.iter().any(|vertex| vertex.z < floor));
-    for mesh in std::iter::once(&support)
-        .chain(std::iter::once(&render))
-        .chain(&tiles)
-    {
+    for mesh in [support, horizon].into_iter().chain(renders).chain(tiles) {
         assert!(mesh.vertices.iter().all(|vertex| vertex.z >= floor));
         assert!(
             mesh.vertices
                 .iter()
-                .any(|vertex| vertex.z < -5.0 / motu::ISLAND_WORLD_METRES)
+                .any(|vertex| vertex.z.to_bits() == floor.to_bits())
         );
         let mut used = vec![false; mesh.vertices.len()];
         for &vertex in &mesh.triangles {

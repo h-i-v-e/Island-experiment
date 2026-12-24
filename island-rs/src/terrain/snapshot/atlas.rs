@@ -19,8 +19,8 @@ use crate::terrain::{
 };
 
 pub(super) const MAGIC: [u8; 8] = *b"MOTUATL\0";
-// Bump for any change in unwrapping, baking, UV conventions or map encoding.
-pub(super) const VERSION: u16 = 1;
+// Version 2 unwraps the seabed down to the 20 m anchor limit.
+pub(super) const VERSION: u16 = 2;
 const MAX_MESH_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 impl Island {

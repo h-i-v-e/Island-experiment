@@ -2716,6 +2716,7 @@ mod tests {
 
     #[test]
     fn render_floor_crossings_match_on_every_domain_edge_with_opposite_vertex_ids() {
+        let floor = crate::terrain::TERRAIN_RENDER_FLOOR;
         let mut expected = None;
         for axis in [0, 1] {
             for boundary in [0.0, 1.0] {
@@ -2728,8 +2729,8 @@ mod tests {
                         }
                     };
                     let mut vertices = vec![
-                        point(0.111_111_11, 0.014_782_693 - 0.005),
-                        point(0.222_222_22, -0.003_573_773_7 - 0.005),
+                        point(0.111_111_11, floor + 0.014_782_693),
+                        point(0.222_222_22, floor - 0.003_573_773_7),
                         Vec3::new(0.5, 0.5, 0.02),
                     ];
                     let mut uv = vec![Vec2::new(2.0, 3.0), Vec2::new(7.0, 11.0), Vec2::ZERO];
@@ -2752,13 +2753,13 @@ mod tests {
                             vec![0, 2, 1]
                         },
                     }
-                    .clipped_above(-0.005);
+                    .clipped_above(floor);
                     let vertex = mesh
                         .vertices
                         .iter()
                         .position(|point| {
                             point[axis].to_bits() == boundary.to_bits()
-                                && point.z.to_bits() == (-0.005_f32).to_bits()
+                                && point.z.to_bits() == floor.to_bits()
                         })
                         .unwrap();
                     let sample = (

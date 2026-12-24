@@ -247,10 +247,12 @@ the two surface classes remain independently blendable. Sampling after slicing
 keeps the attributes paired with reordered and newly inserted boundary
 vertices.
 All terrain and support exports are also clipped against a horizontal plane
-ten metres below sea level. Faces crossing the plane receive shared
-interpolated boundary vertices, while deeper faces and now-unused vertices are
-discarded. The authoritative full terrain remains available for height maps,
-sea-depth masks, river processing, and deterministic saves.
+twenty metres below sea level, matching the Explorer's anchor reach. The
+near-shore wave mask keeps its independent ten-metre range. Faces crossing
+the plane receive shared interpolated boundary vertices, while deeper faces
+and now-unused vertices are discarded. The authoritative full terrain remains
+available for height maps, sea-depth masks, river processing, and deterministic
+saves.
 
 `CreateTerrainColliderHeightMap` samples the authoritative final LOD 0 surface
 on one global lattice for Unity collision. It accepts 33, 65, or 129 samples
@@ -418,7 +420,7 @@ safe Rust mesh/decoration APIs.
 ### Island horizon LOD3
 
 `Island::horizon_mesh()` simplifies the complete LOD2 mesh to approximately a
-quarter of its triangles and applies the existing ten-metre render-floor cutoff.
+quarter of its triangles and applies the same twenty-metre seabed cutoff.
 `CreateIslandLod3Mesh` exports the result as one position-only mesh; release it
 with `ReleaseMesh`. Generation and snapshot layouts retain LOD0-2 unchanged;
 Unity prepares LOD3 once per installation on its background preparation worker.
