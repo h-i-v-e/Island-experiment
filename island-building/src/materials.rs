@@ -88,7 +88,7 @@ pub(crate) fn generate(
     })
     .map(|(slot, colour, path)| material(r, base, slot, colour, path))
     .collect::<Result<_, _>>()?;
-    if r.palladian.is_some() && r.storeys > 1 {
+    if r.chimney.is_some() || (r.palladian.is_some() && r.storeys > 1) {
         materials.push(marble::texture(r.atlas_size, r.seed));
     }
     if r.roof.covering == RoofCovering::Thatch {
@@ -419,6 +419,9 @@ pub(crate) fn prototype_hash(
     portable.materials.ceiling_recipe = None;
     let mut hash = Sha256::new();
     hash.update(b"island-building:geometry65:material22:bake25");
+    if recipe.chimney.is_some() {
+        hash.update(b":marble-fireplaces1");
+    }
     if recipe.roof.has_timber_edges() {
         hash.update(b":white-fascia1:joined-eaves1");
     }

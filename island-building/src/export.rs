@@ -268,7 +268,7 @@ fn write_grub_filter(
         "height_profile": "Building-floor-relative: influence = 1 / (1 + exp2(height / height_falloff)); strength = clamp(2 * influence * combined_noise, 0, 1). Neutral noise (0.5) gives 50% at the building floor; terrain height is never used.",
         "noise_layers": "Contrast broad and fine 3D noise separately, then mix using fine_mix. patch_size and fine_patch_size are building-local metres.",
         "normal_rule": "Dot the final normal-mapped world normal with transformed building up; smoothstep(0.35,0.85,upness) favours upward faces.",
-        "protected_materials": ["floor", "ceiling", "interior", "timber", "trim", "door", "chimney", "stone_slab", "firebox", "glass", "hardware", "window_proxy", "atlas"],
+        "protected_materials": ["floor", "ceiling", "interior", "timber", "trim", "door", "chimney", "stone_slab", "marble", "firebox", "glass", "hardware", "window_proxy", "atlas"],
         "base_maps": "Unfiltered. Apply grub-filter.wgsl before PBR lighting only to allowed groups; preserve the original alpha and normal.",
         "shader": "grub-filter.wgsl"
     });

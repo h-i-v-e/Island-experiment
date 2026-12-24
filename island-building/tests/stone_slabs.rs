@@ -60,9 +60,29 @@ fn hearth_is_one_solid_stone_piece_and_stair_caps_have_their_own_groups_at_every
         .find(|p| p.material == MaterialSlot::StoneSlab)
         .unwrap()
         .mesh;
-    assert_eq!(hearth.triangle_count(), 12);
-    assert_eq!(hearth.positions.len(), 24);
-    assert!(hearth.positions.iter().all(|p| bounds.contains(*p)));
+    assert_eq!(
+        hearth.triangle_count(),
+        14,
+        "one solid hearth and one flat fireback"
+    );
+    let in_slab = |i: u32| bounds.contains(hearth.positions[i as usize]);
+    let faces = || hearth.indices.chunks_exact(3);
+    assert_eq!(
+        faces()
+            .filter(|tri| tri.iter().copied().all(in_slab))
+            .count(),
+        12
+    );
+    let back = faces().filter(|tri| tri.iter().any(|&i| !in_slab(i)));
+    let chimney = recipe.chimney.as_ref().unwrap();
+    let rear = recipe.wall_thickness + chimney.depth - chimney.firebox_depth + 0.001;
+    let normal = chimney.facade.normal();
+    let point = chimney.facade.point(&recipe, chimney.offset, 0., rear);
+    assert!(back.flatten().all(|&i| {
+        let p = hearth.positions[i as usize];
+        ((p[0] - point[0]) * normal[0] + (p[1] - point[1]) * normal[1]).abs() < 0.0001
+            && p[2] > bounds.max[2]
+    }));
     assert!(prototype.colliders.contains(&bounds));
     for lod in &prototype.lods {
         assert!(

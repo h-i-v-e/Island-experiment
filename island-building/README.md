@@ -515,9 +515,9 @@ Window inspection follows the selected floor. Walkthrough can climb and descend
 the stairs. CLI captures accept `--view stairs`, `--view stair-door` and `--storey 0..5` with the Interior
 or Window view. Exported `layout.json` includes floor heights and staircase/landing
 metadata, while `support-collision.json` supplies floor and internal stair support
-separately from hideable entrance stairs. Each occupied floor has a fireplace,
-stone hearth and wall-material surround using the shared chimney dimensions and
-materials. They align beneath one roof stack and cap. Stair placement reserves the
+separately from hideable entrance stairs. With a chimney enabled, each occupied
+floor has its own hearth, iron grate and marble surround. The fireplaces align
+beneath one roof stack and cap. Stair placement reserves the
 chimney wall and a clear route in front of its hearths for the rooms; an enclosure
 cannot reuse that wall. Explicit stair positions must satisfy the same clearance.
 Fireplace inspection follows **Inspect storey**, including CLI `--storey` captures.
@@ -546,7 +546,7 @@ concealed. Ceiling end seams sit over the exposed ceiling joists. End seams
 are filtered across texture pixels so the narrow joints survive preview sampling.
 The standalone recipe uses 2.4 m boards. **Regular half-board stagger** in
 Material Studio controls this pattern and requires an even number of boards
-across the tile. Interior walls and fireplace surrounds retain their plaster finish.
+across the tile. Interior walls and chimney breasts share the same plaster finish.
 These interior materials appear at LOD0.
 
 Foundations, entrance-stair bodies, treads and landings share one continuous
@@ -567,14 +567,14 @@ whose slope stays within 30° in any direction.
 Steps and landings retain their **solid stone slab geometry** on upward faces:
 45 mm thick with a small 15 mm nosing and exposed-side overhang. The tread heights
 remain unchanged, and caps fit against the threshold/plinth. **Materials → Hearth
-slab material** assigns a Material Studio JSON to the fireplace hearth;
-clearing that reference restores its joint-free dressed-stone surface from
+slab material** assigns a Material Studio JSON to the hearth and fireback.
+Clearing that reference restores the joint-free dressed-stone surface from
 [`stone-slab.json`](../island-rs/texture-recipes/stone-slab.json). The fireplace's
 bottom hearth is one solid piece in the same material, continuous into the firebox.
 Foundation and entrance-stair surfaces share the continuous rough-stone finish,
 including their upward faces. The fireplace hearth retains its separate dressed
-stone material and stays clean. Chimneys and fireplace breasts retain their
-existing material settings.
+stone material and stays clean. The chimney breast uses the interior wall
+finish and the exterior stack retains its own masonry material.
 
 Treads and landing caps are real slabs at LOD0/1 and a thin stone ramp/landing
 proxy at LOD2. Their overhang collision and support hide with the stairs. The hearth
@@ -653,13 +653,16 @@ previous simplified window frame and opaque pane; LOD2 keeps its baked exterior.
 
 The **Chimney** tab enables one wall-attached fireplace and roof-penetrating
 chimney, with editable facade, offset, firebox, hearth and stack dimensions.
-New presets include one; existing recipes without a chimney keep their previous
-shape. LOD0 includes a recessed firebox, soot-darkened lining, stone breast,
-hearth, straight-sided breast to the ceiling and hollow flue.
-A projecting mantel and raised surround share the adjacent interior walls' material
-and colour. The flue narrows inside the breast, out of sight. The hearth blocks
-walking. LOD1 keeps a
-simplified exterior chimney, and LOD2 uses an atlas-textured stack. Roof and
+New fireplaces and the bundled recipes use the Palladian 55 cm deep firebox
+and a 25 cm hearth projection. Saved layouts keep their authored dimensions.
+Buildings without a chimney stay unchanged.
+
+At LOD0 the firebox has a stone back, dark side linings and an iron grate.
+A stepped marble mantel wraps around the plaster breast to the wall. Its
+projection reduces to clear nearby casings and shallow hearths. A moulding
+runs above the hearth stone to the bases of the marble jambs. The flue narrows
+inside the breast. The hearth remains a walking obstacle at every distance.
+LOD1 keeps a simplified exterior chimney and LOD2 uses an atlas-textured stack. Roof and
 ceiling openings follow the flue. Fire and smoke are not generated.
 
 The **Roof** tab offers **Metal**, **Slate** and **Thatch** coverings independently
@@ -698,13 +701,14 @@ The reusable [`slate-roof.json`](../island-rs/texture-recipes/slate-roof.json) a
 editable in Material Studio. Their `roof_colour` parameter recolours pigment
 without changing relief. Texture U follows the slope and V follows the ridge.
 
-The chimney and fireplace share an assignable material. With no JSON reference,
-they use the embedded [`rough-stone.json`](../island-rs/texture-recipes/rough-stone.json)
+The masonry stack has its own material. With no JSON reference, it uses the
+embedded [`rough-stone.json`](../island-rs/texture-recipes/rough-stone.json)
 recipe: continuous noise-based stone with normal-map relief over a 2 × 2 m tile.
 The chimney palette swatch recolours the stone; a custom material recipe supplies
 its own colours. Choose any shared masonry or brick recipe with **Choose JSON…**;
 **Clear** restores the built-in rough stone. The soot lining keeps its separate
-dark material. **Inspection → Fireplace** frames the interior opening.
+dark material. **Inspection → Fireplace** shows the mantel from an angle when
+there is room, with a closer view for narrow spaces.
 
 New/Open/Revert protect unsaved changes. Save writes a sibling temporary, fsyncs
 it, checks the source bytes and atomically replaces the recipe. An external edit

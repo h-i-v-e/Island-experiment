@@ -463,17 +463,18 @@ fn clear(recipe: &BuildingRecipe, layout: &StaircaseLayout) -> Option<Vec<BoxCol
         return None;
     }
     if let Some(chimney) = &recipe.chimney {
+        let shelf = crate::ChimneyRecipe::MANTEL_OVERHANG.min(chimney.hearth_depth);
         let a = chimney.facade.point(
             recipe,
-            chimney.offset - chimney.width * 0.5 - 0.1,
+            chimney.offset - chimney.width * 0.5 - shelf,
             0.,
             recipe.wall_thickness,
         );
         let b = chimney.facade.point(
             recipe,
-            chimney.offset + chimney.width * 0.5 + 0.1,
+            chimney.offset + chimney.width * 0.5 + shelf,
             recipe.wall_height,
-            recipe.wall_thickness + chimney.depth + 0.05,
+            recipe.wall_thickness + chimney.depth + shelf,
         );
         let breast = BoxCollider {
             min: std::array::from_fn(|i| a[i].min(b[i])),

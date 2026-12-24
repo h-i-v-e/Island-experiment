@@ -598,6 +598,7 @@ fn extensions_can_share_a_fireplace_wall_and_put_the_door_near_a_corner() {
         for slot in [
             MaterialSlot::Chimney,
             MaterialSlot::StoneSlab,
+            MaterialSlot::Marble,
             MaterialSlot::Firebox,
         ] {
             assert_eq!(

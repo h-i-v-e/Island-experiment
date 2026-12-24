@@ -417,9 +417,14 @@ fn ceiling_meets_wall_plate_tops_and_keeps_plaster_fireplace_and_collision_close
     let origin = chimney
         .facade
         .point(&recipe, chimney.offset, ceiling - 0.02, front + 0.3);
-    let masonry = mesh_ray(mesh(MaterialSlot::Chimney), origin, chimney.facade.normal()).unwrap();
+    let plaster = mesh_ray(
+        mesh(MaterialSlot::Interior),
+        origin,
+        chimney.facade.normal(),
+    )
+    .unwrap();
     assert!(
-        (masonry - 0.3).abs() < 0.00001,
+        (plaster - 0.3).abs() < 0.00001,
         "straight breast reaches the raised ceiling"
     );
 }
@@ -1379,7 +1384,16 @@ fn legacy_recipes_omit_chimneys_and_keep_the_original_atlas_grid() {
             .lods
             .iter()
             .flat_map(|lod| &lod.parts)
-            .all(|part| !matches!(part.material, MaterialSlot::Chimney | MaterialSlot::Firebox))
+            .all(|part| !matches!(
+                part.material,
+                MaterialSlot::Chimney | MaterialSlot::Firebox | MaterialSlot::Marble
+            ))
+    );
+    assert!(
+        prototype
+            .materials
+            .iter()
+            .all(|m| m.slot != MaterialSlot::Marble)
     );
     assert!(
         prototype.lods[2].parts[0]
@@ -1415,13 +1429,18 @@ fn chimney_presets_have_real_fireboxes_and_no_fireplace_geometry_in_lower_lods()
         let render = prototype.lods[0]
             .parts
             .iter()
-            .filter(|part| matches!(part.material, MaterialSlot::Chimney | MaterialSlot::Firebox))
+            .filter(|part| {
+                matches!(
+                    part.material,
+                    MaterialSlot::StoneSlab | MaterialSlot::Firebox
+                )
+            })
             .filter_map(|part| mesh_ray(&part.mesh, origin, direction))
             .min_by(f32::total_cmp)
             .unwrap();
         assert!(
             (render - (0.4 + chimney.firebox_depth)).abs() < 0.01,
-            "front aperture reaches the soot-lined back of the firebox"
+            "front aperture reaches the dressed stone fireback"
         );
         let collision = prototype
             .colliders
@@ -1574,7 +1593,7 @@ fn fireplace_validation_rejects_opening_route_and_dimension_conflicts() {
             .contains("opening")
     );
     let mut shallow = BuildingRecipe::hut();
-    shallow.chimney.as_mut().unwrap().firebox_depth = 0.6;
+    shallow.chimney.as_mut().unwrap().firebox_depth = 0.65;
     assert!(
         validate(&shallow)
             .unwrap_err()
@@ -1610,7 +1629,7 @@ fn mesh_ray(mesh: &BuildingMesh, origin: [f32; 3], direction: [f32; 3]) -> Optio
 }
 
 #[test]
-fn straight_fireplace_and_room_wall_surround_keep_the_aperture_and_flue_clear() {
+fn plaster_breast_and_marble_surround_keep_the_aperture_and_flue_clear() {
     for facade in Facade::ALL {
         let mut recipe = preview(BuildingRecipe::hut());
         recipe
@@ -1625,19 +1644,19 @@ fn straight_fireplace_and_room_wall_surround_keep_the_aperture_and_flue_clear() 
         let prototype = generate(&recipe).unwrap();
         let chimney = recipe.chimney.as_ref().unwrap();
         let front = recipe.wall_thickness + chimney.depth;
-        let stone = &prototype.lods[0]
+        let plaster = &prototype.lods[0]
             .parts
             .iter()
-            .find(|part| part.material == MaterialSlot::Chimney)
+            .find(|part| part.material == MaterialSlot::Interior)
             .unwrap()
             .mesh;
         for along in [-chimney.width * 0.42, chimney.width * 0.42] {
             for height in [1.6, recipe.wall_height - 0.15] {
                 let origin = facade.point(&recipe, along, height, front + 0.5);
-                let hit = mesh_ray(stone, origin, facade.normal()).unwrap();
+                let hit = mesh_ray(plaster, origin, facade.normal()).unwrap();
                 assert!(
                     (hit - 0.5).abs() < 0.005,
-                    "stone breast stays full-width to the ceiling"
+                    "plaster breast stays full-width to the ceiling"
                 );
                 let collision = prototype
                     .colliders
@@ -1651,10 +1670,10 @@ fn straight_fireplace_and_room_wall_surround_keep_the_aperture_and_flue_clear() 
                 );
             }
         }
-        let room_wall = &prototype.lods[0]
+        let marble = &prototype.lods[0]
             .parts
             .iter()
-            .find(|part| part.material == MaterialSlot::Interior)
+            .find(|part| part.material == MaterialSlot::Marble)
             .unwrap()
             .mesh;
         let opening_top = chimney.hearth_height + chimney.firebox_height;
@@ -1666,13 +1685,15 @@ fn straight_fireplace_and_room_wall_surround_keep_the_aperture_and_flue_clear() 
             ),
             (chimney.firebox_width * 0.5 + 0.09, opening_top * 0.5, 0.045),
             (0., opening_top + 0.07, 0.045),
-            (chimney.width * 0.5 + 0.05, opening_top + 0.19, 0.12),
+            (0., opening_top + 0.09, 0.085),
+            (0., opening_top + 0.12, 0.135),
+            (chimney.width * 0.5 + 0.15, opening_top + 0.19, 0.20),
         ] {
             let origin = facade.point(&recipe, along, height, front + 0.5);
-            let hit = mesh_ray(room_wall, origin, facade.normal()).unwrap();
+            let hit = mesh_ray(marble, origin, facade.normal()).unwrap();
             assert!(
                 (hit - (0.5 - projection)).abs() < 0.005,
-                "both surround legs, header and mantel share the actual room-wall material slot"
+                "marble jambs, header and all three mantel courses project from the plaster"
             );
         }
         let origin = facade.point(&recipe, 0., opening_top * 0.5, front + 0.4);

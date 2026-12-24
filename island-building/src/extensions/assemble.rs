@@ -383,7 +383,7 @@ fn mesh(
 }
 
 fn fireplace_surface(slot: MaterialSlot, vertices: &[Vertex]) -> bool {
-    matches!(slot, MaterialSlot::Chimney | MaterialSlot::Firebox | MaterialSlot::StoneSlab)
+    matches!(slot, MaterialSlot::Chimney | MaterialSlot::Firebox | MaterialSlot::StoneSlab | MaterialSlot::Marble)
         // A chimney reserves the bottom two rows of the distant atlas.
         || (slot == MaterialSlot::Atlas && vertices.iter().all(|v| v.uv[1] >= 0.5))
 }

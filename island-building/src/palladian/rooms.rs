@@ -219,7 +219,7 @@ impl RoomPlan {
         if let Some(line) = split {
             // Leave the whole breast clear of plaster, including the open firebox.
             let mid = span[0].midpoint(span[1]);
-            let width = (span[1] - span[0] - 2. * SharedChimney::MANTEL_OVERHANG).min(1.8);
+            let width = (span[1] - span[0] - 2. * crate::ChimneyRecipe::MANTEL_OVERHANG).min(1.8);
             self.walls
                 .push(Wall::solid(along, line, [span[0], mid - width * 0.5]));
             self.walls

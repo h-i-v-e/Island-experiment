@@ -1,5 +1,7 @@
 //! Single and back-to-back fireplaces, open soot-lined hoods, flues and roof penetrations.
+mod fittings;
 mod shared;
+pub(crate) use fittings::{SKIRTING_CAP, SKIRTING_HEIGHT};
 pub use shared::SharedChimney;
 
 use super::Builder;
@@ -47,13 +49,6 @@ impl Frame<'_> {
     }
     fn paired(&self) -> bool {
         self.shared.is_some_and(|s| s.double_sided)
-    }
-    fn breast_material(&self) -> MaterialSlot {
-        if self.shared.is_some() {
-            MaterialSlot::Interior
-        } else {
-            MaterialSlot::Chimney
-        }
     }
     fn firebox_back(&self) -> f32 {
         self.front() - self.chimney.firebox_depth
@@ -373,14 +368,14 @@ fn fireplace_body(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollide
     colliders.push(hearth);
     f.solid(
         b,
-        f.breast_material(),
+        MaterialSlot::Interior,
         colliders,
         [-half, f.back(), c.hearth_height],
         [-opening, f.front(), top],
     );
     f.solid(
         b,
-        f.breast_material(),
+        MaterialSlot::Interior,
         colliders,
         [opening, f.back(), c.hearth_height],
         [half, f.front(), top],
@@ -407,14 +402,9 @@ fn firebox_lining(b: &mut Builder, f: &Frame<'_>) {
     let left = -opening + 0.001;
     let right = opening - 0.001;
     let rear = f.firebox_back() + 0.001;
-    let fireback = if f.shared.is_some() {
-        MaterialSlot::StoneSlab
-    } else {
-        MaterialSlot::Firebox
-    };
     f.face(
         b,
-        fireback,
+        MaterialSlot::StoneSlab,
         [
             [right, rear, z0],
             [left, rear, z0],
@@ -451,7 +441,7 @@ fn fireplace_face(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollide
     let right = opening - 0.001;
     f.solid(
         b,
-        f.breast_material(),
+        MaterialSlot::Interior,
         colliders,
         [-opening, f.front() - LINTEL_DEPTH, f.opening_top()],
         [opening, f.front(), top],
@@ -477,10 +467,8 @@ fn fireplace_face(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollide
             [left, f.front() - LINTEL_DEPTH, f.opening_top() - 0.001],
         ],
     );
-    surround(b, f, colliders);
-    if f.shared.is_some() {
-        shared::grate(b, f, colliders);
-    }
+    fittings::surround(b, f, colliders);
+    fittings::grate(b, f, colliders);
 }
 fn breast(b: &mut Builder, f: &Frame<'_>) {
     let c = f.chimney;
@@ -516,7 +504,7 @@ fn breast(b: &mut Builder, f: &Frame<'_>) {
         let next = (edge + 1) % 4;
         f.face(
             b,
-            f.breast_material(),
+            MaterialSlot::Interior,
             [outer0[edge], outer0[next], outer1[next], outer1[edge]],
         );
         f.face(
@@ -531,47 +519,6 @@ fn breast(b: &mut Builder, f: &Frame<'_>) {
         );
     }
 }
-/// Raised jambs, header and projecting shelf on one side of a fireplace.
-fn surround(b: &mut Builder, f: &Frame<'_>, colliders: &mut Vec<BoxCollider>) {
-    let c = f.chimney;
-    let opening = c.firebox_width * 0.5;
-    let material = if f.shared.is_some() {
-        MaterialSlot::Marble
-    } else {
-        MaterialSlot::Interior
-    };
-    let border = ((c.width - c.firebox_width) * 0.5).min(0.18);
-    let back = f.front() - 0.005;
-    let front = f.front() + 0.045;
-    let header = f.opening_top() + 0.14;
-    for (min, max) in [
-        (
-            [-opening - border, back, c.hearth_height],
-            [-opening, front, f.opening_top()],
-        ),
-        (
-            [opening, back, c.hearth_height],
-            [opening + border, front, f.opening_top()],
-        ),
-        (
-            [-opening - border, back, f.opening_top()],
-            [opening + border, front, header],
-        ),
-    ] {
-        f.cube(b, material, min, max);
-        colliders.push(f.bounds(min, max));
-    }
-    if f.shared.is_some() {
-        shared::mantel(b, f, colliders, header);
-    } else {
-        let half = c.width * 0.5 + 0.1;
-        let min = [-half, back, header];
-        let max = [half, f.front() + c.hearth_depth.min(0.12), header + 0.1];
-        f.cube(b, material, min, max);
-        colliders.push(f.bounds(min, max));
-    }
-}
-
 fn rectangle(min: [f32; 2], max: [f32; 2], z: f32) -> [[f32; 3]; 4] {
     [
         [min[0], min[1], z],

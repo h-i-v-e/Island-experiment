@@ -478,20 +478,35 @@ impl CameraControls {
         else {
             return false;
         };
-        let position = [1.6, 1.3, 1.0, 0.75, 0.45, 0.33]
+        // Try both sides of the mantel first. Keep the closer straight-on
+        // views for narrow rooms or a partition beside the hearth.
+        let at = |distance, shift| {
+            chimney.facade.point(
+                recipe,
+                chimney.offset + shift,
+                floor + 0.025,
+                recipe.wall_thickness + chimney.depth + chimney.hearth_depth + distance,
+            )
+        };
+        let angled = [1.4, -1.4].map(|shift| at(1.9, shift));
+        let position = angled
             .into_iter()
-            .find_map(|distance| {
-                [0.0, 0.45, -0.45]
+            .find(|&feet| {
+                if !inspection_position_clear(prototype, feet) {
+                    return false;
+                }
+                let eye = [feet[0], feet[1], feet[2] + 1.65];
+                let ray = std::array::from_fn(|i| target[i] - eye[i]);
+                prototype
+                    .colliders
+                    .iter()
+                    .all(|shape| shape.ray_hit(eye, ray, 1.).is_none())
+            })
+            .or_else(|| {
+                [1.6, 1.3, 1.0, 0.75, 0.45, 0.33]
                     .into_iter()
-                    .map(|shift| {
-                        chimney.facade.point(
-                            recipe,
-                            chimney.offset + shift,
-                            recipe.floor_height(self.storey) + 0.025,
-                            recipe.wall_thickness + chimney.depth + chimney.hearth_depth + distance,
-                        )
-                    })
-                    .find(|point| inspection_position_clear(prototype, *point))
+                    .flat_map(|distance| [0., 0.45, -0.45].map(|shift| at(distance, shift)))
+                    .find(|&feet| inspection_position_clear(prototype, feet))
             });
         let Some(position) = position else {
             return false;
@@ -751,10 +766,10 @@ mod tests {
 
     #[test]
     fn fireplace_view_is_inside_clear_of_hearth_and_aims_at_the_firebox() {
-        for mut recipe in [
-            BuildingRecipe::hut(),
-            BuildingRecipe::cottage(),
-            BuildingRecipe::workshop(),
+        for (mut recipe, check_angle) in [
+            (BuildingRecipe::hut(), true),
+            (BuildingRecipe::cottage(), false),
+            (BuildingRecipe::workshop(), false),
         ] {
             recipe.atlas_size = 128;
             let prototype = generate(&recipe).unwrap();
@@ -765,6 +780,12 @@ mod tests {
                 &prototype,
                 bevy_to_native(controls.feet)
             ));
+            if check_angle {
+                assert!(
+                    controls.feet.x.abs() > 1.,
+                    "show a side return of the mantel"
+                );
+            }
             let target =
                 native_to_bevy(crate::geometry::chimney::fireplace_centre(&recipe).unwrap());
             assert!(controls.target.abs_diff_eq(target, 1e-5));

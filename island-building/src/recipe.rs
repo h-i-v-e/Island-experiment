@@ -384,22 +384,27 @@ pub struct ChimneyRecipe {
     /// Clearance above the highest roof point under the complete stack footprint.
     pub height_above_roof: f32,
 }
+impl ChimneyRecipe {
+    pub(crate) const MANTEL_OVERHANG: f32 = 0.20;
+    pub(crate) const STANDARD: Self = Self {
+        facade: Facade::North,
+        offset: 0.,
+        width: 1.6,
+        depth: 0.73,
+        firebox_width: 1.0,
+        firebox_height: 0.96,
+        firebox_depth: 0.55,
+        hearth_depth: 0.25,
+        hearth_height: 0.12,
+        stack_width: 0.65,
+        stack_depth: 0.5,
+        height_above_roof: 0.8,
+    };
+}
+
 impl Default for ChimneyRecipe {
     fn default() -> Self {
-        Self {
-            facade: Facade::North,
-            offset: 0.,
-            width: 1.6,
-            depth: 0.6,
-            firebox_width: 1.0,
-            firebox_height: 0.85,
-            firebox_depth: 0.42,
-            hearth_depth: 0.3,
-            hearth_height: 0.12,
-            stack_width: 0.65,
-            stack_depth: 0.5,
-            height_above_roof: 0.8,
-        }
+        Self::STANDARD
     }
 }
 

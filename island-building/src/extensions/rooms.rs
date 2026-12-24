@@ -201,7 +201,9 @@ fn fireplace_clear(recipe: &BuildingRecipe, facade: Facade, offset: f32, width: 
         // Leave both the projecting mantel and the doorway casing intact.
         chimney.facade != facade
             || (offset - chimney.offset).abs()
-                >= (chimney.width + width) * 0.5 + 0.1 + CASING_MARGIN
+                >= (chimney.width + width) * 0.5
+                    + crate::ChimneyRecipe::MANTEL_OVERHANG
+                    + CASING_MARGIN
     })
 }
 

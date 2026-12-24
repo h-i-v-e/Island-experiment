@@ -3,28 +3,17 @@ use super::{DOOR_WIDTH, HEADER_HEIGHT, HEADER_WIDTH, JAMB_WIDTH, RoomPlan, door_
 use crate::{
     BuildingRecipe, Facade, MaterialSlot, PartitionAxis,
     collision::BoxCollider,
-    geometry::{self, Builder, chimney::SharedChimney},
+    geometry::{
+        self, Builder,
+        chimney::{SKIRTING_CAP, SKIRTING_HEIGHT},
+    },
     openings::clear_spans,
 };
 
 // [projection into the room, height relative to the floor or ceiling], in metres.
 // Only the foot stops at the stone. The field above it and the rolled cap
 // continue at the same height around the breast to the marble jambs.
-const HEARTH_LINE: [f32; 2] = [0.026, SharedChimney::HEARTH_HEIGHT];
-const SKIRTING_HEIGHT: f32 = 0.193;
-const SKIRTING_FOOT: &[[f32; 2]] = &[[0.032, 0.], [0.032, 0.035], [0.026, 0.041], HEARTH_LINE];
-const SKIRTING_CAP: &[[f32; 2]] = &[
-    HEARTH_LINE,
-    [0.026, 0.147],
-    [0.032, 0.153],
-    [0.032, 0.162],
-    [0.026, 0.167],
-    [0.020, 0.170],
-    [0.016, 0.176],
-    [0.015, 0.188],
-    [0.011, SKIRTING_HEIGHT],
-    [0., SKIRTING_HEIGHT],
-];
+const SKIRTING_FOOT: &[[f32; 2]] = &[[0.032, 0.], [0.032, 0.035], [0.026, 0.041], SKIRTING_CAP[0]];
 
 // A quarter-round hollow between two narrow plaster fillets.
 const SCOTIA: &[[f32; 2]] = &[

@@ -14,9 +14,11 @@ pub(super) fn show(
 ) {
     ui.heading("Chimney & fireplace");
     ui.label(
-        egui::RichText::new("One masonry stack with an unlit fireplace on each floor.")
-            .small()
-            .color(DIM),
+        egui::RichText::new(
+            "Each floor has a marble mantel, stone hearth and iron grate beneath one shared stack.",
+        )
+        .small()
+        .color(DIM),
     );
     let mut enabled = draft.chimney.is_some();
     if ui
@@ -51,7 +53,7 @@ pub(super) fn show(
             chimney.height_above_roof = top - roof_top;
         }
         ui.label(format!("{:.3} m above roof", chimney.height_above_roof));
-        ui.label(egui::RichText::new("The exterior stack remains at every LOD. The firebox and hearth appear at LOD0; their collision remains resident.").small().color(DIM));
+        ui.label(egui::RichText::new("The exterior stack remains at every LOD. The fireplace appears at LOD0 and keeps its collision at every distance.").small().color(DIM));
     }
     ui.separator();
     ui.horizontal(|ui| {
@@ -66,7 +68,7 @@ pub(super) fn show(
         dialogs::MaterialTarget::Chimney,
     );
     ui.label(
-        egui::RichText::new("Clear the selected JSON to restore Rough continuous stone.")
+        egui::RichText::new("The breast uses the room wall finish. Clear the chimney material to restore rough stone on the stack.")
             .small()
             .color(DIM),
     );
