@@ -1,7 +1,7 @@
 [workspace]
 members = ["planet-rs", "planet-bevy"]
 default-members = ["planet-bevy"]
-exclude = ["island-rs", "island-bevy", "island-tree", "island-material-studio", "island-building", "island-sailor"]
+exclude = ["island-rs", "island-bevy", "island-tree", "island-material-studio", "island-building", "island-sailor", "island-flag"]
 resolver = "3"
 
 [profile.dev]

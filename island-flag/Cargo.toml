@@ -1,0 +1,47 @@
+[workspace]
+
+[package]
+name = "island-flag"
+version = "0.1.0"
+edition = "2024"
+description = "Seeded fantasy heraldry and SVG flags for ships"
+license = "UNLICENSED"
+default-run = "flag"
+
+[lib]
+name = "motu_flag"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+thiserror = "2"
+resvg = { version = "0.51", default-features = false }
+usvg = { version = "0.51", default-features = false, features = ["writer"] }
+roxmltree = "0.21"
+svgtypes = "0.16"
+png = "0.18"
+clap = { version = "4.6", features = ["derive"], optional = true }
+tiny_http = { version = "0.12", optional = true }
+getrandom = { version = "0.4", optional = true }
+
+[features]
+default = ["cli"]
+cli = ["dep:clap"]
+studio = ["cli", "dep:tiny_http", "dep:getrandom"]
+
+[[bin]]
+name = "flag"
+path = "src/bin/flag.rs"
+required-features = ["cli"]
+
+[[bin]]
+name = "flag-studio"
+path = "src/bin/flag-studio.rs"
+required-features = ["studio"]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+all = "warn"

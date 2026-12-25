@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="900" height="600" viewBox="0 0 450 300">
+  <title>Starfall</title>
+  <desc>An example of a complete 3 to 2 flag supplied as a drawing, with the hoist at left.</desc>
+  <defs>
+    <path id="spark" d="M0-25L5-6L20 0L5 6L0 25L-5 6L-20 0L-5-6Z"/>
+  </defs>
+  <rect width="450" height="300" fill="#42223F"/>
+  <path d="M263 43A111 111 0 1 0 314 228A99 99 0 0 1 263 43Z" fill="#FFF2CD"/>
+  <g fill="#F5C35C">
+    <use xlink:href="#spark" transform="translate(270 139) scale(2.1)"/>
+    <use xlink:href="#spark" transform="translate(322 87) scale(.76)"/>
+    <use xlink:href="#spark" transform="translate(341 161) scale(.51)"/>
+    <use xlink:href="#spark" transform="translate(244 76) scale(.35)"/>
+  </g>
+</svg>

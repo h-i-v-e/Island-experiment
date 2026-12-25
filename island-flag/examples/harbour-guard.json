@@ -1,0 +1,52 @@
+{
+  "schema": 1,
+  "name": "Harbour Guard",
+  "width": 3,
+  "height": 2,
+  "palette": {
+    "sea": "#0D515A",
+    "linen": "#FFF3D2",
+    "night": "#11273F",
+    "gold": "#F2BB4F"
+  },
+  "layers": [
+    {
+      "id": "horizon",
+      "shape": { "kind": "bands", "direction": "horizontal", "weights": [2, 1, 4, 1, 2] },
+      "paints": ["sea", "linen", "night", "linen", "sea"]
+    },
+    {
+      "id": "rim",
+      "shape": { "kind": "disc" },
+      "paints": ["gold"],
+      "w": 0.52, "h": 0.78
+    },
+    {
+      "id": "port",
+      "w": 0.49, "h": 0.735,
+      "shape": {
+        "kind": "group",
+        "clip": "circle",
+        "layers": [
+          { "id": "sky", "shape": { "kind": "field" }, "paints": ["night"] },
+          {
+            "id": "watchtower",
+            "shape": { "kind": "motif", "motif": "tower", "parts": { "pennant": "flying" } },
+            "paints": ["linen", "gold", "linen", "sea"],
+            "w": 0.76, "h": 0.76, "y": 0.47
+          }
+        ]
+      }
+    },
+    {
+      "id": "hoist-star", "x": 0.13, "w": 0.13, "h": 0.195,
+      "shape": { "kind": "motif", "motif": "star", "parts": { "points": "8" } },
+      "paints": ["gold"]
+    },
+    {
+      "id": "fly-star", "x": 0.87, "w": 0.13, "h": 0.195,
+      "shape": { "kind": "motif", "motif": "star", "parts": { "points": "8" } },
+      "paints": ["gold"]
+    }
+  ]
+}

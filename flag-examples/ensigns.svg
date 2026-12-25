@@ -1,0 +1,173 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="1536" height="950" viewBox="0 0 1536 950">
+  <title>European ensigns and three fictional variations</title>
+  <desc>Each lower flag borrows the construction directly above it. The six named designs in defs use a 540 by 300 field with the hoist on the left. The plate labels are outside the flag artwork.</desc>
+  <defs>
+    <!-- Field geometry. A solid ground under adjoining shapes prevents hairline seams. -->
+    <rect id="field" width="540" height="300"/>
+    <path id="cross" d="M246 0H294V126H540V174H294V300H246V174H0V126H246Z"/>
+    <path id="cross-border" d="M237 0H303V117H540V183H303V300H237V183H0V117H237Z"/>
+    <path id="merchant-bands" d="M0 50H540V100H0ZM0 200H540V250H0Z"/>
+    <rect id="third" width="180" height="300"/>
+    <clipPath id="fork"><path d="M0 0H540L435 150L540 300H0Z"/></clipPath>
+    <clipPath id="canton"><rect width="246" height="126"/></clipPath>
+    <!-- Bound the diagonal bands explicitly so exporting by ID preserves the cloth bounds. -->
+    <path id="saltire" d="M0 0H24.129L246 113.641V126H221.871L0 12.359Z
+      M221.871 0H246V12.359L24.129 126H0V113.641Z"/>
+    <path id="canton-cross" d="M123 0V126M0 63H246" fill="none"/>
+    <g id="early-union" clip-path="url(#canton)">
+      <rect width="246" height="126" fill="#1c3255"/>
+      <use xlink:href="#saltire" fill="#fffaf0"/>
+      <use xlink:href="#canton-cross" stroke="#fffaf0" stroke-width="38"/>
+      <use xlink:href="#canton-cross" stroke="#b12331" stroke-width="23"/>
+    </g>
+
+    <!-- Heraldry. The left wing, head and leg each have their own reflection axis at x=0. -->
+    <g id="wing">
+      <path d="M-9 1C-30-8-23-34-49-40C-71-45-89-54-95-69
+        C-99-53-92-42-74-32C-90-36-100-44-106-54
+        Q-106-30-78-20Q-96-22-109-34Q-106-12-78-8
+        Q-98-6-108-14Q-101 4-76 4Q-95 11-104 6
+        Q-92 23-71 15Q-82 26-95 26Q-78 37-62 25
+        Q-69 37-81 41Q-63 47-51 32Q-54 44-63 51
+        Q-44 51-35 26L-25 10L-17 20Z"/>
+      <path d="M-21 7Q-36-6-41-22C-46-36-63-29-80-43
+        C-66-22-51-34-44-16Q-37 2-21 7ZM-44-9L-75-24Q-58-9-44-9Z
+        M-45-3L-76-12Q-57 0-45-3ZM-46 3L-74 1Q-58 8-46 3Z
+        M-44 9L-69 13Q-54 17-44 9ZM-41 14L-60 24Q-47 23-41 14Z
+        M-36 17L-49 34Q-38 29-36 17Z" fill="currentColor"/>
+    </g>
+    <g id="eagle-head">
+      <path d="M-1 1Q-5-18-21-34Q-29-43-19-48L-27-49L-18-53
+        Q-32-64-47-55L-45-63Q-33-68-32-72Q-22-76-12-70
+        L-1-74L-8-64L-2-65L-10-55L-5-55L-11-47Q-12-37 8-26L17-5Z"/>
+      <path d="M-34-69Q-53-72-52-54Q-48-63-34-61L-29-65Z" fill="#d69424"/>
+      <path d="M-30-57Q-41-49-54-55Q-48-46-30-53Z" fill="#b12331"/>
+      <path d="M-32-69L-18-67Q-29-61-32-69Z" fill="#fff4d8"/>
+      <circle cx="-27" cy="-67" r="1.6"/>
+    </g>
+    <g id="talon">
+      <path d="M-9 12Q-28 11-31 28L-40 36L-32 36L-39 45L-24 41L-21 47L-8 29Z"/>
+      <path d="M-27 37L-41 56L-55 53Q-62 53-60 62Q-57 56-53 58L-46 60
+        L-56 63Q-61 65-56 71Q-56 67-51 67L-41 64L-44 72Q-44 77-38 77
+        L-37 68Q-35 58-29 68Q-24 57-34 57L-20 40Z" fill="#d69424"/>
+    </g>
+    <g id="plumage">
+      <use xlink:href="#wing"/>
+      <use xlink:href="#wing" transform="scale(-1 1)"/>
+      <use xlink:href="#talon"/>
+      <use xlink:href="#talon" transform="scale(-1 1)"/>
+      <path d="M-13-14Q-29-3-17 27Q-4 46-19 60Q-29 66-28 53Q-40 69-24 74
+        L-34 79Q-19 84-10 67L-16 87L-6 82L0 96L6 82L16 87L10 67
+        Q19 84 34 79L24 74Q40 69 28 53Q29 66 19 60Q4 46 17 27Q29-3 13-14Z"/>
+    </g>
+    <g id="two-heads">
+      <use xlink:href="#eagle-head"/>
+      <use xlink:href="#eagle-head" transform="scale(-1 1)"/>
+    </g>
+    <g id="crown" fill="#e5ad39" stroke="#69431b" stroke-width="1.25" stroke-linejoin="round">
+      <path d="M-21 0L-27-23L-15-14L-12-26L-4-14L0-29L5-14L12-26L15-14L27-23L21 0Z"/>
+      <path d="M-22-7H22L21 0H-21Z"/>
+      <path d="M-4-12L0-18L4-12L0-8Z" fill="#aa1d2d" stroke="none"/>
+      <circle cx="-26" cy="-23" r="2.6"/><circle cx="26" cy="-23" r="2.6"/>
+      <circle cy="-29" r="2.6"/>
+    </g>
+    <g id="anchor">
+      <circle cy="-40" r="10" fill="none" stroke="currentColor" stroke-width="6"/>
+      <path d="M-5-31H5L6-23H28V-15H6L7 32Q27 30 36 10L24 11L46-10L50 21
+        L42 15Q37 38 8 44L0 53L-8 44Q-37 38-42 15L-50 21L-46-10L-24 11
+        L-36 10Q-27 30-7 32L-6-15H-28V-23H-6Z" fill="currentColor"/>
+    </g>
+    <path id="shield" d="M-24-15H24V6Q24 28 0 39Q-24 28-24 6Z"
+          fill="#b12331" stroke="#edb844" stroke-width="3.5"/>
+    <g id="eagle" fill="#182539">
+      <use xlink:href="#plumage"/>
+      <use xlink:href="#two-heads"/>
+      <use xlink:href="#crown" transform="translate(0 -76) scale(.78)"/>
+      <use xlink:href="#shield"/>
+      <use xlink:href="#anchor" color="#fff3d3" transform="translate(0 9) scale(.34)"/>
+    </g>
+
+    <!-- Each named group is a complete design, independent of the typography below. -->
+    <g id="white-ensign">
+      <use xlink:href="#field" fill="#fffaf0"/>
+      <use xlink:href="#cross" fill="#b12331"/>
+      <use xlink:href="#early-union"/>
+    </g>
+    <g id="merchant-ensign">
+      <use xlink:href="#field" fill="#f7c344"/>
+      <use xlink:href="#merchant-bands" fill="#b3222a"/>
+    </g>
+    <g id="tricolour">
+      <use xlink:href="#field" fill="#fffaf0"/>
+      <use xlink:href="#third" fill="#203f79"/>
+      <use xlink:href="#third" x="360" fill="#be2937"/>
+    </g>
+    <g id="sea-eagle">
+      <use xlink:href="#field" fill="#123450"/>
+      <use xlink:href="#cross-border" fill="#f1bf58"/>
+      <use xlink:href="#cross" fill="#ae2333"/>
+      <g transform="translate(270 150)">
+        <circle r="122" fill="#f1bf58"/>
+        <circle r="116" fill="#123450"/>
+        <circle r="110" fill="#fff3d3"/>
+        <use xlink:href="#eagle" color="#fff3d3" transform="scale(.84)"/>
+      </g>
+    </g>
+    <g id="sound-company">
+      <use xlink:href="#field" fill="#fff6dc"/>
+      <use xlink:href="#merchant-bands" fill="#11605b"/>
+      <rect width="208" height="200" fill="#123450"/>
+      <use xlink:href="#crown" transform="translate(104 54) scale(1.05)"/>
+      <use xlink:href="#anchor" color="#f6c559" transform="translate(104 120) scale(1.11)"/>
+    </g>
+    <g id="red-straits" clip-path="url(#fork)">
+      <use xlink:href="#field" fill="#f4ca68"/>
+      <use xlink:href="#third" fill="#962635"/>
+      <use xlink:href="#third" x="360" fill="#962635"/>
+      <use xlink:href="#eagle" color="#f4ca68" transform="translate(270 150) scale(.75)"/>
+    </g>
+  </defs>
+
+  <rect width="1536" height="950" fill="#f6f3ea"/>
+  <g font-family="Georgia, serif" fill="#142e42">
+    <text x="72" y="94" font-size="58">Ensigns of the eighteenth century</text>
+    <g font-family="Avenir Next, sans-serif" font-weight="600" font-size="16" letter-spacing="3">
+      <text x="1464" y="90" text-anchor="end" fill="#86592b">SHIP FLAGS  /  PLATE I</text>
+      <path d="M72 121H1464M72 897H1464" stroke="#9f8e6a" stroke-width="1.5"/>
+      <text x="72" y="162" fill="#86592b">PERIOD PATTERNS</text>
+      <text x="72" y="547" fill="#86592b">FICTIONAL VARIATIONS</text>
+      <text x="1464" y="162" text-anchor="end" letter-spacing="1">FITTED TO THE EXPLORER’S 9 × 5 CLOTH</text>
+    </g>
+    <use xlink:href="#white-ensign" transform="translate(72 185) scale(.8)"/>
+    <use xlink:href="#merchant-ensign" transform="translate(552 185) scale(.8)"/>
+    <use xlink:href="#tricolour" transform="translate(1032 185) scale(.8)"/>
+    <use xlink:href="#sea-eagle" transform="translate(72 570) scale(.8)"/>
+    <use xlink:href="#sound-company" transform="translate(552 570) scale(.8)"/>
+    <use xlink:href="#red-straits" transform="translate(1032 570) scale(.8)"/>
+    <g fill="none" stroke="#1a3445" stroke-opacity=".23">
+      <rect x="72" y="185" width="432" height="240"/>
+      <rect x="552" y="185" width="432" height="240"/>
+      <rect x="1032" y="185" width="432" height="240"/>
+      <rect x="72" y="570" width="432" height="240"/>
+      <rect x="552" y="570" width="432" height="240"/>
+    </g>
+    <g font-size="27">
+      <text x="72" y="462">Great Britain · White Ensign</text>
+      <text x="552" y="462">Spain · Merchant ensign</text>
+      <text x="1032" y="462">France · Tricolour</text>
+      <text x="72" y="847">Sea Eagle</text>
+      <text x="552" y="847">The Sound Company</text>
+      <text x="1032" y="847">Red Straits</text>
+    </g>
+    <g font-family="Avenir Next, sans-serif" font-size="19" fill="#39505a">
+      <text x="72" y="492">Pre-1801 Union canton and a broad cross</text>
+      <text x="552" y="492">1785 · Five bands weighted 1, 1, 2, 1, 1</text>
+      <text x="1032" y="492">1794 · Blue at the hoist, red at the fly</text>
+      <text x="72" y="877">Same cross, gold edging and a crowned eagle</text>
+      <text x="552" y="877">Same bands, new colours and an anchor canton</text>
+      <text x="1032" y="877">Same thirds, a forked fly and the eagle reused</text>
+      <text x="72" y="931" font-size="17">The hoist is on the left. Colours are illustrative. Each lower flag reuses the geometry of the one above it.</text>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Flag Studio · Motu</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" fill="none" aria-hidden="true">
+        <circle cx="8" cy="5" r="2" fill="currentColor"/>
+        <path d="M8 7v27M3 35h10M10 9c10-4 15 5 27 1l-8 7 6 7c-12 3-15-6-25-2Z" stroke="currentColor" stroke-width="2"/>
+        <path d="M17 11l1.5 3.2L22 16l-3.5 1.3L17 21l-1.5-3.7L12 16l3.5-1.8Z" fill="currentColor"/>
+      </svg>
+      <h1>Flag Studio</h1>
+    </div>
+    <div class="document-title">
+      <input id="name" aria-label="Design name" maxlength="96" spellcheck="false" value="Untitled flag">
+      <span data-icon="edit"></span>
+    </div>
+    <nav aria-label="Design actions">
+      <button id="undo" data-icon="undo" title="Undo (⌘/Ctrl Z)" aria-label="Undo" disabled></button>
+      <button id="redo" data-icon="redo" title="Redo (⌘/Ctrl Shift Z)" aria-label="Redo" disabled></button>
+      <div class="divider"></div>
+      <button id="new" data-icon="file" title="New blank flag">New</button>
+      <button id="open" data-icon="folder" title="Open a saved JSON design">Open</button>
+      <button id="save" data-icon="save" title="Save editable design (⌘/Ctrl S)">Save</button>
+      <button id="export" data-icon="download" class="gold">Export</button>
+    </nav>
+  </header>
+
+  <main>
+    <aside class="structure paper" aria-label="Design structure">
+      <section class="stack">
+        <div class="section-head">
+          <h2>Layers</h2>
+          <button id="add" class="primary small" data-icon="plus">Add layer</button>
+        </div>
+        <button id="import" data-icon="upload" class="outline import-button">Import SVG</button>
+        <div id="layers" aria-label="Layers, front to back"></div>
+        <div id="layer-tools" class="tools"></div>
+      </section>
+      <section class="palette-section">
+        <div class="section-head">
+          <h2>Palette</h2>
+          <button id="add-color" title="Add a linked colour" aria-label="Add colour" data-icon="plus"></button>
+        </div>
+        <div id="palette"></div>
+      </section>
+      <section>
+        <h2>Cloth</h2>
+        <div id="cloth"></div>
+      </section>
+    </aside>
+
+    <div class="workspace">
+      <section class="workbench" aria-label="Flag preview">
+        <div class="viewbar">
+          <div class="segmented">
+            <button id="original" aria-pressed="true" title="Preview original design proportions">Original</button>
+            <button id="explorer" aria-pressed="false" title="Preview the 1440 × 800 ship texture">Ship fit</button>
+          </div>
+          <div class="tools">
+            <button id="flip" data-icon="flip" aria-pressed="false" title="View the reverse of the flag">Reverse</button>
+            <button id="snap" data-icon="snap" aria-label="Snap to alignment guides" title="Snap to halves, thirds and quarters" aria-pressed="true"></button>
+            <button id="backdrop" data-icon="contrast" aria-label="Toggle dark background" title="Toggle dark background" aria-pressed="false"></button>
+          </div>
+        </div>
+        <div id="canvas">
+          <div id="frame">
+            <img id="preview" alt="Current flag" draggable="false">
+            <span class="guide vertical" hidden></span>
+            <span class="guide horizontal" hidden></span>
+          </div>
+          <div id="preview-error" role="alert" hidden></div>
+        </div>
+        <div class="viewbar caption">
+          <span id="dimensions" aria-live="polite"></span>
+          <div class="distances">
+            <span>At distance</span>
+            <img id="medium" alt="90 pixel preview">
+            <img id="small" alt="45 pixel preview">
+          </div>
+        </div>
+      </section>
+
+      <section class="generator paper">
+        <div class="section-head">
+          <h2>Generate flags</h2>
+          <button id="roll" class="primary small" data-icon="dice" title="Use a new seed and deal six new flags">New set</button>
+        </div>
+        <form id="generate-form">
+          <label>Country<input id="country" maxlength="64" value="Vesper Isles" placeholder="Random"></label>
+          <label>Role<select id="role"></select></label>
+          <label>Style<select id="style"></select></label>
+          <label>Detail<input id="detail" type="range" min="0" max="100" value="65" aria-label="Detail from simple to ornate"></label>
+          <label>Seed<input id="seed" type="number" min="0" max="9007199254740991" step="1" required value="174208"></label>
+          <button class="outline" data-icon="refresh" title="Regenerate this seed" aria-label="Regenerate this seed"></button>
+        </form>
+        <div id="suggestions" aria-label="Choose a generated design"></div>
+      </section>
+    </div>
+
+    <aside class="inspector paper" aria-label="Layer properties">
+      <section id="property-panel">
+        <div id="properties"></div>
+      </section>
+      <section class="shuffle-section">
+        <button id="shuffle" class="primary" data-icon="shuffle">Shuffle unlocked</button>
+      </section>
+    </aside>
+  </main>
+
+  <dialog id="modal" aria-labelledby="modal-title">
+    <div class="section-head">
+      <h2 id="modal-title"></h2>
+      <button id="close" data-icon="close" aria-label="Close dialog"></button>
+    </div>
+    <div id="modal-content"></div>
+    <div id="modal-error" role="alert" hidden></div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+  <input id="json-file" type="file" accept=".json,application/json" hidden>
+  <noscript>Enable JavaScript to use this local flag designer.</noscript>
+</body>
+</html>

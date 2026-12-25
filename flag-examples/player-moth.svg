@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="600" height="600" viewBox="-100 -100 200 200">
+  <title>Vesper moon moth</title>
+  <desc>A standalone example of a player-drawn emblem with a transparent background.</desc>
+  <defs>
+    <g id="moth-wing">
+      <path fill="#F5C35C" d="M-5-14Q-25-58-91-68C-85-45-97-17-67-4Q-48 5-9 4Z"/>
+      <path fill="#F5C35C" d="M-8 8Q-39 10-62 0Q-73 25-49 38C-37 46-42 68-57 83
+        Q-31 76-28 51Q-25 34-15 27L-7 19Z"/>
+      <path fill="#172546" d="M-84-60Q-48-49-18-18Q-54-42-84-60ZM-20-6Q-55-5-78-25Q-68-5-20-6Z
+        M-46 29Q-31 31-18 16Q-28 36-46 29Z"/>
+      <path fill="#FFF2CD" d="M-81-49Q-77-17-43-24Q-75-6-81-49Z"/>
+      <path fill="#172546" d="M-61-37L-52-29L-61-22L-70-29Z"/>
+      <path fill="#FFF2CD" d="M-61-35L-56-29L-61-24L-66-29Z"/>
+      <circle cx="-43" cy="17" r="9" fill="#172546"/>
+      <path fill="#FFF2CD" d="M-43 10L-41 15L-36 17L-41 19L-43 24L-45 19L-50 17L-45 15Z"/>
+      <path fill="#172546" d="M-36 41Q-34 62-49 75Q-39 62-36 41Z"/>
+      <path d="M-3-25Q-6-43-27-52" fill="none" stroke="#F5C35C" stroke-width="3.5" stroke-linecap="round"/>
+      <circle cx="-27" cy="-52" r="3.5" fill="#FFF2CD"/>
+    </g>
+    <g id="moon-moth">
+      <use xlink:href="#moth-wing"/>
+      <use xlink:href="#moth-wing" transform="scale(-1 1)"/>
+      <path fill="#FFF2CD" stroke="#172546" stroke-width="3" d="M0-32Q15-23 9-3Q11 19 0 45Q-11 19-9-3Q-15-23 0-32Z"/>
+      <path fill="#B57028" d="M-7 3L0 7L7 3L0 12ZM-5 15L0 18L5 15L0 23Z"/>
+      <path fill="#FFF2CD" d="M0-87L5-68L18-63L5-58L0-40L-5-58L-18-63L-5-68Z"/>
+    </g>
+  </defs>
+  <use xlink:href="#moon-moth"/>
+</svg>
