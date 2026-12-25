@@ -101,6 +101,26 @@ the same final dense seam geometry at every render LOD; rivers remain
 inside their section rather than crossing a join. The coastal generator is
 CPU-only and rejects explicit GPU generation.
 
+### Working harbours
+
+The timber pier meets a 40 × 22 m stone quay at deck height. The quay's
+landward edge is the public pier start and road target. The survey still
+uses the natural shore for berth and channel calculations. Fit the quay
+and dredge the channel in the same staged terrain edit so a failed sounding
+can reject a site without changing the coast. The vegetation clearance
+includes the graded slopes. The smaller paved footprint governs road access.
+
+The pier report describes the warehouse floor centre, lighthouse base and
+the direction from the lighthouse door back along the wall. Positions use
+island-local metres with Z up. The arm away from the berth widens at the
+entrance. Detached walls have a footbridge from the apron. Both walkways
+are included in the pier navigation mesh.
+
+Run the five-world survey with
+`cargo test --manifest-path island-rs/Cargo.toml --offline --release --lib real_starting_harbours -- --ignored --nocapture`.
+Set `MOTU_HARBOUR_SURVEY_DIR` to an existing scratch directory to reuse
+the ungraded coastlines between runs.
+
 ### Circular islands
 
 `Island::generate` and `Island::generate_with_forest` always use the primary CPU

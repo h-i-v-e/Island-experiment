@@ -15,6 +15,9 @@ mod thatch_ends;
 
 pub(crate) const FASCIA_WHITE: [f32; 3] = [0.90; 3];
 
+/// Resolve the native library's bundled recipes without consulting Unity's working directory.
+pub(crate) const EMBEDDED_RECIPES: &str = "embedded://island-building/recipes";
+
 pub(crate) fn generate(
     r: &BuildingRecipe,
     base: &Path,
@@ -74,6 +77,10 @@ pub(crate) fn generate(
     ]
     .into_iter()
     .filter(|(slot, _, path)| match slot {
+        _ if r.lighthouse.is_some() => {
+            matches!(slot, MaterialSlot::Wall | MaterialSlot::Roof)
+                || (*slot == MaterialSlot::Door && path.is_some())
+        }
         MaterialSlot::Interior => r.church.is_some() || r.walls.style == WallStyle::WattleAndDaub,
         MaterialSlot::Trim => r.church.is_some(),
         MaterialSlot::Door => path.is_some(),
@@ -127,7 +134,7 @@ pub(crate) fn material(
         | MaterialSlot::Trim
         | MaterialSlot::Floor
         | MaterialSlot::Ceiling
-            if r.church.is_some() =>
+            if r.church.is_some() || r.lighthouse.is_some() =>
         {
             Some("stone_colour")
         }
@@ -207,11 +214,25 @@ fn load_material(
     parameters: &RecipeParameterValues,
 ) -> Result<(TextureRecipe, String), BuildingError> {
     if let Some(path) = path {
-        let bytes =
-            std::fs::read(base.join(path)).map_err(|e| BuildingError::new(path, e.to_string()))?;
+        let file;
+        let bytes: &[u8] = if base == Path::new(EMBEDDED_RECIPES) {
+            match path {
+                "../material-recipes/dockyard-brick.json" => {
+                    include_bytes!("../material-recipes/dockyard-brick.json")
+                }
+                "../material-recipes/painted-deal.json" => {
+                    include_bytes!("../material-recipes/painted-deal.json")
+                }
+                _ => return Err(BuildingError::new(path, "Material recipe is not bundled")),
+            }
+        } else {
+            file = std::fs::read(base.join(path))
+                .map_err(|e| BuildingError::new(path, e.to_string()))?;
+            &file
+        };
         let recipe: TextureRecipe =
-            serde_json::from_slice(&bytes).map_err(|e| BuildingError::new(path, e.to_string()))?;
-        Ok((recipe, hash_bytes(&bytes)))
+            serde_json::from_slice(bytes).map_err(|e| BuildingError::new(path, e.to_string()))?;
+        Ok((recipe, hash_bytes(bytes)))
     } else {
         let recipe = default_material(r, slot, colour)?;
         let bytes = if parameters.is_empty() {
@@ -294,7 +315,7 @@ fn default_material(
         | MaterialSlot::Trim
         | MaterialSlot::Ceiling
         | MaterialSlot::Foundation
-            if recipe.church.is_some() =>
+            if recipe.church.is_some() || recipe.lighthouse.is_some() =>
         {
             include_bytes!("../../island-rs/texture-recipes/rough-stone.json")
         }
@@ -424,6 +445,9 @@ pub(crate) fn prototype_hash(
     }
     if recipe.roof.has_timber_edges() {
         hash.update(b":white-fascia1:joined-eaves1");
+    }
+    if recipe.lighthouse.is_some() {
+        hash.update(b":harbour-lighthouse1");
     }
     if recipe.church.is_some() {
         hash.update(b":church-pews1:belfry2");

@@ -128,7 +128,7 @@ pub(crate) fn bake(
 fn encode(v: f32) -> u8 {
     ((v * 0.5 + 0.5) * 255.).round().clamp(0., 255.) as u8
 }
-fn rgba(c: [f32; 3]) -> [u8; 4] {
+pub(crate) fn rgba(c: [f32; 3]) -> [u8; 4] {
     [srgb(c[0]), srgb(c[1]), srgb(c[2]), 255]
 }
 fn srgb(v: f32) -> u8 {

@@ -123,13 +123,13 @@ fn pier_track_prefers_the_nearest_village_with_a_safe_exit() {
 }
 
 #[test]
-fn starting_harbour_ramp_can_join_a_capital_road() {
+fn starting_harbour_quay_can_join_a_capital_road() {
     let mut island = Island::shallow_harbour_fixture();
     let pier = island
         .prepare_coastal_harbour(Vec2::splat(1000.), &[])
         .unwrap()
         .expect("harbour on the synthetic coast");
-    let landing = pier.layout.start;
+    let landing = pier.layout.quay_road();
     let road_end = Vec2::new(landing.x, 720.);
     let height = |point: Vec2| (point.y - 650.) * 0.09;
     let road = crate::roads::RoadNetwork {
@@ -177,7 +177,8 @@ fn starting_harbour_ramp_can_join_a_capital_road() {
     assert_eq!(report["pier_connected"], true);
     let run = island.terrain().cart_track_runs().last().unwrap();
     let endpoint = Vec3::from_array(*run.points.last().unwrap());
-    assert!(endpoint.distance(landing) < 0.001);
+    assert!(endpoint.truncate().distance(landing.truncate()) < 0.001);
+    assert!((0. ..=0.1).contains(&(landing.z - endpoint.z)));
 }
 
 #[test]

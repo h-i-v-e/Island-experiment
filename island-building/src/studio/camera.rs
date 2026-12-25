@@ -43,6 +43,7 @@ impl CameraControls {
         self.target = Vec3::new(0., recipe.wall_height * 0.5, 0.);
         self.distance = recipe.width.max(recipe.depth) * 2.25;
         if recipe.palladian.is_some()
+            || recipe.lighthouse.is_some()
             || recipe.chimney.is_some()
             || recipe.storeys > 1
             || !recipe.extensions.is_empty()
@@ -73,6 +74,24 @@ impl CameraControls {
         }
         if view == "entrance" {
             self.frame_entrance(prototype);
+        }
+        if recipe.lighthouse.is_some() {
+            if view == "window" {
+                let window = recipe.opening_defaults.window;
+                self.target = native_to_bevy([
+                    -prototype.layout.entrance[1],
+                    0.,
+                    window.sill + window.height * 0.5,
+                ]);
+                self.distance = (window.height + 0.40) * 2.3;
+                self.yaw = std::f32::consts::FRAC_PI_2 + 0.26;
+                self.pitch = 0.06;
+            } else if matches!(view, "roof-end" | "roof-under" | "eaves") {
+                self.target = Vec3::Y * (recipe.wall_height + 1.);
+                self.distance = 6.5;
+                self.pitch = if view == "roof-under" { -0.23 } else { 0.22 };
+            }
+            return;
         }
         if view == "interior" {
             self.frame_interior(prototype);

@@ -79,6 +79,7 @@ mod wildlife_coast;
 #[cfg(feature = "surface-atlas")]
 pub use surface_atlas::SurfaceAtlas;
 pub use town_footpaths::TownStairFoot;
+pub(crate) use town_footpaths::colony::ColonyVillage;
 
 pub(crate) use decorations::SettledRock;
 pub use decorations::{Decoration, Decorations};

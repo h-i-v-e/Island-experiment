@@ -27,6 +27,7 @@ import hashlib, json, pathlib, subprocess, sys
 plugin, root = map(pathlib.Path, sys.argv[1:])
 files = sorted((root / "island-building/src").rglob("*.rs"))
 files += sorted((root / "island-building/recipes").rglob("*.json"))
+files += sorted((root / "island-building/material-recipes").rglob("*.json"))
 files += [root / "island-building/Cargo.toml", root / "island-building/Cargo.lock"]
 files += sorted((root / "island-rs/src").rglob("*.rs"))
 files += sorted((root / "island-rs/texture-recipes").rglob("*.json"))

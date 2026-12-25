@@ -31,6 +31,9 @@ pub struct BuildingRecipe {
     /// A Gothic church uses a connected cruciform shell instead of rectangular storeys.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub church: Option<crate::ChurchRecipe>,
+    /// A closed, tapered harbour tower. Wall height sets its gallery deck level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighthouse: Option<crate::LighthouseRecipe>,
     /// A classical south portico and stonework on a rectangular building.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub palladian: Option<crate::PalladianRecipe>,
@@ -537,6 +540,7 @@ impl BuildingRecipe {
             foundation: FoundationRecipe::default(),
             walls: WallRecipe::default(),
             church: None,
+            lighthouse: None,
             palladian: None,
             warehouse: None,
             roof: RoofRecipe {

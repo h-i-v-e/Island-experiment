@@ -3,7 +3,7 @@ mod network;
 
 pub(super) use frontage::{
     Access, Lot, Lots, PAVED_TREAD_OVERLAP, Row, approach, central_approach, entrance, field_rows,
-    lots, stair_access, stair_target,
+    lots, stair_access, stair_target, walkable as walkable_approach,
 };
 pub(super) use network::{PierRoad, StreetLayout, Streets, layout};
 

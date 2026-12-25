@@ -76,6 +76,9 @@ pub fn validate_with_base(
 ) -> Result<(), BuildingError> {
     let mut resolved = crate::openings::resolve(recipe)?;
     validate_structure(resolved.as_ref())?;
+    if resolved.lighthouse.is_some() {
+        return Ok(());
+    }
     if resolved.church.is_some() {
         return crate::church::validate(resolved.as_ref());
     }
@@ -158,10 +161,15 @@ pub(crate) fn validate_structure(recipe: &BuildingRecipe) -> Result<(), Building
             "Loading wells require a multi-storey rectangular building.",
         ));
     }
+    if let Some(tower) = recipe.lighthouse {
+        tower.validate(recipe)?;
+    }
     if recipe.church.is_some() {
         crate::church::validate(recipe)?;
     }
-    crate::palladian::validate(recipe)?;
+    if recipe.lighthouse.is_none() {
+        crate::palladian::validate(recipe)?;
+    }
     if checks.0.is_empty() {
         Ok(())
     } else {
@@ -216,7 +224,11 @@ fn structure(r: &BuildingRecipe, c: &mut Checks) {
             "wall_height",
             r.wall_height,
             2.4,
-            if r.church.is_some() { 16. } else { 8. },
+            if r.church.is_some() || r.lighthouse.is_some() {
+                16.
+            } else {
+                8.
+            },
         ),
         ("wall_thickness", r.wall_thickness, 0.08, 0.6),
         ("floor_thickness", r.floor_thickness, 0.05, 0.5),
@@ -257,7 +269,7 @@ fn structure(r: &BuildingRecipe, c: &mut Checks) {
         "at most 8 parallel room partitions per storey are supported",
     );
     c.require(
-        r.openings.iter().any(|o| o.kind == OpeningKind::Door),
+        r.lighthouse.is_some() || r.openings.iter().any(|o| o.kind == OpeningKind::Door),
         "openings",
         "at least one openable exterior door is required",
     );

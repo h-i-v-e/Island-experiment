@@ -209,6 +209,10 @@ fn write_package(
         masked_materials,lod_triangles:std::array::from_fn(|index|prototype.lods[index].triangle_count()),files,
     };
     manifest.door_policy.push_str(" Optional collision_sections contains hinge-local solid boxes for shaped leaves. Rotate every section with the leaf; missing/empty sections use the rectangular width/height/thickness bounds. Each Gothic church entrance exports separate -left and -right leaf IDs, hinges, meshes, hardware and saved angles. Its timber leaves fill the complete pointed arch; the recipe door height is the spring line, where the arch begins.");
+    if prototype.recipe.lighthouse.is_some() {
+        manifest.floor_policy = "The gallery level is measured from the sea wall walkway at local Z=0. The sealed tower has no accessible floors. The glass slot is reserved for the night lantern at all three LODs.".into();
+        manifest.door_policy = "One fixed south-facing door built into the shell. No moving parts or stored door state.".into();
+    }
     if prototype.recipe.church.is_some() {
         manifest.floor_policy="One connected cruciform church at Z=0, without occupied upper storeys. Pews face the chancel from both sides of the clear central aisle. layout.church describes the nave, transept, towers and counter-clockwise floor outline. Floors follow that outline. Buried foundations follow the occupied footprint and support any enabled outer buttress piers at their undersides; foundation.json encloses the complete support footprint. LOD0 has openable entrance joinery, pointed see-through windows, tracery, interior stone ribs, timber pews and a bronze bell suspended from timber ceiling joists in each tower. LOD1 has opaque glazing and no interior surfaces. LOD2 uses padded, baked stone, roof, portal and pointed-window bay charts. The authored tower arrangement and any enabled open flying-buttress arches retain their silhouette at every LOD. Preserve instance door angles, floor support and collisions at every LOD.".into();
     }

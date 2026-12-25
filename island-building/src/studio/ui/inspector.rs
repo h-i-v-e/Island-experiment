@@ -29,6 +29,9 @@ pub(super) fn show(viewport: &mut egui::Ui, context: &egui::Context, state: &mut
             let dimensions = super::units::panel(ui, state);
             let mut draft = state.document.recipe().clone();
             egui::ScrollArea::vertical().show(ui, |ui| match state.tab {
+                Tab::Structure if draft.lighthouse.is_some() => {
+                    lighthouse(ui, &mut draft, dimensions)
+                }
                 Tab::Structure if church => super::church::show(ui, &mut draft, dimensions),
                 Tab::Structure => structure(ui, &mut draft, dimensions),
                 Tab::Layout => layout(ui, &mut draft, state, dimensions),
@@ -85,6 +88,12 @@ fn tabs(ui: &mut egui::Ui, tab: &mut Tab, recipe: &BuildingRecipe) {
 }
 
 fn tab_available(tab: Tab, recipe: &BuildingRecipe) -> bool {
+    if recipe.lighthouse.is_some() {
+        return matches!(
+            tab,
+            Tab::Structure | Tab::Decorations | Tab::Materials | Tab::Bake
+        );
+    }
     if recipe.church.is_some() {
         return matches!(
             tab,
@@ -109,6 +118,9 @@ fn presets(ui: &mut egui::Ui, state: &mut StudioState) {
             }
         }
     });
+    if ui.button("Harbour lighthouse · closed tower").clicked() {
+        request_action(state, PendingAction::New("harbour-lighthouse".into()));
+    }
     if ui.button("Cathedral · twin Gothic towers").clicked() {
         request_action(state, PendingAction::New("church".into()));
     }
@@ -122,6 +134,28 @@ fn presets(ui: &mut egui::Ui, state: &mut StudioState) {
             }
         }
     });
+}
+
+fn lighthouse(ui: &mut egui::Ui, r: &mut BuildingRecipe, d: Dimensions) {
+    ui.heading("Harbour lighthouse");
+    ui.add(egui::TextEdit::singleline(&mut r.name).hint_text("Tower name"));
+    ui.label(egui::RichText::new("Closed south door, recessed lights and an iron gallery. Only the lantern panes use glass.").small().color(DIM));
+    let tower = r.lighthouse.as_mut().expect("lighthouse inspector");
+    d.length(ui, "Foot diameter", &mut r.width, 0);
+    r.depth = r.width;
+    d.length(ui, "Gallery level", &mut r.wall_height, 1);
+    d.length(ui, "Neck radius", &mut tower.neck_radius, 0);
+    d.length(ui, "Gallery radius", &mut tower.gallery_radius, 0);
+    d.length(ui, "Railing height", &mut tower.rail_height, 1);
+    d.length(ui, "Window recess", &mut r.wall_thickness, 0);
+    d.length(ui, "Window width", &mut r.opening_defaults.window.width, 0);
+    d.length(
+        ui,
+        "Window height",
+        &mut r.opening_defaults.window.height,
+        1,
+    );
+    d.length(ui, "Cap rise", &mut r.roof.rise, 1);
 }
 
 fn thumbnail(ui: &egui::Ui, response: &egui::Response, name: &str, label: &str) {
@@ -670,6 +704,7 @@ fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioSt
     } else {
         "Hearth slab"
     };
+    let lighthouse = draft.lighthouse.is_some();
     for (label, color) in [
         ("Exterior", &mut draft.materials.wall),
         ("Roof", &mut draft.materials.roof),
@@ -682,6 +717,14 @@ fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioSt
         ("Chimney", &mut draft.materials.chimney),
         ("Frame timber", &mut draft.materials.timber),
     ] {
+        if lighthouse && !matches!(label, "Exterior" | "Roof" | "Interior" | "Trim" | "Door") {
+            continue;
+        }
+        let label = if lighthouse && label == "Interior" {
+            "Ironwork"
+        } else {
+            label
+        };
         ui.horizontal(|ui| {
             ui.color_edit_button_rgb(color);
             ui.label(label);
@@ -692,8 +735,10 @@ fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioSt
         ui.label("Glass tint / opacity");
     });
     ui.separator();
-    board_materials(ui, draft, state);
-    foundation_materials(ui, draft, state);
+    if !lighthouse {
+        board_materials(ui, draft, state);
+        foundation_materials(ui, draft, state);
+    }
     material_path(
         ui,
         "Wall material",
@@ -726,13 +771,15 @@ fn materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioSt
         state,
         dialogs::MaterialTarget::Door,
     );
-    material_path(
-        ui,
-        "Chimney material",
-        &mut draft.materials.chimney_recipe,
-        state,
-        dialogs::MaterialTarget::Chimney,
-    );
+    if !lighthouse {
+        material_path(
+            ui,
+            "Chimney material",
+            &mut draft.materials.chimney_recipe,
+            state,
+            dialogs::MaterialTarget::Chimney,
+        );
+    }
     if ui
         .add_enabled(
             state.file_dialog.is_none(),
@@ -823,11 +870,20 @@ fn board_materials(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut St
 
 fn bake(ui: &mut egui::Ui, draft: &mut BuildingRecipe, state: &mut StudioState) {
     ui.heading("Three representations");
-    for label in [
-        "LOD0  ·  full accessible interior",
-        "LOD1  ·  exterior / opaque windows",
-        "LOD2  ·  baked 3D shell",
-    ] {
+    let levels = if draft.lighthouse.is_some() {
+        [
+            "LOD0  ·  sealed tower with recessed windows",
+            "LOD1  ·  simplified ironwork and joinery",
+            "LOD2  ·  baked shell and separate lantern",
+        ]
+    } else {
+        [
+            "LOD0  ·  full accessible interior",
+            "LOD1  ·  exterior / opaque windows",
+            "LOD2  ·  baked 3D shell",
+        ]
+    };
+    for label in levels {
         ui.label(label);
     }
     ui.separator();

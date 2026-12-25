@@ -202,6 +202,10 @@ impl<'a> CartTrackPlanner<'a> {
         self.surface.clear_sign_ground(point, footprint_radius)
     }
 
+    pub(super) fn clear_footpath(&self, a: Vec2, b: Vec2, shore_margin: f32) -> bool {
+        self.surface.clear_footpath(a, b, shore_margin)
+    }
+
     pub(crate) fn plan(
         &self,
         exits: &[CartTrackExit],

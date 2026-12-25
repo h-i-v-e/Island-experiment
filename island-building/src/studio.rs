@@ -214,6 +214,7 @@ fn headless_output(document: &StudioDocument, settings: &Settings) -> Result<(),
 
 pub(super) fn preset(name: &str) -> BuildingRecipe {
     let mut recipe = match name {
+        "harbour-lighthouse" => return BuildingRecipe::harbour_lighthouse(),
         "church" => return BuildingRecipe::gothic_church(),
         "parish-church" => return BuildingRecipe::parish_church(),
         "palladian" => return BuildingRecipe::palladian(),
@@ -922,7 +923,7 @@ pub fn parse_arguments(
         match arg.as_str() {
             "--help" | "-h" => {
                 println!(
-                    "Island Building Studio\n  --recipe FILE.json | --preset hut|cottage|workshop|church|parish-church|palladian|palladian-palace\n  --seed N\n  --screenshot NEW.png [--lod 0|1|2|auto] [--view exterior|entrance|interior|extension|stairs|stair-door|foundation|fireplace|roof-end|roof-under|eaves|window|corner|south|east|north|west] [--door-open] [--storey 0..5] [--capture-ui] [--terrain-slope 0..30] [--terrain-heading 0..360] [--hide-stairs]\n  --renderer standard|arrays\n  --validate\n  --export NEW_DIRECTORY\nInteractive: RMB orbit/look, wheel zoom, WASD walkthrough, E toggle nearby door."
+                    "Island Building Studio\n  --recipe FILE.json | --preset hut|cottage|workshop|harbour-lighthouse|church|parish-church|palladian|palladian-palace\n  --seed N\n  --screenshot NEW.png [--lod 0|1|2|auto] [--view exterior|entrance|interior|extension|stairs|stair-door|foundation|fireplace|roof-end|roof-under|eaves|window|corner|south|east|north|west] [--door-open] [--storey 0..5] [--capture-ui] [--terrain-slope 0..30] [--terrain-heading 0..360] [--hide-stairs]\n  --renderer standard|arrays\n  --validate\n  --export NEW_DIRECTORY\nInteractive: RMB orbit/look, wheel zoom, WASD walkthrough, E toggle nearby door."
                 );
                 return Ok(None);
             }
@@ -937,12 +938,13 @@ pub fn parse_arguments(
                         | "cottage"
                         | "workshop"
                         | "church"
+                        | "harbour-lighthouse"
                         | "parish-church"
                         | "palladian"
                         | "palladian-palace"
                 ) {
                     return Err(
-                        "Preset must be hut, cottage, workshop, church, parish-church, palladian, or palladian-palace".into(),
+                        "Preset must be hut, cottage, workshop, harbour-lighthouse, church, parish-church, palladian, or palladian-palace".into(),
                     );
                 }
             }

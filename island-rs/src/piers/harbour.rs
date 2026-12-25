@@ -1,6 +1,7 @@
 //! The Explorer's shore-attached harbour, surveyed in island-local metres.
 
 mod breakwater;
+mod footbridge;
 #[cfg(test)]
 mod tests;
 mod wall;
@@ -43,6 +44,13 @@ const LANDING_SPACING: f32 = 10.;
 enum SearchArea {
     ShelteredOnly,
     WholeCoast,
+}
+
+/// The lighthouse recipe's centre at walkway height and its door's outward normal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LighthouseSite {
+    pub(crate) position: Vec3,
+    pub(crate) facing: Vec2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -117,6 +125,16 @@ impl HarbourPlan {
             arm.build(self.frame, self.sea(), sample, &mut mesh)?;
         }
         Some(mesh)
+    }
+
+    pub(crate) fn lighthouse(&self) -> LighthouseSite {
+        self.walls[0].lighthouse(self.frame, self.sea())
+    }
+
+    pub(crate) fn append_wall_navigation(&self, mesh: &mut Mesh) {
+        for wall in &self.walls {
+            wall.append_navigation(self.frame, self.sea(), mesh);
+        }
     }
 
     /// Footprint of each wall where it meets the beach and its decorations.

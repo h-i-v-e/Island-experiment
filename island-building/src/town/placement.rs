@@ -1,3 +1,5 @@
+pub(super) mod colony;
+
 use super::prototypes::{PrototypePool, PrototypeSlot};
 use super::rivers::distance;
 use super::roads::{self, Access, Lot, PierRoad, Streets};
@@ -62,7 +64,7 @@ impl<'a> Search<'a> {
             mouth: site.mouth,
             cancelled: site.cancelled,
             reservations: site.reservations,
-            pier_sites: site.pier_village.then(|| pier_sites(site)),
+            pier_sites: matches!(site.origin, SiteOrigin::Pier).then(|| pier_sites(site)),
             occupied: Vec::new(),
             access: Vec::new(),
             rows_by_ring: Vec::new(),
@@ -142,6 +144,16 @@ struct Placed {
     lot: Option<Lot>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SiteOrigin {
+    River,
+    Pier,
+    /// The flag is fixed. Only the street grid may rotate.
+    Common {
+        yaw: f32,
+    },
+}
+
 pub(super) struct Site<'a> {
     pub catalogue: &'a [TownCatalogueEntry],
     pub settings: &'a TownSettings,
@@ -149,7 +161,7 @@ pub(super) struct Site<'a> {
     pub mouth: TownMouth,
     pub seed: u64,
     pub reservations: &'a [ClearanceRect],
-    pub pier_village: bool,
+    pub origin: SiteOrigin,
     pub base: &'a Path,
     pub cancelled: &'a dyn Fn() -> bool,
     pub prototype_indices: &'a [usize],
@@ -172,7 +184,9 @@ pub(super) fn generate(site: &Site<'_>, pool: &mut PrototypePool) -> Result<Town
         ..LayoutTrial::default()
     };
     let mut best = generate_layout(site, trial, pool)?;
-    if let Some(instance) = best.output.instances.first() {
+    if !matches!(site.origin, SiteOrigin::Common { .. })
+        && let Some(instance) = best.output.instances.first()
+    {
         trial.anchor = Some((
             instance.prototype_index,
             PlacementPose {
@@ -194,7 +208,10 @@ pub(super) fn generate(site: &Site<'_>, pool: &mut PrototypePool) -> Result<Town
             },
             pool,
         )?;
-        if expanded.reached < trial.rings {
+        if expanded.reached < trial.rings
+            || (matches!(site.origin, SiteOrigin::Common { .. })
+                && !colony::within_boundary(&expanded.output, site.mouth.position))
+        {
             break;
         }
         reached = expanded.reached;
@@ -248,18 +265,27 @@ fn generate_layout(
             rank,
         )
     });
-    for request in &mut requests {
-        let prototype = pool.get_mut(site.prototype_indices[request.index]);
-        generate_entry(
-            request,
-            prototype,
-            &mut search,
-            &mut output,
-            site.base,
-            PlacementStage::Site,
-        )?;
-        if output.roads.is_some() || layout.anchor.is_some() {
-            break;
+    if let SiteOrigin::Common { yaw } = site.origin {
+        output.centre = Some(site.mouth.position);
+        if let Some((streets, walk)) = colony::streets(site, yaw, layout.rings)? {
+            search.access.push(walk);
+            output.clearance.push(walk);
+            accept_streets(&mut search, &mut output, streets);
+        }
+    } else {
+        for request in &mut requests {
+            let prototype = pool.get_mut(site.prototype_indices[request.index]);
+            generate_entry(
+                request,
+                prototype,
+                &mut search,
+                &mut output,
+                site.base,
+                PlacementStage::Site,
+            )?;
+            if output.roads.is_some() || layout.anchor.is_some() {
+                break;
+            }
         }
     }
     if search.reached_rings >= layout.rings {
@@ -449,26 +475,30 @@ fn accept_placement(
         search.accepted_lots.push((index, lot));
     }
     if let Some(streets) = placed.streets.take() {
-        if let Some(pier) = streets.pier {
-            let footprint = pier_footprint(&pier);
-            search.occupied.push(footprint);
-            output.clearance.push(footprint);
-            output.pier_layout = Some(pier);
-        }
-        for bridge in &streets.bridges {
-            let footprint = roads::bridge_clearance(bridge, streets.network.shoulder);
-            search.occupied.push(footprint);
-            output.clearance.push(footprint);
-        }
-        output.pier_access_connected = streets.pier_connected;
-        search.rows_by_ring = streets.rows;
-        search.curb_exits = streets.curb_exits;
-        search.reached_rings = streets.ring_count;
-        output.roads = Some(streets.network);
-        output.road_exits = streets.exits;
-        output.bridge_candidates = streets.bridges;
+        accept_streets(search, output, streets);
     }
     publish_placement(output, placed, index)
+}
+
+fn accept_streets(search: &mut Search<'_>, output: &mut TownOutput, streets: Streets) {
+    if let Some(pier) = streets.pier {
+        let footprint = pier_footprint(&pier);
+        search.occupied.push(footprint);
+        output.clearance.push(footprint);
+        output.pier_layout = Some(pier);
+    }
+    for bridge in &streets.bridges {
+        let footprint = roads::bridge_clearance(bridge, streets.network.shoulder);
+        search.occupied.push(footprint);
+        output.clearance.push(footprint);
+    }
+    output.pier_access_connected = streets.pier_connected;
+    search.rows_by_ring = streets.rows;
+    search.curb_exits = streets.curb_exits;
+    search.reached_rings = streets.ring_count;
+    output.roads = Some(streets.network);
+    output.road_exits = streets.exits;
+    output.bridge_candidates = streets.bridges;
 }
 
 fn find_placement(

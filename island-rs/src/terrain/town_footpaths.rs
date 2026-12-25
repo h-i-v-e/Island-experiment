@@ -1,4 +1,6 @@
 //! Worn stair and pier approaches follow edges of the already graded terrain mesh.
+pub(crate) mod colony;
+
 use super::{
     Island, Terrain, TriangleIndex, road_grade::segment_distance_squared, triangle_bin_bounds,
 };
@@ -158,19 +160,22 @@ fn footpath_wear<'a>(
     vertices: &'a [crate::Vec3],
     route: &'a [usize],
 ) -> impl Iterator<Item = DecorationClearance> + 'a {
-    route.windows(2).map(|pair| {
-        let start = vertices[pair[0]].truncate() * ISLAND_WORLD_METRES;
-        let end = vertices[pair[1]].truncate() * ISLAND_WORLD_METRES;
-        let delta = end - start;
-        DecorationClearance {
-            centre: start.midpoint(end).to_array(),
-            half_extents: [
-                delta.length() * 0.5 + FOOTPATH_HALF_WIDTH_METRES,
-                FOOTPATH_HALF_WIDTH_METRES,
-            ],
-            yaw: delta.to_angle(),
-        }
-    })
+    let point = |id: usize| vertices[id].truncate() * ISLAND_WORLD_METRES;
+    route
+        .windows(2)
+        .map(move |pair| footpath_segment(point(pair[0]), point(pair[1])))
+}
+
+fn footpath_segment(start: Vec2, end: Vec2) -> DecorationClearance {
+    let delta = end - start;
+    DecorationClearance {
+        centre: start.midpoint(end).to_array(),
+        half_extents: [
+            delta.length() * 0.5 + FOOTPATH_HALF_WIDTH_METRES,
+            FOOTPATH_HALF_WIDTH_METRES,
+        ],
+        yaw: delta.to_angle(),
+    }
 }
 
 struct PierChannel {

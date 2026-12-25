@@ -1,7 +1,7 @@
 use super::{
     ClearanceRect, TownCatalogueEntry, TownError, TownInput, TownMouth, TownOutput, TownRecipe,
     TownSettings, TownSettlement, TownSettlementKind, input,
-    placement::{self, PreparedPierLanding, Random, Site, entry_seed},
+    placement::{self, PreparedPierLanding, Random, Site, SiteOrigin, colony, entry_seed},
     prototypes::PrototypePool,
     rivers, roads, wheat,
 };
@@ -117,7 +117,7 @@ pub(crate) fn generate(
             mouth,
             seed,
             reservations: &output.clearance,
-            pier_village: false,
+            origin: SiteOrigin::River,
             prepared_pier: None,
             base,
             cancelled,
@@ -200,7 +200,7 @@ pub(crate) fn generate_pier_village(
         mouth,
         seed: entry_seed(input.tile_seed, "pier-village"),
         reservations,
-        pier_village: true,
+        origin: SiteOrigin::Pier,
         prepared_pier: pier,
         base,
         cancelled: &|| false,
@@ -208,6 +208,69 @@ pub(crate) fn generate_pier_village(
         piers: &[],
     };
     let planned = placement::generate(&site, &mut pool)?;
+    finish_village(input, landing, planned, &catalogue, pool)
+}
+
+pub(crate) fn generate_colony_village(
+    recipe: &TownRecipe,
+    input: &TownInput,
+    flag: [f32; 2],
+    mut reservations: Vec<ClearanceRect>,
+    base: &Path,
+) -> Result<TownOutput, TownError> {
+    input::validate_terrain(input)?;
+    let buildings = input::validate_recipe(recipe)?;
+    let common = colony::common(input, &recipe.settings, flag, &reservations)?;
+    reservations.push(common);
+
+    let mut pool = PrototypePool::new(false);
+    let mut catalogue = Catalogue::prepare(recipe, buildings, None, None, &mut pool);
+    catalogue.settings.roads.get_or_insert_default();
+    let mut site = Site {
+        catalogue: catalogue.entries,
+        settings: &catalogue.settings,
+        input,
+        mouth: TownMouth {
+            river_index: 0,
+            position: flag,
+            upstream: flag,
+            river_length: 0.,
+        },
+        seed: entry_seed(input.tile_seed, "colony-village"),
+        reservations: &reservations,
+        origin: SiteOrigin::Common { yaw: 0. },
+        prepared_pier: None,
+        base,
+        cancelled: &|| false,
+        prototype_indices: &catalogue.prototype_indices,
+        piers: &[],
+    };
+    // A quarter turn repeats the square. Reuse any resolved prototypes when
+    // trying intermediate headings on a bank or a narrow strip of dry ground.
+    for yaw in [0., 2., 1., 3.] {
+        site.origin = SiteOrigin::Common {
+            yaw: yaw * std::f32::consts::FRAC_PI_8,
+        };
+        let mut planned = placement::generate(&site, &mut pool)?;
+        if planned.instances.len() >= 2 && colony::within_boundary(&planned, flag) {
+            planned.clearance.push(common);
+            // Roadside props must also leave the common, landing and water free.
+            planned.routing_blockers.extend_from_slice(&reservations);
+            return finish_village(input, flag, planned, &catalogue, pool);
+        }
+    }
+    Err(TownError::InvalidInput(
+        "colony needs two buildings with street access around the flag".into(),
+    ))
+}
+
+fn finish_village(
+    input: &TownInput,
+    centre: [f32; 2],
+    planned: TownOutput,
+    catalogue: &Catalogue<'_>,
+    pool: PrototypePool,
+) -> Result<TownOutput, TownError> {
     let mut output = TownOutput {
         tile_seed: input.tile_seed,
         centre: planned.centre,
@@ -217,13 +280,13 @@ pub(crate) fn generate_pier_village(
     if !planned.instances.is_empty() {
         output.settlements.push(TownSettlement {
             kind: TownSettlementKind::Village,
-            river_index: mouth.river_index,
-            mouth: landing,
+            river_index: 0,
+            mouth: centre,
             centre: planned.centre,
             building_count: planned.instances.len(),
             skipped_count: planned.skipped_count,
         });
-        append_site(&mut output, planned, &catalogue, 0)?;
+        append_site(&mut output, planned, catalogue, 0)?;
         pool.finish(&mut output);
     }
     Ok(output)

@@ -125,18 +125,18 @@ pub(crate) fn certify_berth(
 
 pub(crate) fn survey_piers_with_works(
     capital: Vec2,
-    sea: f32,
     bounds: [Vec2; 2],
     sample: &impl Fn(Vec2) -> Option<f32>,
     landing_allowed: &impl Fn(Vec2) -> bool,
     cut_allowed: &impl Fn(Vec2) -> bool,
+    site_clear: &impl Fn(PierLayout) -> bool,
     limit: usize,
 ) -> Vec<PierLayout> {
     let mut work_surveys = WORK_SURVEYS;
     let mut last_work_shore: Option<Vec2> = None;
     survey_pier_landings(
         capital,
-        sea,
+        0.,
         bounds,
         sample,
         landing_allowed,
@@ -145,17 +145,19 @@ pub(crate) fn survey_piers_with_works(
             let natural = survey
                 .fit_site(shore, landing_allowed)
                 .filter(|layout| BreakwaterPlan::fit(layout, bounds, sample).is_some());
-            natural.or_else(|| {
-                try_work_site(
-                    survey,
-                    shore,
-                    landing_allowed,
-                    cut_allowed,
-                    &mut work_surveys,
-                    &mut last_work_shore,
-                )
-                .map(|(layout, _)| layout)
-            })
+            natural
+                .or_else(|| {
+                    try_work_site(
+                        survey,
+                        shore,
+                        landing_allowed,
+                        cut_allowed,
+                        &mut work_surveys,
+                        &mut last_work_shore,
+                    )
+                    .map(|(layout, _)| layout)
+                })
+                .filter(|layout| site_clear(*layout))
         },
     )
 }
@@ -295,8 +297,15 @@ mod tests {
     fn the_town_survey_reserves_a_landing_behind_a_dredgeable_bar() {
         let capital = Vec2::new(0., 8.);
         assert!(crate::piers::plan_pier(capital, 0., BOUNDS, &barred_coast, &|_| true).is_none());
-        let layouts =
-            survey_piers_with_works(capital, 0., BOUNDS, &barred_coast, &|_| true, &|_| true, 1);
+        let layouts = survey_piers_with_works(
+            capital,
+            BOUNDS,
+            &barred_coast,
+            &|_| true,
+            &|_| true,
+            &|_| true,
+            1,
+        );
         let layout = layouts
             .first()
             .expect("an attainable landhead survives the survey");
@@ -315,11 +324,11 @@ mod tests {
         assert!(
             survey_piers_with_works(
                 Vec2::new(0., 8.),
-                0.,
                 BOUNDS,
                 &barred_coast,
                 &|_| true,
                 &protect_bar,
+                &|_| true,
                 1,
             )
             .is_empty()

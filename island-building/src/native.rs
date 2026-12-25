@@ -1,4 +1,6 @@
 //! Owned C boundary. Generation remains available through the pure Rust API.
+#[cfg(test)]
+mod colony_tests;
 mod export;
 use crate::town::{ClearanceRect, PreparedPierLanding, TownInput, TownRecipe};
 use serde::Deserialize;
@@ -37,6 +39,16 @@ struct PierVillageRequest {
     pier_road: Option<PreparedPierLanding>,
     #[serde(default)]
     roads_enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ColonyVillageRequest {
+    recipe: serde_json::Value,
+    input: TownInput,
+    flag: [f32; 2],
+    #[serde(default)]
+    reservations: Vec<ClearanceRect>,
 }
 
 #[derive(Default, Deserialize)]
@@ -99,6 +111,22 @@ fn generate_pier_village(request: &str, base: &Path) -> Result<CString, String> 
         request.pier_road,
         request.roads_enabled,
         &request.reservations,
+        base,
+    )
+    .map_err(|e| e.to_string())?;
+    CString::new(export::encode(&output)?).map_err(|e| e.to_string())
+}
+
+fn generate_colony_village(request: &str, base: &Path) -> Result<CString, String> {
+    let mut request: ColonyVillageRequest =
+        serde_json::from_str(request).map_err(|e| e.to_string())?;
+    let recipe = parse_recipe(request.recipe)?;
+    request.input.disable_bridges = true;
+    let output = crate::town::generate_colony_village(
+        &recipe,
+        &request.input,
+        request.flag,
+        request.reservations,
         base,
     )
     .map_err(|e| e.to_string())?;
@@ -174,9 +202,25 @@ pub extern "C" fn GetLastMotuTownError() -> *const c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn ExportMotuChurchStoneJson() -> *const c_char {
     static STONE: OnceLock<Result<CString, String>> = OnceLock::new();
-    match STONE
-        .get_or_init(|| CString::new(export::church_stone()?).map_err(|reason| reason.to_string()))
-    {
+    cached_json(&STONE, export::church_stone)
+}
+
+/// Shared warehouse and lighthouse prototypes, in that order. The UTF-8 string
+/// is borrowed until the library unloads. On failure see `GetLastMotuTownError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn ExportMotuHarbourBuildingsJson() -> *const c_char {
+    static BUILDINGS: OnceLock<Result<CString, String>> = OnceLock::new();
+    cached_json(&BUILDINGS, export::harbour_buildings)
+}
+
+fn cached_json(
+    cache: &'static OnceLock<Result<CString, String>>,
+    build: fn() -> Result<String, String>,
+) -> *const c_char {
+    match cache.get_or_init(|| {
+        let json = std::panic::catch_unwind(build).map_err(|_| "building export panicked")??;
+        CString::new(json).map_err(|reason| reason.to_string())
+    }) {
         Ok(json) => json.as_ptr(),
         Err(reason) => {
             error(reason);
@@ -220,6 +264,19 @@ pub unsafe extern "C" fn CreateMotuPierVillage(
     base: *const c_char,
 ) -> *mut c_void {
     unsafe { create_motu_town(request, base, generate_pier_village) }
+}
+
+/// Fit an inland village around a fixed flag in native XY metres. Invalid sites
+/// return null with a diagnostic. Release successful handles with `DestroyMotuTown`.
+///
+/// # Safety
+/// The request and optional base path must point to readable NUL-terminated UTF-8 strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn CreateMotuColonyVillage(
+    request: *const c_char,
+    base: *const c_char,
+) -> *mut c_void {
+    unsafe { create_motu_town(request, base, generate_colony_village) }
 }
 
 unsafe fn create_motu_town(
@@ -278,6 +335,125 @@ pub unsafe extern "C" fn DestroyMotuTown(handle: *mut c_void) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_harbour_shells_keep_operable_gates_floors_and_lantern_glass() {
+        use crate::{MaterialSlot, collision::BoxCollider};
+
+        // Skip the large vertex and image buffers while checking the Unity contract.
+        #[derive(Deserialize)]
+        struct Package {
+            prototypes: [Building; 2],
+        }
+        #[derive(Deserialize)]
+        struct Building {
+            entry_id: String,
+            lods: [Lod; 3],
+            materials: Vec<Material>,
+            doors: Vec<Door>,
+            decoration_anchors: Vec<Anchor>,
+            colliders: Vec<BoxCollider>,
+            support_colliders: Vec<BoxCollider>,
+        }
+        #[derive(Deserialize)]
+        struct Anchor {
+            id: String,
+            label: String,
+        }
+        #[derive(Deserialize)]
+        struct Lod {
+            parts: Vec<Part>,
+        }
+        #[derive(Deserialize)]
+        struct Part {
+            material: MaterialSlot,
+        }
+        #[derive(Deserialize)]
+        struct Material {
+            slot: MaterialSlot,
+            size: u32,
+        }
+        #[derive(Deserialize)]
+        struct Door {
+            exterior: bool,
+            swing_angle: f32,
+        }
+
+        let address = ExportMotuHarbourBuildingsJson();
+        assert!(!address.is_null(), "{:?}", unsafe {
+            CStr::from_ptr(GetLastMotuTownError())
+        });
+        assert_eq!(address, ExportMotuHarbourBuildingsJson());
+        let bytes = unsafe { CStr::from_ptr(address) }.to_bytes();
+        let [warehouse, tower] = serde_json::from_slice::<Package>(bytes).unwrap().prototypes;
+        assert_eq!(warehouse.entry_id, "dockyard-warehouse");
+        assert!(
+            warehouse
+                .decoration_anchors
+                .iter()
+                .all(|a| a.label != "wall.sign")
+        );
+        assert!(
+            warehouse
+                .decoration_anchors
+                .iter()
+                .any(|a| a.id == "clerk-desk")
+        );
+        assert_eq!(tower.entry_id, "harbour-lighthouse");
+        for building in [&warehouse, &tower] {
+            assert!(!building.colliders.is_empty());
+            for lod in &building.lods {
+                assert!(!lod.parts.is_empty());
+                for part in &lod.parts {
+                    assert!(!part.material.is_foundation());
+                    assert!(
+                        part.material == MaterialSlot::Atlas
+                            || building.materials.iter().any(|m| m.slot == part.material)
+                    );
+                }
+            }
+        }
+        for slot in [MaterialSlot::Wall, MaterialSlot::Door] {
+            assert!(
+                warehouse
+                    .materials
+                    .iter()
+                    .any(|m| m.slot == slot && m.size > 0)
+            );
+        }
+        assert!(warehouse.colliders.iter().all(|b| b.min[2] >= -0.25));
+        assert!(warehouse.colliders.len() + warehouse.support_colliders.len() < 500);
+        assert!(
+            warehouse
+                .support_colliders
+                .iter()
+                .all(|b| !warehouse.colliders.contains(b))
+        );
+        assert_eq!(
+            warehouse
+                .colliders
+                .iter()
+                .filter(|b| b.min[2] < 0. && b.max[2].abs() < 0.001)
+                .count(),
+            2
+        );
+        assert!(
+            warehouse
+                .support_colliders
+                .iter()
+                .any(|b| (0.1..3.).contains(&b.max[2]))
+        );
+        let gates = warehouse
+            .doors
+            .iter()
+            .filter(|d| d.exterior && d.swing_angle.abs() > 0.);
+        assert!(gates.count() >= 8);
+        assert!(tower.doors.is_empty());
+        for lod in &tower.lods {
+            assert!(lod.parts.iter().any(|p| p.material == MaterialSlot::Glass));
+        }
+    }
+
     #[test]
     fn null_and_invalid_native_requests_report_errors() {
         assert_eq!(GetMotuTownApiVersion(), 3);

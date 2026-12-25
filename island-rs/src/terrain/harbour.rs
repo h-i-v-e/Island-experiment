@@ -1,5 +1,8 @@
-//! Staged seabed earthworks for coastal berths and approach channels.
+//! Staged earthworks for coastal quays, berths and approach channels.
 
+mod quay;
+
+use quay::QuayGrade;
 use std::collections::BTreeMap;
 
 use super::{
@@ -12,7 +15,7 @@ use super::{
 use crate::{
     ISLAND_WORLD_METRES, Mesh, Vec2,
     mesh::EdgeSplitStencil,
-    piers::{DredgedChannel, HarbourPlan, PierBasin},
+    piers::{DredgedChannel, HarbourPlan, PierBasin, PierLayout},
 };
 
 const MAX_EDGE_METRES: f32 = 2.0;
@@ -23,6 +26,7 @@ const MAX_CHANNEL_CUT_CUBIC_METRES: f64 = 30_000.0;
 type BedSounding<'a> = dyn Fn(Vec2) -> Option<f32> + 'a;
 
 struct Excavation<'a> {
+    quay: QuayGrade,
     basin: Option<(&'a HarbourPlan, [Vec2; 2])>,
     channel: Option<(&'a DredgedChannel, [Vec2; 2])>,
     pier_basin: Option<(PierBasin, [Vec2; 2])>,
@@ -30,11 +34,13 @@ struct Excavation<'a> {
 
 impl<'a> Excavation<'a> {
     fn new(
+        layout: PierLayout,
         basin: Option<&'a HarbourPlan>,
         channel: Option<&'a DredgedChannel>,
         pier_basin: Option<PierBasin>,
     ) -> Self {
         Self {
+            quay: QuayGrade::new(layout),
             basin: basin.map(|plan| (plan, plan.excavation_bounds())),
             channel: channel.and_then(|plan| plan.excavation_bounds().map(|bounds| (plan, bounds))),
             pier_basin: pier_basin.map(|plan| (plan, plan.excavation_bounds())),
@@ -43,6 +49,7 @@ impl<'a> Excavation<'a> {
 
     fn bounds(&self) -> impl Iterator<Item = [Vec2; 2]> {
         [
+            Some(self.quay.bounds),
             self.basin.map(|(_, bounds)| bounds),
             self.channel.map(|(_, bounds)| bounds),
             self.pier_basin.map(|(_, bounds)| bounds),
@@ -52,8 +59,10 @@ impl<'a> Excavation<'a> {
     }
 
     fn overlaps(&self, min: Vec2, max: Vec2, padding: f32) -> bool {
-        self.basin
-            .is_some_and(|(_, bounds)| overlaps(padded(bounds, padding), min, max))
+        overlaps(padded(self.quay.bounds, padding), min, max)
+            || self
+                .basin
+                .is_some_and(|(_, bounds)| overlaps(padded(bounds, padding), min, max))
             || self
                 .pier_basin
                 .is_some_and(|(_, bounds)| overlaps(padded(bounds, padding), min, max))
@@ -80,21 +89,32 @@ impl Island {
         channel: Option<&DredgedChannel>,
         validate: impl FnOnce(&BedSounding<'_>) -> Option<T>,
     ) -> Result<Option<T>, String> {
-        self.prepare_dredged_bed(Some(plan), channel, None, validate)
+        self.prepare_dredged_bed(plan.layout, Some(plan), channel, None, validate)
     }
 
     /// Certify a pier channel, including any local berth and turning-area cuts.
     pub(crate) fn excavate_pier_channel<T>(
         &mut self,
+        layout: PierLayout,
         channel: &DredgedChannel,
         basin: Option<PierBasin>,
         validate: impl FnOnce(&BedSounding<'_>) -> Option<T>,
     ) -> Result<Option<T>, String> {
-        self.prepare_dredged_bed(None, Some(channel), basin, validate)
+        self.prepare_dredged_bed(layout, None, Some(channel), basin, validate)
+    }
+
+    /// A naturally deep berth still needs the quay cut and a level road join.
+    pub(crate) fn prepare_natural_quay<T>(
+        &mut self,
+        layout: PierLayout,
+        validate: impl FnOnce(&BedSounding<'_>) -> Option<T>,
+    ) -> Result<Option<T>, String> {
+        self.prepare_dredged_bed(layout, None, None, None, validate)
     }
 
     fn prepare_dredged_bed<T>(
         &mut self,
+        layout: PierLayout,
         basin: Option<HarbourPlan>,
         channel: Option<&DredgedChannel>,
         pier_basin: Option<PierBasin>,
@@ -124,7 +144,7 @@ impl Island {
         }
 
         let _timer = crate::profiling::StageTimer::new("terrain.excavate_harbour");
-        let excavation = Excavation::new(basin.as_ref(), channel, pier_basin);
+        let excavation = Excavation::new(layout, basin.as_ref(), channel, pier_basin);
         if excavation.bounds().any(|[min, max]| {
             !min.is_finite()
                 || !max.is_finite()
@@ -136,14 +156,11 @@ impl Island {
         }
 
         // Keep the working topology detached until the final soundings are accepted.
-        let mut working = None;
-        if excavation.bounds().next().is_some() {
-            let (mut mesh, splits) = refine_bed(self.terrain.mesh(), &excavation)?;
-            if cut_bed(&mut mesh, &excavation, self)? {
-                let index = TriangleIndex::new(&mesh);
-                working = Some((Terrain::with_index(mesh, index), splits));
-            }
-        }
+        let (mut mesh, splits) = refine_bed(self.terrain.mesh(), &excavation)?;
+        let working = cut_bed(&mut mesh, &excavation, self)?.then(|| {
+            let index = TriangleIndex::new(&mesh);
+            (Terrain::with_index(mesh, index), splits)
+        });
 
         let soundings = working
             .as_ref()
@@ -332,20 +349,31 @@ fn cut_bed(mesh: &mut Mesh, excavation: &Excavation<'_>, island: &Island) -> Res
             return Err("harbour excavation produced an invalid depth".into());
         }
         let supplementary_bed = channel_bed.min(pier_bed);
-        let cut = basin_bed.min(supplementary_bed);
-        if cut >= previous {
+        let dredged = basin_bed.min(supplementary_bed);
+        let mut graded = excavation.quay.grade(xy, previous);
+        if dredged < previous {
+            // A channel can wrap behind a narrow spit. Never fill it in to
+            // support the yard, even if it passes through the landward taper.
+            graded = graded.min(dredged);
+        }
+        if (graded - previous).abs() < f32::EPSILON {
             continue;
         }
-        if CoastalStripField::is_pinned(*vertex) || island.terrain.paved_road_overlaps(xy, xy) {
-            return Err("harbour excavation crosses paved terrain or a tile seam".into());
+        if !graded.is_finite() || CoastalStripField::is_pinned(*vertex) {
+            return Err("invalid harbour grade or tile seam crossing".into());
+        }
+        if island.terrain.paved_road_overlaps(xy, xy)
+            && (dredged < previous || !excavation.quay.road_join(xy))
+        {
+            return Err("harbour excavation crosses an existing paved road".into());
         }
         if let Some(cuts) = &mut extra_cuts {
             if previous - supplementary_bed > MAX_CHANNEL_CUT_METRES + 0.001 {
                 return Err("harbour channel exceeded the maximum cut depth".into());
             }
-            cuts[index] = basin_bed - cut;
+            cuts[index] = basin_bed - dredged;
         }
-        vertex.z = cut / ISLAND_WORLD_METRES;
+        vertex.z = graded / ISLAND_WORLD_METRES;
         changed = true;
     }
     if let Some(cuts) = extra_cuts {
@@ -401,8 +429,12 @@ fn overlaps([min, max]: [Vec2; 2], area_min: Vec2, area_max: Vec2) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        ForestOptions, Vec4,
-        piers::{find_coastal_harbour_with_works, plan_channel},
+        DecorationClearance, ForestOptions, Vec4,
+        piers::{
+            find_coastal_harbour_with_works, plan_channel,
+            quay::{BACK, FRONT, HALF_WIDTH},
+        },
+        roads::{RoadNetwork, RoadStation, RoadStrip},
     };
 
     impl Island {
@@ -470,6 +502,117 @@ mod tests {
     }
 
     #[test]
+    fn rotated_quay_clears_paving_meets_the_road_and_exposes_its_front_to_sea() {
+        let mut island = Island::shallow_harbour_fixture();
+        let mut layout = survey_fixture_basin(1_000., island.terrain()).layout;
+        layout.axis = Vec2::new(0.6, -0.8);
+        let at = |x, y| layout.shore + layout.axis * x + layout.axis.perp() * y;
+
+        assert!(island.quay_site_clear(layout, &[]));
+        let blocker = DecorationClearance {
+            centre: at(BACK + 1., HALF_WIDTH - 1.).to_array(),
+            half_extents: [1., 2.],
+            yaw: 0.2,
+        };
+        assert!(!island.quay_site_clear(layout, &[blocker]));
+        island.river_mesh = Mesh {
+            vertices: [at(-8., 15.), at(-7., 15.), at(-7., 18.)]
+                .map(|p| p.extend(1.) / ISLAND_WORLD_METRES)
+                .to_vec(),
+            triangles: vec![0, 1, 2],
+            ..Mesh::default()
+        };
+        assert!(!island.quay_site_clear(layout, &[]));
+        island.river_mesh = Mesh::default();
+        island
+            .prepare_natural_quay(layout, |_| Some(()))
+            .unwrap()
+            .unwrap();
+
+        for mesh in [
+            island.terrain.mesh(),
+            island.lod(1).unwrap(),
+            island.lod(2).unwrap(),
+        ] {
+            let index = TriangleIndex::new(mesh);
+            let height = |x, y| {
+                let (z, _) = super::super::sampling::mesh_surface(
+                    mesh,
+                    &index,
+                    at(x, y) / ISLAND_WORLD_METRES,
+                    true,
+                );
+                z * ISLAND_WORLD_METRES
+            };
+            for across in [-HALF_WIDTH, -8., 0., 8., HALF_WIDTH] {
+                assert!(height(FRONT, across) < -0.7);
+                assert!((height(BACK, across) - layout.deck_height + 0.08).abs() < 0.001);
+                for x in [BACK, -18., -12., -6., 0., FRONT] {
+                    assert!(height(x, across) <= layout.deck_height - 0.079);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn natural_quay_joins_a_paved_road_without_lowering_the_rest_of_the_street() {
+        let mut island = Island::shallow_harbour_fixture();
+        let layout = survey_fixture_basin(1_000., island.terrain()).layout;
+        let landing = layout.quay_road().truncate();
+        let road_end = landing - layout.axis * 30.;
+        let roads = RoadNetwork {
+            strips: vec![RoadStrip {
+                source: 0,
+                start: 0,
+                end: 1,
+                half_width: 2.,
+                stations: vec![
+                    RoadStation {
+                        point: landing,
+                        height: layout.deck_height,
+                    },
+                    RoadStation {
+                        point: road_end,
+                        height: (road_end.y - 650.) * 0.09,
+                    },
+                ],
+            }],
+            junctions: Vec::new(),
+            shoulder: 2.,
+        };
+        island.apply_town_roads(&roads).unwrap();
+        // A road terminating inside the warehouse, rather than at its gate,
+        // must reject the candidate without committing the staged grade.
+        let blocked = PierLayout {
+            shore: layout.shore - layout.axis * 8.,
+            ..layout
+        };
+        let original = island.terrain.clone();
+        assert!(island.prepare_natural_quay(blocked, |_| Some(())).is_err());
+        assert_eq!(island.terrain, original);
+
+        let before = island
+            .terrain
+            .sample_accurate_surface(road_end / ISLAND_WORLD_METRES)
+            .unwrap()
+            .position
+            .z;
+        island
+            .prepare_natural_quay(layout, |sample| {
+                assert!((sample(landing)? - layout.deck_height + 0.08).abs() < 0.001);
+                assert!((sample(road_end)? - before * ISLAND_WORLD_METRES).abs() < 0.001);
+                Some(())
+            })
+            .unwrap()
+            .unwrap();
+        assert!(
+            island
+                .terrain
+                .paved_road_overlaps(landing - 0.01, landing + 0.01)
+        );
+    }
+
+    #[test]
     fn rejected_soundings_leave_the_resident_mesh_and_sidecars_intact() {
         let mut island = Island::shallow_harbour_fixture();
         let plan = survey_fixture_basin(1_000.0, island.terrain());
@@ -530,8 +673,9 @@ mod tests {
         let outside_before = island.terrain.sample_height_map(outside.x, outside.y);
         let sea_edge = Vec2::new(centre.x / ISLAND_WORLD_METRES, 0.0);
         let edge_before = island.terrain.sample_height_map(sea_edge.x, sea_edge.y);
+        let layout = survey_fixture_basin(1_000.0, island.terrain()).layout;
         let bed = island
-            .excavate_pier_channel(&channel, None, |sample| sample(centre))
+            .excavate_pier_channel(layout, &channel, None, |sample| sample(centre))
             .unwrap()
             .expect("the refined route has safe depth");
         assert!(bed <= -5.0);

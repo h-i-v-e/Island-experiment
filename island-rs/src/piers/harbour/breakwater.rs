@@ -1,12 +1,14 @@
 //! Detached breakwater arms for piers on naturally navigable coasts.
 
 use super::{
-    HarbourFrame, smoothstep,
+    HarbourFrame, LighthouseSite,
+    footbridge::Footbridge,
+    smoothstep,
     wall::{self, FOUNDATION_OUTSIDE, WallArm},
 };
 use crate::{
     Mesh, Vec2,
-    piers::{DredgedChannel, PierLayout, Survey, TURN_RADIUS},
+    piers::{DredgedChannel, PierLayout, Survey, TURN_RADIUS, quay},
     sea_mask::WaveShelter,
 };
 
@@ -51,7 +53,13 @@ impl BreakwaterPlan {
             // Follow the natural shore as far inland as possible. On an
             // uneven coast each arm can start at a different sounding.
             [28., 18., 8., 0., -8., -16.].into_iter().find_map(|lead| {
-                let start = (berth_start - lead).max(2.);
+                // Allow the footbridge to meet the skewed end cap clear of the quay.
+                let earliest = if side < 0. {
+                    quay::FRONT + 3.
+                } else {
+                    quay::FRONT
+                };
+                let start = (berth_start - lead).max(earliest);
                 let shoulder = (turn - TURN_RADIUS).max(start + 8.);
                 let bend = turn + TURN_RADIUS;
                 let nodes = [
@@ -81,7 +89,23 @@ impl BreakwaterPlan {
         for arm in &self.arms {
             arm.build(self.frame, self.sea, sample, &mut mesh)?;
         }
+        self.footbridge().build(sample, &mut mesh)?;
         Some(mesh)
+    }
+
+    fn footbridge(&self) -> Footbridge {
+        Footbridge::new(self.frame, self.arms[0].bridge_end(self.frame, self.sea))
+    }
+
+    pub(crate) fn lighthouse(&self) -> LighthouseSite {
+        self.arms[0].lighthouse(self.frame, self.sea)
+    }
+
+    pub(crate) fn append_wall_navigation(&self, mesh: &mut Mesh) {
+        self.footbridge().append_navigation(mesh);
+        for arm in &self.arms {
+            arm.append_navigation(self.frame, self.sea, mesh);
+        }
     }
 
     pub(crate) fn clears_channel(&self, channel: &DredgedChannel) -> bool {
@@ -89,9 +113,7 @@ impl BreakwaterPlan {
         // of margin between samples around the 13 metre navigable ribbon.
         channel.release_waypoints().iter().all(|&point| {
             let local = self.frame.local(point);
-            self.arms
-                .iter()
-                .all(|arm| arm.distance_to(local) >= 15. + FOUNDATION_OUTSIDE)
+            self.arms.iter().all(|arm| arm.clears_channel(local, 15.))
         })
     }
 
@@ -159,6 +181,48 @@ mod tests {
                 .suppression
                 < 0.01
         );
+    }
+
+    #[test]
+    fn the_detached_walk_shares_its_quay_and_wall_edges_for_either_berth_side() {
+        let coast = |point: Vec2| Some((point.y * 0.14).max(-13.));
+        let layout = find_coastal_pier(0., 0., BOUNDS, &coast, &|_| true, Some).unwrap();
+        for sign in [1., -1.] {
+            let mut layout = layout;
+            layout.berth_side *= sign;
+            let frame = HarbourFrame::new(layout.shore, layout.axis, layout.berth_side);
+            for point in [&mut layout.berth.position, &mut layout.berth.approach] {
+                *point = frame
+                    .point(0., frame.local(point.truncate()).y)
+                    .extend(point.z);
+            }
+            let plan = BreakwaterPlan::fit(&layout, BOUNDS, &coast).unwrap();
+            let wall = plan.mesh(&coast).unwrap();
+            let mut nav = crate::piers::build_pier_meshes(&layout, &coast)
+                .unwrap()
+                .navigation;
+            plan.append_wall_navigation(&mut nav);
+            super::super::tests::assert_landing(plan.lighthouse(), &wall, &nav);
+            let bridge = plan.footbridge();
+            for edge in [bridge.apron, bridge.landing] {
+                let uses = nav
+                    .triangles
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .filter(|tri| {
+                        let vertices = tri.map(|i| nav.vertices[i as usize]);
+                        edge.iter()
+                            .all(|p| vertices.iter().any(|q| p.distance(*q) < 0.001))
+                    })
+                    .count();
+                assert_eq!(uses, 2);
+                for vertex in edge {
+                    assert!(wall.vertices.contains(&vertex));
+                    assert!((vertex.z - layout.deck_height).abs() < 0.001);
+                }
+            }
+        }
     }
 
     #[test]

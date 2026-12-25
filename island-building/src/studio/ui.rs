@@ -125,6 +125,7 @@ fn toolbar(viewport: &mut egui::Ui, state: &mut StudioState) {
                         ("hut", "Coastal hut"),
                         ("cottage", "Island cottage"),
                         ("workshop", "Harbour workshop"),
+                        ("harbour-lighthouse", "Harbour lighthouse"),
                     ]
                     .into_iter()
                     .chain(PALLADIAN_PRESETS)

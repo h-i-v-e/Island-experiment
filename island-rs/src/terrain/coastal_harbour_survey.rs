@@ -80,7 +80,7 @@ fn real_starting_harbours() {
         };
         eprintln!(
             "{site} landing={:.1?} berth={:.1?} basin={:.1?} route={route} waypoints={}",
-            layout.start.to_array(),
+            layout.quay_road().to_array(),
             layout.berth.position.to_array(),
             layout.berth.approach.to_array(),
             pier.channel_waypoints.len() / 3
@@ -95,6 +95,24 @@ fn check_route(island: &Island, pier: &CapitalPier) {
     let plan = island.harbour.as_ref().expect("harbour installed");
     assert_eq!(plan.layout, pier.layout);
     assert!(!pier.wall.triangles.is_empty());
+    assert!(pier.lighthouse.position.is_finite());
+    assert!(pier.lighthouse.facing.is_normalized());
+    let deck = pier.layout.deck_height;
+    let axis = pier.layout.axis;
+    let gate = pier.layout.quay_road().truncate();
+    for across in [-19., -9., 0., 9., 19.] {
+        for along in [0., 5., 12., 17., 22.] {
+            let point = gate + axis * along + axis.perp() * across;
+            let bed = island.pier_height(point).expect("quay on coast");
+            assert!(bed < deck, "terrain protrudes through paving at {point}");
+        }
+    }
+    let landing = island.pier_height(gate).unwrap();
+    assert!(
+        deck - landing < 0.22,
+        "step at quay entrance: {}",
+        deck - landing
+    );
     assert!(plan.certify(&|point| island.pier_height(point)));
     let route = &pier.channel_waypoints;
     if route.is_empty() {

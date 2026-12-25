@@ -55,6 +55,10 @@ namespace Motu.Interop
         [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
         internal static extern IntPtr ExportMotuChurchStoneJson();
 
+        // Borrowed, process-lifetime UTF-8. The native building library owns both templates.
+        [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr ExportMotuHarbourBuildingsJson();
+
         [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int FindMotuCapitalMouth([MarshalAs(UnmanagedType.LPUTF8Str)] string input,
             byte multiple, [Out] float[] position);
@@ -77,6 +81,14 @@ namespace Motu.Interop
 
         [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
         internal static extern int ConnectStartingHarbourAccess(IntPtr island,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
+
+        [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern IntPtr CreateMotuColonyVillage([MarshalAs(UnmanagedType.LPUTF8Str)] string request,
+            [MarshalAs(UnmanagedType.LPUTF8Str)] string basePath);
+
+        [DllImport("motu", CallingConvention = CallingConvention.Cdecl)]
+        internal static extern int ApplyColonyVillageJson(IntPtr island,
             [MarshalAs(UnmanagedType.LPUTF8Str)] string json);
 
         [DllImport("motu_building", CallingConvention = CallingConvention.Cdecl)]

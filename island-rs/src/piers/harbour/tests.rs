@@ -525,3 +525,44 @@ impl HarbourPlan {
         self.walls.iter().all(|wall| wall.distance_to(point) >= 4.)
     }
 }
+
+#[test]
+fn lighthouse_has_a_level_apron_and_faces_back_along_the_walk() {
+    let plan = harbour();
+    let light = plan.lighthouse();
+    let wall = plan.wall_mesh(&coast).unwrap();
+    let mut nav = Mesh::default();
+    plan.append_wall_navigation(&mut nav);
+    assert!(light.facing.is_normalized());
+    assert!(light.facing.dot(plan.layout.axis) < 0.);
+    assert!(plan.frame.local(light.position.truncate()).x < -CHANNEL_HALF_WIDTH - 4.);
+    assert!(plan.frame.local(light.position.truncate()).y > plan.mouth - 6.);
+    assert_landing(light, &wall, &nav);
+}
+
+pub(super) fn assert_landing(light: LighthouseSite, wall: &Mesh, nav: &Mesh) {
+    let deck_at = |mesh: &Mesh, point: Vec2| {
+        mesh.triangles.as_chunks::<3>().0.iter().any(|tri| {
+            let vertices = tri.map(|i| mesh.vertices[i as usize]);
+            if vertices
+                .iter()
+                .any(|v| (v.z - light.position.z).abs() > 0.001)
+            {
+                return false;
+            }
+            let [a, b, c] = vertices.map(|v| v.truncate() - point);
+            a.perp_dot(b) >= -0.001 && b.perp_dot(c) >= -0.001 && c.perp_dot(a) >= -0.001
+        })
+    };
+    // 5.5 m diameter tower, plus at least a metre clear on all sides.
+    let centre = light.position.truncate();
+    for i in 0_u16..24 {
+        let angle = f32::from(i) * std::f32::consts::TAU / 24.;
+        assert!(deck_at(wall, centre + Vec2::from_angle(angle) * 3.8));
+    }
+    for distance in [0., 2., 3.1, 6., 8.] {
+        let point = centre + light.facing * distance;
+        assert!(deck_at(wall, point));
+        assert_eq!(deck_at(nav, point), distance > 3.);
+    }
+}

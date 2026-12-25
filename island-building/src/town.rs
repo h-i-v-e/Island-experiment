@@ -1,4 +1,4 @@
-//! Deterministic, terrain-aware coastal settlements in native Z-up coordinates.
+//! Deterministic, terrain-aware coastal and inland settlements in native Z-up coordinates.
 //!
 //! Inputs are borrowed throughout placement. Settlements share generated shells
 //! for equal building recipes; terrain-fitted supports stay with each instance.
@@ -9,7 +9,7 @@ mod rivers;
 mod roads;
 mod settlements;
 pub(crate) use placement::PreparedPierLanding;
-pub(crate) use settlements::generate_pier_village;
+pub(crate) use settlements::{generate_colony_village, generate_pier_village};
 mod wheat;
 
 pub use input::*;

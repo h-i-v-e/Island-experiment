@@ -4,8 +4,8 @@ use super::{Island, town_footpaths::PierAccess};
 use crate::{
     DecorationClearance, ISLAND_WORLD_METRES, Mesh, Vec2,
     piers::{
-        BreakwaterPlan, PierLayout, PierMeshes, PierWorks, build_pier_meshes, certify_berth,
-        find_coastal_harbour_with_works, find_coastal_pier, find_coastal_work_pier,
+        BreakwaterPlan, LighthouseSite, PierLayout, PierMeshes, PierWorks, build_pier_meshes,
+        certify_berth, find_coastal_harbour_with_works, find_coastal_pier, find_coastal_work_pier,
         find_sheltered_harbour_with_works, survey_piers_with_works,
     },
 };
@@ -16,6 +16,7 @@ pub(crate) struct CapitalPier {
     pub(crate) layout: PierLayout,
     pub(crate) meshes: PierMeshes,
     pub(crate) wall: Mesh,
+    pub(crate) lighthouse: LighthouseSite,
     pub(crate) clearance: DecorationClearance,
     pub(crate) channel_waypoints: Vec<f32>,
     pub(crate) access_connected: bool,
@@ -34,13 +35,17 @@ impl Island {
         let mut candidates: Vec<_> = layouts
             .into_iter()
             .map(|layout| {
-                let access = self.find_pier_access(layout.start.truncate(), blockers);
-                (layout, access)
+                let connected = self
+                    .find_pier_access(layout.quay_road().truncate(), blockers)
+                    .is_some();
+                (layout, connected)
             })
             .collect();
-        candidates.sort_by_key(|(_, access)| access.is_none());
-        for (layout, access) in candidates {
+        candidates.sort_by_key(|(_, connected)| !connected);
+        for (layout, _) in candidates {
             if let Some((pier, breakwater)) = self.build_selected_pier(layout, blockers, None) {
+                // The quay grade can refine the terrain. Trace against its final vertex indices.
+                let access = self.find_pier_access(layout.quay_road().truncate(), blockers);
                 return self.install_pier(pier, breakwater, access).map(Some);
             }
         }
@@ -61,13 +66,15 @@ impl Island {
             &self.pier_landing_allowed(None, blockers),
             &self.channel_cut_allowed(None, blockers),
             |layout, works| {
-                candidates.push((layout, works));
+                if self.quay_site_clear(layout, blockers) {
+                    candidates.push((layout, works));
+                }
                 candidates.len() == 4
             },
         );
         for (layout, works) in candidates {
             if let Some((pier, breakwater)) = self.build_selected_pier(layout, blockers, works) {
-                let access = self.find_pier_access(pier.layout.start.truncate(), blockers);
+                let access = self.find_pier_access(pier.layout.quay_road().truncate(), blockers);
                 return self.install_pier(pier, breakwater, access).map(Some);
             }
         }
@@ -78,12 +85,19 @@ impl Island {
             COAST_BOUNDS,
             &|point| self.pier_height(point),
             &self.pier_landing_allowed(None, blockers),
-            |layout| self.build_natural_pier(layout),
+            |layout| {
+                let height = |point| self.pier_height(point);
+                (self.quay_site_clear(layout, blockers)
+                    && certify_berth(layout, COAST_BOUNDS, &height, true)
+                    && BreakwaterPlan::fit(&layout, COAST_BOUNDS, &height).is_some())
+                .then_some(layout)
+            },
         );
-        let Some((pier, breakwater)) = found else {
+        let Some((pier, breakwater)) = found.and_then(|layout| self.build_natural_pier(layout))
+        else {
             return Ok(None);
         };
-        let access = self.find_pier_access(pier.layout.start.truncate(), blockers);
+        let access = self.find_pier_access(pier.layout.quay_road().truncate(), blockers);
         self.install_pier(pier, breakwater, access).map(Some)
     }
 
@@ -127,7 +141,10 @@ impl Island {
                     )
                 };
                 // Sound the wall foundations before paying for a terrain refinement.
-                if !plan.certify(&dredged) || plan.wall_mesh(&dredged).is_none() {
+                if !self.quay_site_clear(plan.layout, blockers)
+                    || !plan.certify(&dredged)
+                    || plan.wall_mesh(&dredged).is_none()
+                {
                     return None;
                 }
                 candidates.push((plan, channel));
@@ -167,16 +184,17 @@ impl Island {
                     plan.wall_mesh(&height)?,
                 ))
             });
-            let Some((meshes, wall)) = built.ok().flatten() else {
+            let Some((mut meshes, wall)) = built.ok().flatten() else {
                 continue;
             };
-            let access = self.find_pier_access(layout.start.truncate(), blockers);
-            let mut pier = self.pier_data(layout, meshes, wall);
+            let access = self.find_pier_access(layout.quay_road().truncate(), blockers);
+            plan.append_wall_navigation(&mut meshes.navigation);
+            let mut pier = self.pier_data(layout, meshes, wall, plan.lighthouse());
             if let Some(channel) = &channel {
                 pier.channel_waypoints = harbour_waypoints(channel, layout);
             }
             let [left, right] = plan.wall_clearances();
-            self.clear_settlement_ground(&[pier.clearance, left, right])?;
+            self.clear_settlement_ground(&[layout.quay_grading_clearance(), left, right])?;
             return Ok(Some(self.connect_pier(pier, access)));
         }
         Ok(None)
@@ -189,7 +207,7 @@ impl Island {
         let Some(harbour) = &self.harbour else {
             return false;
         };
-        let landing = harbour.layout.start.truncate();
+        let landing = harbour.layout.quay_road().truncate();
         if has_paved_landing(self.terrain(), landing) {
             return true;
         }
@@ -206,7 +224,7 @@ impl Island {
         breakwater: BreakwaterPlan,
         access: Option<PierAccess>,
     ) -> Result<CapitalPier, String> {
-        self.clear_settlement_ground(&[pier.clearance])?;
+        self.clear_settlement_ground(&[pier.layout.quay_grading_clearance()])?;
         self.breakwater = Some(breakwater);
         Ok(self.connect_pier(pier, access))
     }
@@ -219,13 +237,20 @@ impl Island {
         pier
     }
 
-    fn pier_data(&self, layout: PierLayout, meshes: PierMeshes, wall: Mesh) -> CapitalPier {
+    fn pier_data(
+        &self,
+        layout: PierLayout,
+        meshes: PierMeshes,
+        wall: Mesh,
+        lighthouse: LighthouseSite,
+    ) -> CapitalPier {
         CapitalPier {
-            access_connected: has_paved_landing(self.terrain(), layout.start.truncate()),
+            access_connected: has_paved_landing(self.terrain(), layout.quay_road().truncate()),
             clearance: layout.land_clearance(),
             layout,
             meshes,
             wall,
+            lighthouse,
             channel_waypoints: Vec::new(),
         }
     }
@@ -240,11 +265,11 @@ impl Island {
         let height = |point| self.pier_height(point);
         survey_piers_with_works(
             centre,
-            0.,
             COAST_BOUNDS,
             &height,
             &self.pier_landing_allowed(mouth, blockers),
             &self.channel_cut_allowed(mouth, blockers),
+            &|layout| self.quay_site_clear(layout, blockers),
             limit,
         )
     }
@@ -287,12 +312,11 @@ impl Island {
     }
 
     pub(crate) fn paved_capital_pier(&mut self, layout: PierLayout) -> Option<CapitalPier> {
-        if !has_paved_landing(self.terrain(), layout.start.truncate()) {
+        if !has_paved_landing(self.terrain(), layout.quay_road().truncate()) {
             return None;
         }
         let (pier, breakwater) = self.build_selected_pier(layout, &[], None)?;
-        self.breakwater = Some(breakwater);
-        Some(pier)
+        self.install_pier(pier, breakwater, None).ok()
     }
 
     fn build_selected_pier(
@@ -301,6 +325,9 @@ impl Island {
         blockers: &[DecorationClearance],
         surveyed: Option<PierWorks>,
     ) -> Option<(CapitalPier, BreakwaterPlan)> {
+        if !self.quay_site_clear(layout, blockers) {
+            return None;
+        }
         if let Some(pier) = self.build_natural_pier(layout) {
             return Some(pier);
         }
@@ -313,7 +340,7 @@ impl Island {
             )
         })?;
         let (meshes, wall, breakwater) = self
-            .excavate_pier_channel(&works.channel, works.basin, |sample| {
+            .excavate_pier_channel(layout, &works.channel, works.basin, |sample| {
                 let height = |point| sample(point);
                 if !certify_berth(layout, COAST_BOUNDS, &height, false) {
                     return None;
@@ -324,18 +351,29 @@ impl Island {
                     .then_some((meshes, wall, breakwater))
             })
             .ok()??;
-        let mut pier = self.pier_data(layout, meshes, wall);
+        let mut pier = self.pier_data(layout, meshes, wall, breakwater.lighthouse());
         pier.channel_waypoints = channel_waypoints(&works.channel, layout.berth.position.z);
         Some((pier, breakwater))
     }
 
-    fn build_natural_pier(&self, layout: PierLayout) -> Option<(CapitalPier, BreakwaterPlan)> {
+    fn build_natural_pier(&mut self, layout: PierLayout) -> Option<(CapitalPier, BreakwaterPlan)> {
         let height = |point| self.pier_height(point);
         if !certify_berth(layout, COAST_BOUNDS, &height, true) {
             return None;
         }
-        let (meshes, wall, breakwater) = pier_and_breakwater(layout, &height)?;
-        Some((self.pier_data(layout, meshes, wall), breakwater))
+        let (meshes, wall, breakwater) = self
+            .prepare_natural_quay(layout, |sample| {
+                let height = |point| sample(point);
+                if !certify_berth(layout, COAST_BOUNDS, &height, true) {
+                    return None;
+                }
+                pier_and_breakwater(layout, &height)
+            })
+            .ok()??;
+        Some((
+            self.pier_data(layout, meshes, wall, breakwater.lighthouse()),
+            breakwater,
+        ))
     }
 
     fn pier_height(&self, point: Vec2) -> Option<f32> {
@@ -349,9 +387,10 @@ fn pier_and_breakwater(
     layout: PierLayout,
     height: &impl Fn(Vec2) -> Option<f32>,
 ) -> Option<(PierMeshes, Mesh, BreakwaterPlan)> {
-    let meshes = build_pier_meshes(&layout, height)?;
+    let mut meshes = build_pier_meshes(&layout, height)?;
     let breakwater = BreakwaterPlan::fit(&layout, COAST_BOUNDS, height)?;
     let wall = breakwater.mesh(height)?;
+    breakwater.append_wall_navigation(&mut meshes.navigation);
     Some((meshes, wall, breakwater))
 }
 

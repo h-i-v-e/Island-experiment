@@ -1,4 +1,6 @@
 //! Additive owned JSON boundary for engine-independent town terrain and clearance.
+#[cfg(test)]
+mod colony_tests;
 mod sign_names;
 
 use super::{Island, c_char, c_void};
@@ -134,6 +136,39 @@ pub unsafe extern "C" fn ApplyCoastalTownRoadsJson(
     json: *const c_char,
 ) -> i32 {
     unsafe { apply_town_road_json(handle, json, false) }
+}
+
+/// Prepare a colony on a private, unmodified island snapshot. Returns one
+/// after all checks pass, or zero with a diagnostic in `GetLastCoastalTownError`.
+///
+/// # Safety
+/// The caller must exclusively own the island and pass a valid NUL-terminated
+/// UTF-8 request. No pointer is retained beyond this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ApplyColonyVillageJson(handle: *mut c_void, json: *const c_char) -> i32 {
+    let (Some(island), false) = (unsafe { handle.cast::<Island>().as_mut() }, json.is_null())
+    else {
+        error("colony preparation requires a live island and a request");
+        return 0;
+    };
+    let bytes = unsafe { CStr::from_ptr(json) }.to_bytes();
+    if bytes.len() > 16 * 1024 * 1024 {
+        error("colony preparation request exceeds 16 MiB");
+        return 0;
+    }
+    match serde_json::from_slice::<crate::terrain::ColonyVillage>(bytes)
+        .map_err(|reason| reason.to_string())
+        .and_then(|site| site.prepare(island))
+    {
+        Ok(()) => {
+            error("");
+            1
+        }
+        Err(reason) => {
+            error(&reason);
+            0
+        }
+    }
 }
 
 /// Appends a surveyed inland pier village to the resident road surface.

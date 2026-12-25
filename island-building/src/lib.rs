@@ -17,6 +17,8 @@ pub use grub::GrubFilter;
 #[cfg(feature = "bevy")]
 pub mod interaction;
 pub mod layout;
+mod lighthouse;
+pub use lighthouse::LighthouseRecipe;
 pub mod lod;
 pub mod materials;
 pub mod model;
@@ -60,6 +62,9 @@ pub fn generate_with_base(
 ) -> Result<BuildingPrototype, BuildingError> {
     let resolved = openings::resolve(recipe)?;
     validation::validate_structure(resolved.as_ref())?;
+    if let Some(tower) = resolved.lighthouse {
+        return lighthouse::generate(resolved, tower, base);
+    }
     if resolved.church.is_some() {
         return church::generate(resolved.as_ref(), base);
     }

@@ -1,11 +1,13 @@
 //! Terrain-fitted quay and oak pile work in the island's Z-up metre coordinates.
 
 use super::PierLayout;
+use super::quay::{BACK, BRIDGE_ACROSS, FRONT, HALF_WIDTH};
 use crate::{Mesh, Vec2, Vec3};
 use serde::Serialize;
 
 const FOUNDATION_EMBED: f32 = 0.45;
-const VISIBLE_STONE_HEIGHT: f32 = 5.5;
+const COPING_DEPTH: f32 = 0.26;
+const COPING_OVERHANG: f32 = 0.08;
 const PILE_BAY: f32 = 3.35;
 const PILE_INSET: f32 = 0.42;
 const DECK_THICKNESS: f32 = 0.27;
@@ -70,10 +72,7 @@ pub fn build_pier_meshes(
 struct Frame {
     shore: Vec2,
     axis: Vec2,
-    start: f32,
-    inland_height: f32,
     tip: f32,
-    quay_end: f32,
     deck: f32,
     sea: f32,
     edge: f32,
@@ -105,10 +104,7 @@ impl Frame {
         Some(Self {
             shore: layout.shore,
             axis,
-            start: inland,
-            inland_height: layout.start.z,
             tip,
-            quay_end: (tip * 0.14).clamp(1.6, 3.8),
             deck: layout.deck_height,
             sea,
             edge: layout.width * 0.5,
@@ -147,11 +143,6 @@ impl Frame {
             Some(low.min(self.ground(sample, x + dx, y + dy)?))
         })
     }
-
-    fn walking_height(self, x: f32) -> f32 {
-        let ramp = (x / self.start).clamp(0., 1.);
-        self.inland_height.mul_add(ramp, self.deck * (1. - ramp))
-    }
 }
 
 fn build_quay(
@@ -159,125 +150,97 @@ fn build_quay(
     frame: Frame,
     sample: &impl Fn(Vec2) -> Option<f32>,
 ) -> Option<()> {
-    let start = QuaySection::new(frame, sample, frame.start)?;
-    let mut first = start;
-    for x in stations(frame.start, 0., 1.1)
-        .skip(1)
-        .chain(stations(0., frame.quay_end, 1.1).skip(1))
-    {
-        let next = QuaySection::new(frame, sample, x)?;
-        first.connect(next, frame.edge, &mut meshes.coarse_stone, false);
-        first.connect(next, frame.edge, &mut meshes.stone, true);
-        first = next;
-    }
+    // Bury the whole plinth below the lowest perimeter sounding so a headland
+    // on one side cannot leave the opposite corner suspended over deep water.
+    let bottom = stations(BACK, FRONT, 1.)
+        .flat_map(|x| [(x, -HALF_WIDTH), (x, HALF_WIDTH)])
+        .chain(stations(-HALF_WIDTH, HALF_WIDTH, 1.).flat_map(|y| [(BACK, y), (FRONT, y)]))
+        .try_fold(frame.sea - 2., |low, (x, y)| {
+            Some(low.min(frame.ground(sample, x, y)? - FOUNDATION_EMBED))
+        })?;
 
-    // The exposed seaward face receives the timber stringers.
+    let base = quay_ring(frame, bottom, COPING_OVERHANG);
+    let shoulder = quay_ring(
+        frame,
+        frame.deck - COPING_DEPTH - COPING_OVERHANG,
+        COPING_OVERHANG,
+    );
+    let lip = quay_ring(frame, frame.deck - COPING_DEPTH, 0.);
+    let top = quay_ring(frame, frame.deck, 0.);
     for mesh in [&mut meshes.coarse_stone, &mut meshes.stone] {
-        first.close(frame.edge, Vec3::X, mesh);
-        start.close(frame.edge, -Vec3::X, mesh);
+        close_ring(mesh, base, -Vec3::Z);
+        join_rings(mesh, base, shoulder);
+        join_rings(mesh, shoulder, lip);
+        join_rings(mesh, lip, top);
+        close_ring(mesh, top, Vec3::Z);
+    }
+    // Keep the underwater foundations and the buried back plain. Only the
+    // near mesh needs individual dressed stones in the exposed wall and returns.
+    for [a, b] in [[0, 1], [1, 4], [4, 5]] {
+        add_stone_courses(
+            &mut meshes.stone,
+            shoulder[a],
+            shoulder[b],
+            frame.sea - 0.65,
+        );
     }
     build_quay_steps(meshes, frame, sample)
 }
 
-#[derive(Clone, Copy)]
-struct QuaySection {
-    x: f32,
-    top: f32,
-    bearing: [f32; 2],
+// Counter-clockwise outline with matching vertices at both edges of the timber
+// pier. All levels of detail and the collider share the same flat top and seam.
+fn quay_ring(frame: Frame, z: f32, inset: f32) -> [Vec3; 8] {
+    let front = FRONT - inset;
+    let w = HALF_WIDTH - inset;
+    [
+        Vec3::new(BACK, -w, z),
+        Vec3::new(front, -w, z),
+        Vec3::new(front, -frame.edge, z),
+        Vec3::new(front, frame.edge, z),
+        Vec3::new(front, w, z),
+        Vec3::new(BACK, w, z),
+        Vec3::new(BACK, frame.edge, z),
+        Vec3::new(BACK, -frame.edge, z),
+    ]
 }
 
-impl QuaySection {
-    fn new(frame: Frame, sample: &impl Fn(Vec2) -> Option<f32>, x: f32) -> Option<Self> {
-        let top = frame.walking_height(x);
-        let ground = |y| Some(frame.ground(sample, x, y)?.min(top) - FOUNDATION_EMBED);
-        Some(Self {
-            x,
-            top,
-            bearing: [ground(-frame.edge)?, ground(frame.edge)?],
-        })
+fn close_ring(mesh: &mut Mesh, ring: [Vec3; 8], normal: Vec3) {
+    for indices in [[0, 1, 2, 7], [7, 2, 3, 6], [6, 3, 4, 5]] {
+        quad(mesh, indices.map(|i| ring[i]), normal, Vec3::Y);
     }
+}
 
-    fn top(self, y: f32) -> Vec3 {
-        Vec3::new(self.x, y, self.top)
-    }
-
-    fn bottom(self, y: f32, side: usize) -> Vec3 {
-        Vec3::new(self.x, y, self.bearing[side])
-    }
-
-    fn connect(self, next: Self, edge: f32, mesh: &mut Mesh, detailed: bool) {
+fn join_rings(mesh: &mut Mesh, lower: [Vec3; 8], upper: [Vec3; 8]) {
+    for i in 0..lower.len() {
+        let j = (i + 1) % lower.len();
+        let along = (lower[j] - lower[i]).normalize();
         quad(
             mesh,
-            [
-                self.top(-edge),
-                next.top(-edge),
-                next.top(edge),
-                self.top(edge),
-            ],
-            Vec3::Z,
-            Vec3::Y,
-        );
-        quad_split(
-            mesh,
-            [
-                self.bottom(-edge, 0),
-                next.bottom(-edge, 0),
-                next.bottom(edge, 1),
-                self.bottom(edge, 1),
-            ],
-            -Vec3::Z,
-            Vec3::Y,
-        );
-        for (side, y) in [-edge, edge].into_iter().enumerate() {
-            let outward = Vec3::Y * y.signum();
-            let corners = [
-                self.bottom(y, side),
-                next.bottom(y, side),
-                next.top(y),
-                self.top(y),
-            ];
-            quad(mesh, corners, outward, Vec3::X);
-            if detailed {
-                add_stone_courses(mesh, corners, outward, Vec3::X);
-            }
-        }
-    }
-
-    fn close(self, edge: f32, outward: Vec3, mesh: &mut Mesh) {
-        quad(
-            mesh,
-            [
-                self.bottom(-edge, 0),
-                self.bottom(edge, 1),
-                self.top(edge),
-                self.top(-edge),
-            ],
-            outward,
-            Vec3::Y,
+            [lower[i], lower[j], upper[j], upper[i]],
+            along.cross(Vec3::Z),
+            along,
         );
     }
 }
 
-fn add_stone_courses(mesh: &mut Mesh, mut face: [Vec3; 4], outward: Vec3, along: Vec3) {
-    face[0].z = face[0].z.max(face[3].z - VISIBLE_STONE_HEIGHT);
-    face[1].z = face[1].z.max(face[2].z - VISIBLE_STONE_HEIGHT);
-    let width = (face[1] - face[0]).dot(along);
-    let height = (face[3].z - face[0].z).max(face[2].z - face[1].z);
-    let rows = divisions(height, 0.38);
-    let columns = divisions(width, 0.59);
-    let point = |horizontal, vertical| {
-        let left = face[0].lerp(face[3], vertical);
-        let right = face[1].lerp(face[2], vertical);
-        left.lerp(right, horizontal)
+fn add_stone_courses(mesh: &mut Mesh, start: Vec3, end: Vec3, bottom: f32) {
+    let along = (end - start).normalize();
+    let outward = along.cross(Vec3::Z);
+    let height = start.z - bottom;
+    let rows = divisions(height, 0.43);
+    let columns = divisions(start.distance(end), 1.08);
+    let point = |column: f32, depth: f32| {
+        start.lerp(end, column / f32::from(columns)) - Vec3::Z * (depth * height / f32::from(rows))
     };
+
     for row in 0..rows {
-        let bottom = (f32::from(row) + 0.05) / f32::from(rows);
-        let top = (f32::from(row) + 0.95) / f32::from(rows);
+        let top = f32::from(row) + 0.04;
+        let bottom = f32::from(row) + 0.96;
         let stagger = if row % 2 == 0 { 0. } else { 0.5 };
         for column in 0..=columns {
             let station = f32::from(column) - stagger;
-            let left = station.max(0.) / f32::from(columns) + 0.018;
-            let right = (station + 1.).min(f32::from(columns)) / f32::from(columns) - 0.018;
+            let left = station.max(0.) + 0.014;
+            let right = (station + 1.).min(f32::from(columns)) - 0.014;
             if right > left {
                 let block = [
                     point(left, bottom),
@@ -319,19 +282,20 @@ fn build_quay_steps(
     let y = side * (frame.edge + STAIR_WIDTH * 0.5);
     let low = frame.sea - 0.26;
     let rise = frame.deck - low;
-    let steps = divisions(rise, 0.23);
+    let steps = divisions(rise, 0.19);
     let run = 0.32;
-    // The highest tread opens directly onto the quay. The lowest is within reach at low water.
-    let start = frame.quay_end - 1.15;
-    for step in 0..=steps {
-        let x = f32::from(step).mul_add(run, start);
-        let top = frame.deck - f32::from(step) * rise / f32::from(steps);
+    // Tuck the top step under the coping so no slit opens behind the stairs
+    // when viewed from sea level. The lowest is within reach at low water.
+    let mut start = FRONT - COPING_OVERHANG;
+    for step in 0..steps {
+        let end = f32::from(step + 1).mul_add(run, FRONT);
+        let top = frame.deck - f32::from(step + 1) * rise / f32::from(steps);
         let bottom = frame
             .footing(
                 sample,
-                x + run * 0.5,
+                f32::midpoint(start, end),
                 y,
-                Vec2::new(run * 0.5, STAIR_WIDTH * 0.5),
+                Vec2::new((end - start) * 0.5, STAIR_WIDTH * 0.5),
             )?
             .min(low)
             - FOUNDATION_EMBED;
@@ -339,20 +303,21 @@ fn build_quay_steps(
             let middle = (top + bottom) * 0.5;
             beam(
                 mesh,
-                Vec3::new(x, y, middle),
-                Vec3::new(x + run, y, middle),
+                Vec3::new(start, y, middle),
+                Vec3::new(end, y, middle),
                 STAIR_WIDTH,
                 top - bottom,
                 Vec3::Y,
             );
         }
+        start = end;
     }
     Some(())
 }
 
 fn build_deck(meshes: &mut PierMeshes, frame: Frame) {
-    let width = frame.tip - frame.quay_end;
-    let middle = f32::midpoint(frame.quay_end, frame.tip);
+    let width = frame.tip - FRONT;
+    let middle = f32::midpoint(FRONT, frame.tip);
     for (mesh, recess) in [(&mut meshes.timber, 0.09), (&mut meshes.coarse_timber, 0.)] {
         let depth = DECK_THICKNESS - recess;
         let z = frame.deck - recess - depth * 0.5;
@@ -366,11 +331,11 @@ fn build_deck(meshes: &mut PierMeshes, frame: Frame) {
         );
     }
 
-    // Adjoining decks share the exact ramp/wood seam. The thin seams reveal the lining below.
-    let count = divisions(frame.tip - frame.quay_end, 0.31);
-    let pitch = (frame.tip - frame.quay_end) / f32::from(count);
+    // Adjoining decks share the exact stone/wood seam. The thin seams reveal the lining below.
+    let count = divisions(frame.tip - FRONT, 0.31);
+    let pitch = (frame.tip - FRONT) / f32::from(count);
     for plank in 0..count {
-        let x = f32::from(plank).mul_add(pitch, frame.quay_end);
+        let x = f32::from(plank).mul_add(pitch, FRONT);
         let before = if plank == 0 { 0. } else { 0.006 };
         let last = if plank + 1 == count {
             frame.tip
@@ -395,7 +360,7 @@ fn build_deck(meshes: &mut PierMeshes, frame: Frame) {
         for mesh in [&mut meshes.timber, &mut meshes.collision] {
             beam(
                 mesh,
-                Vec3::new(frame.quay_end - 0.08, y, z),
+                Vec3::new(FRONT - 0.08, y, z),
                 Vec3::new(frame.tip, y, z),
                 0.22,
                 0.25,
@@ -483,7 +448,7 @@ fn build_bents(
     frame: Frame,
     sample: &impl Fn(Vec2) -> Option<f32>,
 ) -> Option<()> {
-    let first = frame.quay_end + 0.84;
+    let first = FRONT + 0.84;
     let last = frame.tip - 0.43;
     let mut previous: Option<Bent> = None;
     for (index, x) in stations(first, last, PILE_BAY).enumerate() {
@@ -520,7 +485,7 @@ fn build_bents(
 fn build_moorings(meshes: &mut PierMeshes, frame: Frame, center: f32, length: f32) {
     let reach = (length * 0.48).max(2.25);
     let end = frame.tip - 0.47;
-    let start = frame.quay_end + 0.56;
+    let start = FRONT + 0.56;
     // Leave space at midships for a gangway, paired with fittings toward the bow and stern.
     for x in [(center - reach).max(start), (center + reach).min(end)] {
         if !(start..=end).contains(&x) || (x - center).abs() < 1.65 {
@@ -580,27 +545,40 @@ fn circle(index: u16, count: u16) -> f32 {
 fn build_walkway(mesh: &mut Mesh, frame: Frame) {
     let berth = frame.berth_side * (frame.edge - BERTH_WALK_INSET);
     let offside = -frame.berth_side * (frame.edge - CARGO_WALK_INSET);
-    let low = berth.min(offside);
-    let high = berth.max(offside);
-    for [a, b] in [[frame.start, 0.], [0., frame.tip]] {
-        let start = frame.walking_height(a);
-        let end = frame.walking_height(b);
+    let outboard = -frame.berth_side * HALF_WIDTH;
+    let at = |x, y| Vec3::new(x, y, frame.deck);
+    // Keep the whole edge of the timber throat shared with the apron. The
+    // outer lane remains clear of cargo, bollards and the mooring posts.
+    for [a, b, left, right] in [
+        [BACK, FRONT, -outboard, berth],
+        [BACK, FRONT, berth, offside],
+        [FRONT, frame.tip, berth, offside],
+    ] {
         quad(
             mesh,
-            [
-                Vec3::new(a, low, start),
-                Vec3::new(b, low, end),
-                Vec3::new(b, high, end),
-                Vec3::new(a, high, start),
-            ],
+            [at(a, left), at(b, left), at(b, right), at(a, right)],
             Vec3::Z,
             Vec3::X,
         );
     }
+
+    // A matching front edge allows the optional breakwater walk to join
+    // without a T-junction or a change to the street edge at the back.
+    let [near, far] = BRIDGE_ACROSS.map(|y| -frame.berth_side * y);
+    let corner = at(BACK, outboard);
+    for [a, b] in [[offside, near], [near, far], [far, outboard]] {
+        face(mesh, [corner, at(FRONT, a), at(FRONT, b)], Vec3::Z, Vec3::X);
+    }
+    face(
+        mesh,
+        [corner, at(BACK, offside), at(FRONT, offside)],
+        Vec3::Z,
+        Vec3::X,
+    );
 }
 
 fn prop_points(frame: Frame, berth_station: f32) -> Vec<PierPropPoint> {
-    let first = frame.quay_end + 1.15;
+    let first = FRONT + 1.15;
     let last = (berth_station - 3.).min(frame.tip * 0.48);
     let y = -frame.berth_side * (frame.edge - 0.62);
     [first, first + 2.25, first + 4.5]

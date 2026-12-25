@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "name": "Harbour lighthouse",
+  "seed": 1721,
+  "width": 5.5,
+  "depth": 5.5,
+  "wall_height": 9.0,
+  "wall_thickness": 0.42,
+  "floor_thickness": 0.18,
+  "foundation": {
+    "outset": 0.12,
+    "burial_depth": 0.18,
+    "stairs": false
+  },
+  "lighthouse": {
+    "neck_radius": 1.82,
+    "gallery_radius": 2.36,
+    "rail_height": 0.94
+  },
+  "roof": {
+    "kind": "hip",
+    "covering": "standing_seam",
+    "rise": 0.55,
+    "overhang": 0.19,
+    "thickness": 0.08
+  },
+  "opening_defaults": {
+    "window": { "width": 0.44, "height": 1.00, "sill": 1.06 },
+    "door": { "width": 1.02, "height": 2.12, "sill": 0.0 }
+  },
+  "partitions": [],
+  "materials": {
+    "wall": [0.66, 0.60, 0.48],
+    "roof": [0.12, 0.30, 0.26],
+    "floor": [0.32, 0.30, 0.26],
+    "interior": [0.021, 0.031, 0.034],
+    "trim": [0.79, 0.73, 0.59],
+    "door": [0.26, 0.112, 0.046],
+    "glass": [0.45, 0.68, 0.73, 0.44]
+  },
+  "atlas_size": 256
+}

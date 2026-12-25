@@ -59,17 +59,26 @@ impl Island {
 
     pub(crate) fn town_road_protection(&self, reserve_landing: bool) -> Vec<TownProtectedTerrain> {
         let mut areas = self.town_protected_ground();
-        let size = ISLAND_WORLD_METRES;
         if let Some(harbour) = &self.harbour {
-            let [min, max] = self.terrain.harbour_sampling_bounds.map_or_else(
-                || harbour.excavation_bounds(),
-                |bounds| bounds.map(|point| point * size),
-            );
+            // The precise-sampling bounds include the graded bank behind the
+            // quay. A road specifically connecting to it needs that bank open.
+            let [min, max] = self
+                .terrain
+                .harbour_sampling_bounds
+                .filter(|_| reserve_landing)
+                .map_or_else(
+                    || harbour.excavation_bounds(),
+                    |bounds| bounds.map(|point| point * ISLAND_WORLD_METRES),
+                );
             areas.push(TownProtectedTerrain::new(min, max));
             for clearance in harbour
                 .wall_clearances()
                 .into_iter()
-                .chain(reserve_landing.then(|| harbour.layout.land_clearance()))
+                .chain([if reserve_landing {
+                    harbour.layout.quay_clearance()
+                } else {
+                    harbour.layout.warehouse_clearance()
+                }])
             {
                 let (sine, cosine) = clearance.yaw.sin_cos();
                 let [width, length] = clearance.half_extents;

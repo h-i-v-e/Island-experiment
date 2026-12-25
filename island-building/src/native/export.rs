@@ -301,6 +301,66 @@ pub(super) fn church_stone() -> Result<String, String> {
     serde_json::to_string(&material).map_err(|error| error.to_string())
 }
 
+/// Both recipes have their ground floor at local Z = 0. The quay and
+/// breakwater provide the footing, so only the warehouse's indoor stairs remain.
+pub(super) fn harbour_buildings() -> Result<String, String> {
+    #[derive(Serialize)]
+    struct HarbourBuildings<'a> {
+        prototypes: [Prototype<'a>; 2],
+    }
+
+    let base = std::path::Path::new(crate::materials::EMBEDDED_RECIPES);
+    let mut recipe: crate::BuildingRecipe =
+        serde_json::from_str(include_str!("../../recipes/dockyard-warehouse.json"))
+            .map_err(|error| format!("dockyard-warehouse: {error}"))?;
+    recipe.foundation.stairs = false;
+    let mut warehouse = crate::generate_with_base(&recipe, base)
+        .map_err(|error| format!("dockyard-warehouse: {error}"))?;
+    crate::terrain_support::remove_supports(&mut warehouse);
+    compact_warehouse_collision(&mut warehouse);
+
+    let lighthouse = crate::generate_with_base(&crate::BuildingRecipe::harbour_lighthouse(), base)
+        .map_err(|error| format!("harbour-lighthouse: {error}"))?;
+    let buildings = HarbourBuildings {
+        prototypes: [
+            prototype("dockyard-warehouse", &warehouse)?,
+            prototype("harbour-lighthouse", &lighthouse)?,
+        ],
+    };
+    serde_json::to_string(&buildings).map_err(|error| error.to_string())
+}
+
+fn compact_warehouse_collision(warehouse: &mut BuildingPrototype) {
+    // Unity installs both arrays as colliders. Its navigation pass reads ground
+    // slabs from the shell and upper floors and treads from the support array.
+    let shell = &mut warehouse.colliders;
+    let supports = &mut warehouse.support_colliders;
+    shell.retain(|b| b.max[2] <= 0. || !supports.contains(b));
+    supports.retain(|b| !shell.contains(b));
+    merge_box_runs(shell);
+    merge_box_runs(supports);
+}
+
+/// Join only touching or overlapping cells with identical cross sections.
+/// Sweep the long wall first to join courses above and below the windows.
+fn merge_box_runs(boxes: &mut Vec<BoxCollider>) {
+    for [axis, u, v] in [[1, 0, 2], [0, 1, 2], [2, 0, 1]] {
+        let section = |b: &BoxCollider| [b.min[u], b.max[u], b.min[v], b.max[v]].map(f32::to_bits);
+        boxes.sort_unstable_by(|a, b| {
+            section(a)
+                .cmp(&section(b))
+                .then_with(|| a.min[axis].total_cmp(&b.min[axis]))
+        });
+        boxes.dedup_by(|next, previous| {
+            if section(next) != section(previous) || next.min[axis] > previous.max[axis] {
+                return false;
+            }
+            previous.max[axis] = previous.max[axis].max(next.max[axis]);
+            true
+        });
+    }
+}
+
 fn grub_uniform(recipe: &crate::BuildingRecipe, slot: MaterialSlot) -> Vec<f32> {
     crate::grub::material_filter(recipe, slot).map_or_else(Vec::new, |(filter, seed)| {
         filter.uniform_vectors(seed).into_iter().flatten().collect()
@@ -365,4 +425,31 @@ fn png(size: u32, pixels: &[u8]) -> Result<String, String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(STANDARD.encode(image_bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn merging_wall_cells_keeps_the_doorway_open_and_the_recess_intact() {
+        let cell = |min, max| BoxCollider { min, max };
+        let jamb = cell([0., 0., 0.], [1., 1., 2.]);
+        let other_jamb = cell([0., 2., 0.], [1., 3., 2.]);
+        let lintel = cell([0., 0., 2.], [1., 3., 3.]);
+        let trim = cell([1., 0., 0.], [1.1, 0.5, 2.]);
+        let mut boxes = vec![
+            cell([0., 1., 2.], [1., 3., 3.]),
+            cell([0., 0., 1.], [1., 1., 2.]),
+            other_jamb,
+            cell([0., 0., 0.], [1., 1., 1.]),
+            cell([0., 0., 2.], [1., 1.5, 3.]),
+            trim,
+        ];
+        merge_box_runs(&mut boxes);
+        assert_eq!(boxes.len(), 4);
+        for expected in [jamb, other_jamb, lintel, trim] {
+            assert!(boxes.contains(&expected));
+        }
+    }
 }

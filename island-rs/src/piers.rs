@@ -7,6 +7,7 @@ mod inlets;
 mod mesh;
 #[cfg(test)]
 mod planning_tests;
+pub(crate) mod quay;
 
 pub(crate) use berth_works::{
     PierBasin, PierWorks, certify_berth, find_coastal_work_pier, survey_piers_with_works,
@@ -15,7 +16,8 @@ pub(crate) use channel::DredgedChannel;
 #[cfg(test)]
 pub(crate) use channel::plan_channel;
 pub(crate) use harbour::{
-    BreakwaterPlan, HarbourPlan, find_coastal_harbour_with_works, find_sheltered_harbour_with_works,
+    BreakwaterPlan, HarbourPlan, LighthouseSite, find_coastal_harbour_with_works,
+    find_sheltered_harbour_with_works,
 };
 pub use mesh::{PierMeshes, PierPropPoint, build_pier_meshes};
 
@@ -66,15 +68,7 @@ pub struct PierLayout {
 impl PierLayout {
     #[must_use]
     pub fn land_clearance(&self) -> DecorationClearance {
-        let landing = self.start.truncate();
-        DecorationClearance {
-            centre: landing.midpoint(self.shore).to_array(),
-            half_extents: [
-                landing.distance(self.shore) * 0.5 + 2.,
-                self.width * 0.5 + 1.,
-            ],
-            yaw: self.axis.to_angle(),
-        }
+        self.quay_clearance()
     }
 }
 

@@ -490,7 +490,7 @@ fn ground_connection(
     clippy::cast_sign_loss,
     clippy::too_many_arguments
 )]
-fn walkable(
+pub(in crate::town) fn walkable(
     roads: &RoadNetwork,
     input: &TownInput,
     settings: &TownSettings,

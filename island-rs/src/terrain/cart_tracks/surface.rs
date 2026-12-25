@@ -283,15 +283,19 @@ impl<'a> Surface<'a> {
             .map(|z| z * ISLAND_WORLD_METRES)
     }
 
-    fn clear_ground(&self, a: Vec2, b: Vec2) -> bool {
+    fn clear_ground(&self, a: Vec2, b: Vec2, shore_margin: f32) -> bool {
         let offset = (b - a).normalize_or_zero().perp().abs() * HALF_WIDTH;
         (a.min(b) - offset).min_element() >= 0.
             && (a.max(b) + offset).max_element() <= ISLAND_WORLD_METRES
-            && !self.shore.overlaps(a, b, HALF_WIDTH)
+            && !self.shore.overlaps(a, b, shore_margin)
             && !self
                 .buildings
                 .nearby(a.min(b), a.max(b))
                 .any(|area| area.overlaps(a, b))
+    }
+
+    pub(super) fn clear_footpath(&self, a: Vec2, b: Vec2, shore_margin: f32) -> bool {
+        self.clear_ground(a, b, shore_margin) && !self.water_at(a, b, HALF_WIDTH)
     }
 
     fn water_at(&self, a: Vec2, b: Vec2, radius: f32) -> bool {
@@ -329,7 +333,7 @@ impl<'a> Surface<'a> {
     }
 
     fn traverse(&self, a: Vec2, b: Vec2, grade_limit: f32, cross_grade_limit: f32) -> Option<f32> {
-        if !self.clear_ground(a, b) || self.water_at(a, b, HALF_WIDTH) {
+        if !self.clear_footpath(a, b, HALF_WIDTH) {
             return None;
         }
         let length = a.distance(b);
@@ -379,7 +383,7 @@ impl<'a> Surface<'a> {
 
     pub(super) fn crossing(&self, a: Vec2, b: Vec2) -> Option<Crossing> {
         let length = a.distance(b);
-        if !(5.0..=50.0).contains(&length) || !self.clear_ground(a, b) {
+        if !(5.0..=50.0).contains(&length) || !self.clear_ground(a, b, HALF_WIDTH) {
             return None;
         }
         let dir = (b - a) / length;

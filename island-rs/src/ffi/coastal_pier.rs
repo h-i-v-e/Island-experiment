@@ -38,6 +38,9 @@ struct PreparedPier<'a> {
     id: String,
     start: Vec3,
     end: Vec3,
+    warehouse_position: Vec3,
+    lighthouse_position: Vec3,
+    lighthouse_facing: Vec2,
     deck_height: f32,
     width: f32,
     berth_side: f32,
@@ -89,7 +92,10 @@ impl<'a> PreparedPier<'a> {
         let key = u64::from(layout.shore.x.to_bits()) << 32 | u64::from(layout.shore.y.to_bits());
         Self {
             id: format!("capital-pier-{:016x}", key ^ seed),
-            start: layout.start,
+            start: layout.quay_road(),
+            warehouse_position: layout.warehouse_position(),
+            lighthouse_position: pier.lighthouse.position,
+            lighthouse_facing: pier.lighthouse.facing,
             end: layout.end.extend(layout.deck_height),
             deck_height: layout.deck_height,
             width: layout.width,
@@ -262,7 +268,11 @@ pub unsafe extern "C" fn SurveyCoastalCapitalPiers(
         return ptr::null_mut();
     };
     let mouth = Vec2::new(mouth_x, mouth_y);
-    let layouts = island.survey_capital_piers(mouth, Some(mouth), &[], 16);
+    let mut layouts = island.survey_capital_piers(mouth, Some(mouth), &[], 16);
+    // The road planner targets the landward edge of the paved yard.
+    for layout in &mut layouts {
+        layout.start = layout.quay_road();
+    }
     export_json(&layouts)
 }
 

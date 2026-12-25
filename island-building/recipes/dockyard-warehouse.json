@@ -1107,21 +1107,6 @@
   "partitions": [],
   "decoration_anchors": [
     {
-      "id": "quay-store-sign",
-      "label": "wall.sign",
-      "position": [
-        5.4,
-        0.0,
-        3.72
-      ],
-      "normal": [
-        1.0,
-        0.0,
-        0.0
-      ],
-      "twist_degrees": 0.0
-    },
-    {
       "id": "clerk-desk",
       "label": "floor.furniture",
       "position": [

@@ -38,6 +38,24 @@ The bundle includes the Palladian app icon, building recipes, material recipes a
 this README. A previous Building Studio app is replaced after the new bundle
 passes signature verification.
 
+## Harbour lighthouse
+
+Choose **New → Harbour lighthouse** or pass `--preset harbour-lighthouse`.
+The 12 m tower sits on a level breakwater. Its single closed door faces local
+south (−Y), with the walkway at Z=0. The door is part of the solid shell.
+Lower windows have recessed dark backs. Only the lantern uses the glass
+material, which remains separate at every detail level for lighting at night.
+The **Structure** panel adjusts the taper, gallery, railing and window reveals.
+
+The Unity harbour uses [this recipe](recipes/harbour-lighthouse.json) and
+the [dockyard warehouse](recipes/dockyard-warehouse.json) together. The
+pier supplies their positions and elevations. The warehouse uses the level
+paving in place of terrain foundations and entrance stairs. Its working
+gates, internal stairs and tally office remain intact. The native
+`ExportMotuHarbourBuildingsJson` export returns borrowed UTF-8 data shared
+for the library lifetime. Rebuild with `./island-building/deploy-unity.sh`
+after changing either embedded recipe and restart Unity.
+
 ## Palladian buildings
 
 Choose **New → Palladian civic hall** for a two-storey civic building, or
@@ -104,8 +122,8 @@ cargo run --release --manifest-path island-building/Cargo.toml --features studio
 Use **Open…** to load [dockyard-warehouse.json](recipes/dockyard-warehouse.json).
 Face the long east wall towards the quay. Its three double gates serve a
 27 × 10.8 m storehouse. The middle gate lines up with a fourth double gate
-in the yard. The south lean-to houses the tally office. The sign above the
-middle gate and the clerk’s desk are optional decoration anchors.
+in the yard. The south lean-to houses the tally office, with an optional
+decoration anchor for the clerk’s desk.
 
 The four openings listed in `warehouse.goods_doors` have independent left
 and right leaves. Opposing gates share the central lifting well. All three
@@ -871,8 +889,28 @@ polyline. Optional `join` contains an authoritative downstream river index for
 confluences meeting at a channel edge rather than its centreline. Without it,
 coincident endpoints are matched geometrically. Selection compares complete source-to-sea route lengths, counting a
 shared downstream tail once, rather than adding tributary lengths together.
-A river must reach the sampled sea level; inland endings and riverless tiles
-produce an empty town.
+For coastal settlements a river must reach the sampled sea level. Inland
+endings and riverless tiles produce an empty town.
+
+### Fixed-site island villages
+
+The native `CreateMotuColonyVillage(request, base)` entry point takes a UTF-8
+JSON request containing the village `recipe`, the island's `input` and a
+`flag` position in native XY metres. Optional `reservations` are rectangles
+with `centre`, `half_extents` and `yaw` for protected areas such as the landing
+and water source. Use the same terrain snapshot, catalogue, reservations,
+flag and `input.tile_seed` to reproduce a layout.
+
+Streets surround a dry, unobstructed 10 × 10 m common fixed at the flag.
+The planner can rotate the streets to fit the site. It keeps the village
+within 120 m of the flag, requires two buildings with street access and
+reports skipped copies. It needs neither a river nor a pier. A rejected
+site returns null with a diagnostic from `GetLastMotuTownError`. Read an
+accepted layout with `ExportMotuTownJson` and release its handle with
+`DestroyMotuTown`. Apply the returned roads and clearance to the separate
+island under preparation before exporting terrain or navigation.
+
+### Shared catalogue and output
 
 `TownRecipe.catalogue` entries have a unique `id`, inline `building` recipe,
 `min_count`, `max_count` and `placement` (`"centre"` or `"other"`). Counts use an
